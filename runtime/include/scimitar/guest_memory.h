@@ -2,6 +2,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <utility>
+#include <vector>
 
 namespace scimitar {
 
@@ -20,6 +22,9 @@ public:
     // Make [addr, addr+len) readable and writable (page-rounded).
     void commit(uint32_t addr, uint32_t len);
 
+    // Committed ranges as (start, length), page-aligned, in commit order.
+    const std::vector<std::pair<uint32_t, uint64_t>>& committed() const { return committed_; }
+
     uint8_t* base() const { return base_; }
     uint8_t* ptr(uint32_t addr) const { return base_ + addr; }
 
@@ -34,6 +39,7 @@ public:
 
 private:
     uint8_t* base_ = nullptr;
+    std::vector<std::pair<uint32_t, uint64_t>> committed_;
 };
 
 }  // namespace scimitar

@@ -31,6 +31,7 @@ void GuestMemory::commit(uint32_t addr, uint32_t len) {
     const uint64_t end = (static_cast<uint64_t>(addr) + len + page - 1) & ~(page - 1);
     if (end > kSize) fail("commit range check");
     if (mprotect(base_ + start, end - start, PROT_READ | PROT_WRITE) != 0) fail("mprotect");
+    committed_.emplace_back(static_cast<uint32_t>(start), end - start);
 }
 
 }  // namespace scimitar

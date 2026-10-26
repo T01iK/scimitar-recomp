@@ -28,12 +28,13 @@ See [docs/PLAN.md](docs/PLAN.md) for phases and decisions.
 
 | Path | Contents |
 |---|---|
-| `recomp/` | x86 → C++ translator (v1: integer code, direct branches) |
+| `recomp/` | x86 → C++ translator, Mach-O reader, call-closure analyzer |
 | `runtime/` | guest memory, CPU context, call/unwind support |
-| `platform/` | import shims and game-function overrides |
+| `platform/` | import shims (so far `read`, `lseek`) and game-function overrides |
 | `games/ac2`, `games/acb` | per-game configuration (jump-table hints, overrides) |
 | `fixtures/` | small extracted functions with metadata (see `docs/FIXTURES.md`) |
-| `tests/lzo/` | LZO pilot: synthetic test vectors and their generator |
+| `tests/lzo/` | LZO pilot: synthetic test vectors, Unicorn oracle, recompiled test |
+| `tests/forge/` | forge readers on the real archive (needs the game locally) |
 | `tools/` | helper scripts (fixture extraction) |
 
 ## Build

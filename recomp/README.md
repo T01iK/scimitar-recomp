@@ -1,37 +1,50 @@
 # recomp
 
-`scimitar-recomp` translates one i386 function into one C++ function:
+## Tools
 
 ```bash
+# One self-contained function from raw bytes (fixtures):
 build/scimitar-recomp --bin CODE.bin --addr 0xADDR --name NAME --out OUT.cpp
+
+# Functions from the game executable plus everything they call:
+build/scimitar-recomp --image scimitar_sf --root SYMBOL... [--override SYMBOL]... --out OUT.cpp
+
+# Call closure report (what translating some functions would involve):
+build/scimitar-analyze scimitar_sf ROOT_SYMBOL... [--stop NAME_OR_PREFIX]... [--list]
 ```
 
-## How it works (v1)
+Image-mode output contains translated game code: it goes to `build/gen/`, never to git.
 
-- Decodes with Zydis, following control flow from the entry point (padding and
-  data after the function are never treated as code). Overlapping instructions and
-  branches leaving the function are errors.
-- Emits `void NAME(scimitar::Context& c)`: registers live in `c`, guest memory is
-  reached through `M = c.mem->base()` with `rd8/16/32` and `wr8/16/32`
-  (`runtime/include/scimitar/guest_ops.h`), branch targets become `goto` labels.
-- Condition flags (CF, PF, ZF, SF, OF) are local booleans. A backward liveness pass
-  keeps only flag computations a later instruction can read; flags are assumed
-  dead across `ret`. Shifts by a register count only *may* write flags (count 0
-  leaves them unchanged), so they never hide an earlier value.
-- Immediates are sized by the instruction's operand width (an encoded imm8 is
-  sign-extended), not by their encoded size.
+## How it works
+
+- `macho.cpp` reads the i386 Mach-O: sections, function extents from the symbol
+  table, import stubs and pointer slots from the indirect symbol table (stubs bound
+  to the image's own weak definitions resolve to those functions).
+- `flow.cpp` decodes a function with Zydis by following control flow from its
+  entry, and classifies each transfer: internal jump, tail call, call, import call,
+  `call next` (PIC base), indirect call, indirect jump. The compiler emits nothing
+  after calls that never return, so falling into the next function right after a
+  call ends the function quietly.
+- `emit.cpp` emits `void f_XXXXXXXX(scimitar::Context& c)` per function:
+  - registers in `c`, guest memory via `M = c.mem->base()` and `rd*/wr*`;
+  - internal branches as `goto`;
+  - calls push the real return address on the guest stack, then call `f_target(c)`;
+    the callee's `ret` pops it. Tail calls become `f_target(c); return;`;
+  - import calls go to `scimitar::imports::imp_*` shims (platform layer);
+  - indirect calls go through `call_indirect`, which looks up the registry of
+    translated functions (each generated file registers its functions);
+  - flags are local booleans kept only where a later instruction reads them;
+    calls clobber flags; immediates are sized by the operand width.
 - Each emitted block carries the original instruction as a comment.
 
-Supported: `mov movzx movsx lea push pop leave ret jmp`, all `jcc`/`setcc`,
+Supported: `mov movzx movsx lea push pop leave ret jmp call`, all `jcc`/`setcc`,
 `add adc sub sbb cmp and or xor test inc dec neg not shl shr sar`, `nop` forms.
-Not yet: calls, indirect jumps (switch tables), string instructions, x87, SSE.
-Anything unsupported stops the translator with an error.
+Not yet: indirect jumps (switch tables), `mul`/`imul`, `cmov`, string instructions,
+x87, SSE, `lock`. Anything unsupported stops the translator with an error.
 
 ## Results so far
 
-| Function | Instructions | Flag writes kept | Result |
-|---|---|---|---|
-| `lzo1x_decompress_safe` (AC2) | 431 reachable | 89 of 749 | 286/286 vectors identical to the original x86 |
-
-The one bug found by the tests so far: sign-extended imm8 operands were truncated
-to 8 bits (`and $-4, %eax` became `& 0xfc`), affecting 24 damaged-input cases.
+| Code | Functions / instructions | Result |
+|---|---|---|
+| `lzo1x_decompress_safe` fixture | 1 / 431 | 286/286 vectors identical to the original x86 |
+| AC2 forge readers (`tests/forge`) | 10 / 486, imports `read`, `lseek` | identical to the original x86 on the real `DataMAC.forge` |

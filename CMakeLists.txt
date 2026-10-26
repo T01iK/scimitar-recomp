@@ -10,8 +10,13 @@ add_compile_options(-ffp-contract=off)
 
 enable_testing()
 
-add_library(scimitar_runtime STATIC runtime/src/guest_memory.cpp)
+add_library(scimitar_macho STATIC recomp/src/macho.cpp)
+target_include_directories(scimitar_macho PUBLIC recomp/src)
+
+add_library(scimitar_runtime STATIC runtime/src/guest_memory.cpp runtime/src/runtime.cpp
+            runtime/src/image_loader.cpp)
 target_include_directories(scimitar_runtime PUBLIC runtime/include)
+target_link_libraries(scimitar_runtime PUBLIC scimitar_macho)
 
 add_executable(guest_memory_test tests/runtime/guest_memory_test.cpp)
 target_link_libraries(guest_memory_test PRIVATE scimitar_runtime)
@@ -26,9 +31,16 @@ find_package(zydis REQUIRED)
 # Homebrew's Zydis config links "Zycore" by bare name, so locate it explicitly.
 find_library(ZYCORE_LIBRARY Zycore REQUIRED)
 get_filename_component(ZYCORE_LIBDIR ${ZYCORE_LIBRARY} DIRECTORY)
+add_library(recomp_core STATIC recomp/src/flow.cpp recomp/src/emit.cpp)
+target_link_libraries(recomp_core PUBLIC scimitar_macho)
+target_link_directories(recomp_core PUBLIC ${ZYCORE_LIBDIR})
+target_link_libraries(recomp_core PUBLIC Zydis::Zydis)
+
 add_executable(scimitar-recomp recomp/src/main.cpp)
-target_link_directories(scimitar-recomp PRIVATE ${ZYCORE_LIBDIR})
-target_link_libraries(scimitar-recomp PRIVATE Zydis::Zydis)
+target_link_libraries(scimitar-recomp PRIVATE recomp_core)
+
+add_executable(scimitar-analyze recomp/src/analyze_main.cpp)
+target_link_libraries(scimitar-analyze PRIVATE recomp_core)
 
 # Recompile the LZO fixture and test it against the original code's results.
 set(LZO_GEN ${CMAKE_BINARY_DIR}/gen/lzo1x_decompress_safe.cpp)
@@ -54,6 +66,37 @@ if(UNICORN_FOUND)
     target_link_libraries(lzo_oracle PRIVATE PkgConfig::UNICORN)
     add_test(NAME lzo_oracle COMMAND lzo_oracle ${LZO_FIXTURE} ${LZO_FIXTURE_ADDR}
              ${LZO_VECTORS} ${CMAKE_BINARY_DIR}/lzo_oracle_results.tsv)
+endif()
+
+add_library(scimitar_platform STATIC platform/src/posix_io.cpp)
+target_include_directories(scimitar_platform PUBLIC platform/include)
+target_link_libraries(scimitar_platform PUBLIC scimitar_runtime)
+
+# Tests that need the game: translated from the local copy at AC2_APP, never
+# committed. Skipped when the game is not there.
+set(AC2_APP "${CMAKE_SOURCE_DIR}/../steam_depot/33362_5/Assassin's Creed 2.app"
+    CACHE PATH "Local Assassin's Creed 2.app (Mac)")
+set(AC2_BINARY "${AC2_APP}/Contents/MacOS/scimitar_sf")
+if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
+    set(FORGE_GEN ${CMAKE_BINARY_DIR}/gen/forge_readers.cpp)
+    add_custom_command(
+        OUTPUT ${FORGE_GEN}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen
+        COMMAND scimitar-recomp --image "${AC2_BINARY}"
+                --root __ZN8scimitar7BigFile10HeaderFile4ReadEPS0_RNS_4FileE
+                --root __ZN8scimitar10BigFileFat10ReadHeaderEPNS_7BigFileEm
+                --root __ZN8scimitar4File4SeekExNS0_8SeekTypeE
+                --root __ZN8scimitar21BigFileFatDescription4ReadEPNS_7BigFileERNS_4FileEmm
+                --root __ZN8scimitar7FatFile4ReadEPNS_7BigFileERNS_4FileEm
+                --out ${FORGE_GEN}
+        DEPENDS scimitar-recomp "${AC2_BINARY}"
+        COMMENT "Recompiling the forge readers from the local AC2 binary"
+        VERBATIM)
+    add_executable(forge_test tests/forge/forge_test.cpp ${FORGE_GEN})
+    target_link_libraries(forge_test PRIVATE scimitar_platform PkgConfig::UNICORN)
+    add_test(NAME forge COMMAND forge_test "${AC2_APP}")
+else()
+    message(STATUS "AC2 not found at ${AC2_APP}: game-dependent tests skipped")
 endif()
 
 # Regenerates tests/lzo/vectors from liblzo2 (optional; vectors are committed).

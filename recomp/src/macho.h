@@ -1,0 +1,68 @@
+#pragma once
+// Minimal reader for thin i386 Mach-O executables (the game's format).
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace recomp {
+
+struct Section {
+    std::string segname, sectname;
+    uint32_t addr = 0, size = 0, offset = 0, flags = 0, reserved1 = 0, reserved2 = 0;
+    uint32_t type() const { return flags & 0xff; }
+};
+
+struct Segment {
+    std::string name;
+    uint32_t vmaddr = 0, vmsize = 0, fileoff = 0, filesize = 0, initprot = 0;
+};
+
+struct Function {
+    uint32_t addr = 0, end = 0;
+    std::string name;  // mangled
+};
+
+// An import stub (`jmp *slot`) or pointer slot bound by dyld to `name`.
+// For weak symbols the image defines itself, `internal` is the definition.
+struct Import {
+    std::string name;
+    uint32_t internal = 0;
+};
+
+class Image {
+public:
+    explicit Image(const std::string& path);
+
+    const std::vector<uint8_t>& data() const { return data_; }
+    const std::vector<Segment>& segments() const { return segments_; }
+    const std::vector<Section>& sections() const { return sections_; }
+    const Section* text() const { return text_; }
+
+    // Bytes at a virtual address (nullptr when unmapped or past the file data).
+    const uint8_t* at(uint32_t addr, uint32_t len) const;
+
+    // Functions in __text, sorted by address; extents run to the next symbol.
+    const std::vector<Function>& functions() const { return functions_; }
+    const Function* function_at(uint32_t addr) const;  // exact start
+    const Function* function_containing(uint32_t addr) const;
+    const Function* function_named(const std::string& name) const;
+
+    // Symbol stubs by stub address, and pointer slots by slot address.
+    const std::map<uint32_t, Import>& stubs() const { return stubs_; }
+    const std::map<uint32_t, Import>& pointer_slots() const { return slots_; }
+
+    // Address of a defined symbol, or 0.
+    uint32_t symbol(const std::string& name) const;
+
+private:
+    std::vector<uint8_t> data_;
+    std::vector<Segment> segments_;
+    std::vector<Section> sections_;
+    const Section* text_ = nullptr;
+    std::vector<Function> functions_;
+    std::map<std::string, uint32_t> defined_;
+    std::map<uint32_t, Import> stubs_, slots_;
+};
+
+}  // namespace recomp
