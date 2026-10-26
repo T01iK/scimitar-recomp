@@ -28,7 +28,7 @@ See [docs/PLAN.md](docs/PLAN.md) for phases and decisions.
 
 | Path | Contents |
 |---|---|
-| `recomp/` | x86 → C++ translator (to be written) |
+| `recomp/` | x86 → C++ translator (v1: integer code, direct branches) |
 | `runtime/` | guest memory, CPU context, call/unwind support |
 | `platform/` | import shims and game-function overrides |
 | `games/ac2`, `games/acb` | per-game configuration (jump-table hints, overrides) |

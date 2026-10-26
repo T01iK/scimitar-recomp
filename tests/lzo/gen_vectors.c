@@ -3,7 +3,8 @@
  *
  *   gen_vectors OUT_DIR
  *
- * Writes OUT_DIR/NNN.lzo (compressed input) and OUT_DIR/manifest.json.
+ * Writes OUT_DIR/NNN.lzo (compressed input), OUT_DIR/manifest.json and the same
+ * expectations as tab-separated OUT_DIR/cases.tsv (easier to read from C++).
  * Valid cases come from lzo1x_1 and lzo1x_999 over deterministic synthetic data;
  * their expected output is fully defined by the LZO1X format. Damaged cases
  * (truncated, corrupted, trailing bytes, small output buffer) record what
@@ -89,6 +90,7 @@ static void fill(uint8_t* buf, size_t n, enum Kind kind, uint32_t seed) {
 
 static const char* out_dir;
 static FILE* manifest;
+static FILE* tsv;
 static int case_no;
 
 /* FNV-1a 64, enough to compare outputs; sizes are recorded alongside. */
@@ -119,6 +121,10 @@ static void emit(const char* kind, const char* note, uint32_t size, const uint8_
             valid ? "true" : "false", ret, (unsigned long)out_len,
             (unsigned long long)fnv64(out, ret == LZO_E_OK || out_len <= dst_capacity
                                                ? out_len : 0));
+    fprintf(tsv, "%d\t%03d.lzo\t%d\t%u\t%zu\t%d\t%lu\t%016llx\n", case_no, case_no, valid,
+            dst_capacity, lzo_len, ret, (unsigned long)out_len,
+            (unsigned long long)fnv64(out, ret == LZO_E_OK || out_len <= dst_capacity
+                                               ? out_len : 0));
     if (valid && ret != LZO_E_OK) {
         fprintf(stderr, "case %d: reference failed to decode a valid stream (%d)\n",
                 case_no, ret);
@@ -142,6 +148,14 @@ int main(int argc, char** argv) {
         perror(path);
         return 1;
     }
+    snprintf(path, sizeof path, "%s/cases.tsv", out_dir);
+    tsv = fopen(path, "w");
+    if (!tsv) {
+        perror(path);
+        return 1;
+    }
+    fprintf(tsv, "# id\tfile\tvalid\tdst_capacity\tinput_size\texpect_ret\texpect_out_len\t"
+                 "expect_out_fnv64\n");
     fprintf(manifest, "{\n  \"generator\": \"tests/lzo/gen_vectors.c\",\n"
                       "  \"reference_lzo_version\": \"%s\",\n"
                       "  \"note\": \"valid cases are format-defined; damaged cases record "
@@ -190,6 +204,7 @@ int main(int argc, char** argv) {
     }
     fprintf(manifest, "\n  ]\n}\n");
     fclose(manifest);
+    fclose(tsv);
     fprintf(stderr, "wrote %d cases to %s\n", case_no, out_dir);
     return 0;
 }

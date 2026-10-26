@@ -6,7 +6,7 @@ Rough estimates assume one experienced developer; they are guesses, not measurem
 
 0. **Groundwork** — repo, Ghidra project, code inventory (functions from symbols and
    `eh_frame`, imports, vtables, jump tables, function pointers in data).
-1. **Pilot: LZO** — recompile `lzo1x_decompress_safe` (fixture in
+1. **Pilot: LZO** (first step done: 286/286 identical, see `recomp/README.md`) — recompile `lzo1x_decompress_safe` (fixture in
    `fixtures/ac2-1.0.1/`), verify byte-identical output against Unicorn running the
    original x86 and against `liblzo2` on `tests/lzo/vectors/`. Then grow to the
    engine's `.forge` reader (first file-system shims) and an SSE math cluster.
