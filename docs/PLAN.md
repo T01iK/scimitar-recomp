@@ -13,8 +13,8 @@ Rough estimates assume one experienced developer; they are guesses, not measurem
 2. **Full translation** of `scimitar_sf`: everything compiles, per-function Unicorn
    comparisons pass on a large sample, boots into `main()`.
 3. **macOS platform layer → main menu**: libSystem/CoreFoundation/threads/files,
-   C++ exceptions, OpenGL passthrough (if legacy GL on Apple Silicon accepts the
-   game's ARB assembly shaders), native replacements for the game's Cocoa classes.
+   C++ exceptions, OpenGL passthrough (legacy GL on Apple Silicon accepts the game's
+   ARB assembly shaders, see risk check 1), native replacements for the game's Cocoa classes.
 4. **Playable on macOS**: audio, Bink videos, controllers via GameController
    (replacing `PadProxyMac`), fix translation bugs.
 5. **Metal renderer**: ~100 GL calls on Metal; ARB assembly → Metal Shading Language.
@@ -24,6 +24,12 @@ Rough estimates assume one experienced developer; they are guesses, not measurem
 
 ## Early risk checks
 1. Does Apple Silicon legacy OpenGL accept `ARB_vertex_program`/`ARB_fragment_program`?
+   **Yes** (`tests/gl/arb_probe.cpp`, M1 Pro, `2.1 Metal - 91.7`): every extension
+   behind the game's GL imports is present; a synthetic env/local-parameter, TEX/KIL
+   render gives the expected pixels; all programs embedded in the binaries compile
+   under native limits (AC2 30 vp + 96 fp, ACB 38 vp + 110 fp; up to 246 vertex
+   env parameters, limit 256). Not yet covered: material shaders loaded from
+   `.forge` data.
 2. Exception strategy prototype (guest unwinder + host exception to landing pad).
 3. Indirect-call target coverage (function pointers in data vs known function starts).
 4. Generated code size and full build time.

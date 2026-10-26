@@ -72,6 +72,14 @@ add_library(scimitar_platform STATIC platform/src/posix_io.cpp)
 target_include_directories(scimitar_platform PUBLIC platform/include)
 target_link_libraries(scimitar_platform PUBLIC scimitar_runtime)
 
+# Risk check: legacy OpenGL on this Mac must accept the game's ARB assembly programs.
+if(APPLE)
+    find_library(OPENGL_FRAMEWORK OpenGL REQUIRED)
+    add_executable(gl_arb_probe tests/gl/arb_probe.cpp)
+    target_link_libraries(gl_arb_probe PRIVATE ${OPENGL_FRAMEWORK})
+    add_test(NAME gl_arb COMMAND gl_arb_probe)
+endif()
+
 # Tests that need the game: translated from the local copy at AC2_APP, never
 # committed. Skipped when the game is not there.
 set(AC2_APP "${CMAKE_SOURCE_DIR}/../steam_depot/33362_5/Assassin's Creed 2.app"
@@ -95,6 +103,9 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
     add_executable(forge_test tests/forge/forge_test.cpp ${FORGE_GEN})
     target_link_libraries(forge_test PRIVATE scimitar_platform PkgConfig::UNICORN)
     add_test(NAME forge COMMAND forge_test "${AC2_APP}")
+    if(APPLE)
+        add_test(NAME gl_arb_ac2 COMMAND gl_arb_probe "${AC2_BINARY}")
+    endif()
 else()
     message(STATUS "AC2 not found at ${AC2_APP}: game-dependent tests skipped")
 endif()
