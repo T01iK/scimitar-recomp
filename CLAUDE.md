@@ -1,0 +1,33 @@
+# Working rules for this repository
+
+## Local only
+- This repository is local-only: do not add a remote, push, or create a GitHub
+  repository unless the owner asks.
+
+## Game files never enter the repo
+- Never commit, upload or paste game executables, `.forge`/`.pck`/`.bik` data, or
+  large disassembly dumps of Ubisoft code. `.gitignore` blocks the usual names.
+- The only code bytes allowed in `fixtures/` are small, self-contained functions
+  from **open-source libraries the game links statically** (e.g. LZO), extracted
+  with `tools/extract_fixture.py`, which enforces a size cap and records provenance.
+- Everything under `tests/` must run from fixtures and synthetic data alone, so
+  the test suite works without the game installed. Work that needs the real binary
+  (`scimitar_sf`) reads it from outside this repo
+  (`../steam_depot/33362_5/Assassin's Creed 2.app`).
+
+## Target binaries (reference facts)
+- AC2 `scimitar_sf`: i386 Mach-O, SHA-1 `afcbbbf8046c47561b2a5a0574a11703071f15e5`,
+  308,449 symbols, `__text` 0x1f3cb40 bytes, 593 imports, fixed load address (not PIE).
+- ACB `scimitar_sf`: i386 Mach-O, 407,423 symbols, `__text` 0x2204358 bytes.
+- Compiler: Apple GCC 4.0/4.2 era, frame pointers kept, mostly SSE floating point.
+
+## Conventions
+- C++20, CMake. Generated code goes to the build directory, never into git.
+- Guest addresses are `uint32_t`; never store host pointers in guest memory.
+- Calling convention for guest functions: i386 cdecl (args on the guest stack,
+  result in `eax`/`edx`, callee-saved `ebx`, `esi`, `edi`, `ebp`).
+
+## Build and test
+```bash
+cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure
+```

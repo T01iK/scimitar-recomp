@@ -1,0 +1,22 @@
+#pragma once
+#include <cstdint>
+
+namespace scimitar {
+
+class GuestMemory;
+
+// i386 register state for one guest thread. Generated code reads and writes
+// these fields directly; condition flags are materialised only when needed.
+struct Context {
+    uint32_t eax = 0, ecx = 0, edx = 0, ebx = 0;
+    uint32_t esp = 0, ebp = 0, esi = 0, edi = 0;
+    uint32_t eflags = 0x202;  // IF set, reserved bit 1 set
+
+    struct alignas(16) Xmm { uint8_t b[16]; };
+    Xmm xmm[8] = {};
+    uint32_t mxcsr = 0x1f80;
+
+    GuestMemory* mem = nullptr;
+};
+
+}  // namespace scimitar
