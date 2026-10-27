@@ -17,6 +17,7 @@
 
 #include <setjmp.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/time.h>
 #include <unicorn/unicorn.h>
 
@@ -222,9 +223,16 @@ public:
         mem_.commit(kStackLo, kStackTop - kStackLo);
         for (const auto& s : image().segments())
             if (s.name == "__TEXT") text_ = {s.vmaddr, s.vmsize};
-        for (auto [a, n] : mem_.committed())
-            if (a != text_.first) writable_.push_back({a, (uint32_t)n});
+        // Everything committed above the code: __TEXT (and __PAGEZERO below it,
+        // which shares its first host page) is read-only.
+        const uint64_t t1 = (uint64_t)text_.first + text_.second;
+        for (auto [a, n] : mem_.committed()) {
+            const uint64_t lo = std::max<uint64_t>(a, t1), hi = (uint64_t)a + n;
+            if (hi > lo) writable_.push_back({(uint32_t)lo, (uint32_t)(hi - lo)});
+        }
         for (auto [a, n] : writable_) pristine_.emplace_back(mem_.ptr(a), mem_.ptr(a) + n);
+        // Code is read-only, as in a real process: a wild write into it faults.
+        if (mprotect(mem_.ptr(0), t1, PROT_READ) != 0) fatal("mprotect __TEXT");
     }
     virtual ~Engine() = default;
 
@@ -319,8 +327,17 @@ public:
                 merged.back().second = std::max(merged.back().second, x.second);
             else merged.push_back(x);
         }
-        for (auto [a, e] : merged)
-            check(uc_mem_map_ptr(uc_, a, e - a, UC_PROT_ALL, mem_.ptr((uint32_t)a)), "map");
+        // __TEXT (and the page below it) read and execute only, like the host side.
+        const uint64_t t1 = (uint64_t)text_.first + text_.second;
+        for (auto [a, e] : merged) {
+            if (a < t1) {
+                check(uc_mem_map_ptr(uc_, a, std::min(e, t1) - a, UC_PROT_READ | UC_PROT_EXEC,
+                                     mem_.ptr((uint32_t)a)), "map text");
+                if (e > t1) check(uc_mem_map_ptr(uc_, t1, e - t1, UC_PROT_ALL, mem_.ptr((uint32_t)t1)), "map");
+            } else {
+                check(uc_mem_map_ptr(uc_, a, e - a, UC_PROT_ALL, mem_.ptr((uint32_t)a)), "map");
+            }
+        }
         uc_hook h;
         for (const auto& sec : image().sections())
             if (sec.type() == 8) {
@@ -550,6 +567,7 @@ int main(int argc, char** argv) {
     }
     if (only) roots = {only};
     install_guards();
+    x87::set_qemu_compat(true);  // compare against Unicorn's x87 exactly
 
     Emulated emu(binary);
     Recompiled rec(binary);

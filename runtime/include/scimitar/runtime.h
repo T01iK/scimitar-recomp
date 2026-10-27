@@ -5,6 +5,7 @@
 
 #include "scimitar/context.h"
 #include "scimitar/guest_ops.h"
+#include "scimitar/sse.h"
 
 namespace scimitar {
 

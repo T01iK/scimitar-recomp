@@ -62,5 +62,6 @@ bool supported_mnemonic(ZydisMnemonic m);
 
 bool is_jcc(ZydisMnemonic m);
 bool is_x87(ZydisMnemonic m);
+bool is_sse(ZydisMnemonic m);  // SSE-family mnemonics (MOVSD/CMPSD also have string forms)
 
 }  // namespace recomp

@@ -136,8 +136,20 @@ std::string hex80(F80 v) {
 
 }  // namespace
 
+int run(int cases, bool qemu);
+
 int main(int argc, char** argv) {
     const int cases = argc > 1 ? std::atoi(argv[1]) : 3000;
+    // Hardware behaviour (the default), then QEMU-compatible mode, which must
+    // match Unicorn exactly.
+    const int a = run(cases, false);
+    const int b = run(cases, true);
+    return a || b ? 1 : 0;
+}
+
+int run(int cases, bool qemu) {
+    x87::set_qemu_compat(qemu);
+    failures = known = 0;
     Cpu cpu;
     Rng rng{42};
     // Control words: every rounding control, with extended, double and single precision.
@@ -264,6 +276,11 @@ int main(int argc, char** argv) {
             if (w2.mant != g2.mant || w2.se != g2.se) fail("fld m64 -> " + hex80(w2) + " ours " + hex80(g2));
             if (w3.mant != g3.mant || w3.se != g3.se) fail("fild m64 -> " + hex80(w3) + " ours " + hex80(g3));
         }
+    }
+    if (qemu) {
+        std::printf("x87 (QEMU-compatible mode): %d results checked against Unicorn, %d different\n",
+                    checked, failures + known);
+        return failures + known ? 1 : 0;
     }
     std::printf("x87: %d results checked against Unicorn, %d different, %d known Unicorn "
                 "differences (hardware behaviour kept)\n", checked, failures, known);

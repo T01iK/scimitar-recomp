@@ -219,6 +219,10 @@ void flag_effects(Insn& i) {
     case ZYDIS_MNEMONIC_XOR:
     case ZYDIS_MNEMONIC_TEST:
     case ZYDIS_MNEMONIC_NEG:
+    case ZYDIS_MNEMONIC_UCOMISS:  // set ZF/PF/CF, clear OF/SF
+    case ZYDIS_MNEMONIC_COMISS:
+    case ZYDIS_MNEMONIC_UCOMISD:
+    case ZYDIS_MNEMONIC_COMISD:
     case ZYDIS_MNEMONIC_DIV:   // all flags undefined after division
     case ZYDIS_MNEMONIC_IDIV:
     case ZYDIS_MNEMONIC_MUL:   // SF/ZF/PF are architecturally undefined after
@@ -424,8 +428,208 @@ public:
         if (popping) line(fmt("x87::pop(%s);", F));
     }
 
+
+    // ---- SSE ----
+
+    static bool is_xmm(const ZydisDecodedOperand& op) {
+        return op.type == ZYDIS_OPERAND_TYPE_REGISTER &&
+               ZydisRegisterGetClass(op.reg.value) == ZYDIS_REGCLASS_XMM;
+    }
+    static std::string xmm(const ZydisDecodedOperand& op) {
+        return fmt("c.xmm[%d]", op.reg.value - ZYDIS_REGISTER_XMM0);
+    }
+
+    // An xmm or memory source as an Xmm value; memory reads `bits` bits into
+    // the low lane(s) (the rest zero; helpers only use the lanes they need).
+    std::string xsrc(const ZydisDecodedOperand& op, unsigned bits) {
+        if (is_xmm(op)) return xmm(op);
+        if (op.type != ZYDIS_OPERAND_TYPE_MEMORY) die("unexpected SSE source operand");
+        const std::string a = ea(op);
+        switch (bits) {
+        case 32: return fmt("sse::from32(rd32(M, %s))", a.c_str());
+        case 64: return fmt("sse::from64(rd64(M, %s))", a.c_str());
+        case 128: return fmt("sse::ld128(M, %s)", a.c_str());
+        default: die("unsupported SSE source width %u", bits);
+        }
+    }
+
+    // Returns false if this is not an SSE form (string movsd/cmpsd).
+    bool sse(const Insn& i, uint8_t want) {
+        const auto m = i.in.mnemonic;
+        const auto* o = i.ops;
+        const unsigned n = i.in.operand_count_visible;
+        if (m == ZYDIS_MNEMONIC_LDMXCSR) {
+            line(fmt("sse::ldmxcsr(c, rd32(M, %s));", ea(o[0]).c_str()));
+            return true;
+        }
+        if (m == ZYDIS_MNEMONIC_STMXCSR) {
+            line(fmt("wr32(M, %s, c.mxcsr);", ea(o[0]).c_str()));
+            return true;
+        }
+        bool any_xmm = false;
+        for (unsigned k = 0; k < n; k++) any_xmm |= is_xmm(o[k]);
+        if (!any_xmm && (m == ZYDIS_MNEMONIC_MOVSD || m == ZYDIS_MNEMONIC_CMPSD))
+            return false;  // the string instructions of the same name
+        for (unsigned k = 0; k < n; k++)
+            if (o[k].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                ZydisRegisterGetClass(o[k].reg.value) == ZYDIS_REGCLASS_MMX)
+                die("MMX operand at %08x: %s", i.addr, i.text.c_str());
+        auto binary = [&](const char* fn, unsigned bits) {
+            line(fmt("%s = sse::%s(%s, %s);", xmm(o[0]).c_str(), fn, xmm(o[0]).c_str(),
+                     xsrc(o[1], bits).c_str()));
+        };
+        auto with_imm = [&](const char* fn, unsigned bits) {
+            line(fmt("%s = sse::%s(%s, %s, %d);", xmm(o[0]).c_str(), fn, xmm(o[0]).c_str(),
+                     xsrc(o[1], bits).c_str(), (int)(o[2].imm.value.u & 0xff)));
+        };
+        auto shift = [&](const char* fn) {
+            if (o[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                line(fmt("%s = sse::%s(%s, %u);", xmm(o[0]).c_str(), fn, xmm(o[0]).c_str(),
+                         (unsigned)(o[1].imm.value.u & 0xff)));
+            else
+                line(fmt("%s = sse::%s(%s, sse::u64(%s, 0));", xmm(o[0]).c_str(), fn,
+                         xmm(o[0]).c_str(), xsrc(o[1], 128).c_str()));
+        };
+        switch (m) {
+#define B(MN, FN, BITS) case ZYDIS_MNEMONIC_##MN: binary(FN, BITS); return true;
+        B(ADDSS, "addss", 32) B(SUBSS, "subss", 32) B(MULSS, "mulss", 32) B(DIVSS, "divss", 32)
+        B(MINSS, "minss", 32) B(MAXSS, "maxss", 32) B(SQRTSS, "sqrtss", 32)
+        B(RCPSS, "rcpss", 32) B(RSQRTSS, "rsqrtss", 32) B(CVTSS2SD, "cvtss2sd", 32)
+        B(ADDSD, "addsd", 64) B(SUBSD, "subsd", 64) B(MULSD, "mulsd", 64) B(DIVSD, "divsd", 64)
+        B(MINSD, "minsd", 64) B(MAXSD, "maxsd", 64) B(SQRTSD, "sqrtsd", 64)
+        B(CVTSD2SS, "cvtsd2ss", 64)
+        B(ADDPS, "addps", 128) B(SUBPS, "subps", 128) B(MULPS, "mulps", 128)
+        B(DIVPS, "divps", 128) B(MINPS, "minps", 128) B(MAXPS, "maxps", 128)
+        B(SQRTPS, "sqrtps", 128) B(RCPPS, "rcpps", 128) B(RSQRTPS, "rsqrtps", 128)
+        B(ADDPD, "addpd", 128) B(SUBPD, "subpd", 128) B(MULPD, "mulpd", 128)
+        B(DIVPD, "divpd", 128) B(MINPD, "minpd", 128) B(MAXPD, "maxpd", 128)
+        B(SQRTPD, "sqrtpd", 128) B(HADDPS, "haddps", 128) B(HADDPD, "haddpd", 128)
+        B(ANDPS, "andps", 128) B(ANDNPS, "andnps", 128) B(ORPS, "orps", 128)
+        B(XORPS, "xorps", 128) B(ANDPD, "andps", 128) B(ANDNPD, "andnps", 128)
+        B(ORPD, "orps", 128) B(XORPD, "xorps", 128)
+        B(UNPCKLPS, "unpcklps", 128) B(UNPCKHPS, "unpckhps", 128)
+        B(UNPCKLPD, "unpcklpd", 128) B(UNPCKHPD, "unpckhpd", 128)
+        B(MOVHLPS, "movhlps", 128) B(MOVLHPS, "movlhps", 128)
+        B(CVTDQ2PS, "cvtdq2ps", 128) B(CVTDQ2PD, "cvtdq2pd", 64)
+        B(CVTTPS2DQ, "cvttps2dq", 128) B(CVTPS2DQ, "cvtps2dq", 128)
+        B(CVTTPD2DQ, "cvttpd2dq", 128) B(CVTPS2PD, "cvtps2pd", 64) B(CVTPD2PS, "cvtpd2ps", 128)
+        B(PADDD, "paddd", 128) B(PSUBD, "psubd", 128) B(PADDQ, "paddq", 128)
+        B(PSUBQ, "psubq", 128) B(PADDW, "paddw", 128) B(PSUBW, "psubw", 128)
+        B(PAND, "pand", 128) B(PANDN, "pandn", 128) B(POR, "por", 128) B(PXOR, "pxor", 128)
+        B(PCMPEQD, "pcmpeqd", 128) B(PCMPGTD, "pcmpgtd", 128) B(PCMPGTW, "pcmpgtw", 128)
+        B(PUNPCKLBW, "punpcklbw", 128) B(PUNPCKHBW, "punpckhbw", 128)
+        B(PUNPCKLWD, "punpcklwd", 128) B(PUNPCKHWD, "punpckhwd", 128)
+        B(PUNPCKLDQ, "punpckldq", 128) B(PUNPCKHDQ, "punpckhdq", 128)
+        B(PUNPCKLQDQ, "punpcklqdq", 128) B(PUNPCKHQDQ, "punpckhqdq", 128)
+#undef B
+        case ZYDIS_MNEMONIC_SHUFPS: with_imm("shufps", 128); return true;
+        case ZYDIS_MNEMONIC_SHUFPD: with_imm("shufpd", 128); return true;
+        case ZYDIS_MNEMONIC_PSHUFD: with_imm("pshufd", 128); return true;
+        case ZYDIS_MNEMONIC_CMPPS: with_imm("cmpps", 128); return true;
+        case ZYDIS_MNEMONIC_CMPPD: with_imm("cmppd", 128); return true;
+        case ZYDIS_MNEMONIC_CMPSS: with_imm("cmpss", 32); return true;
+        case ZYDIS_MNEMONIC_CMPSD: with_imm("cmpsd", 64); return true;
+        case ZYDIS_MNEMONIC_PSLLD: shift("pslld"); return true;
+        case ZYDIS_MNEMONIC_PSRLD: shift("psrld"); return true;
+        case ZYDIS_MNEMONIC_PSRAD: shift("psrad"); return true;
+        case ZYDIS_MNEMONIC_PSLLQ: shift("psllq"); return true;
+        case ZYDIS_MNEMONIC_PSRLQ: shift("psrlq"); return true;
+        case ZYDIS_MNEMONIC_PSLLW: shift("psllw"); return true;
+        case ZYDIS_MNEMONIC_PSRLW: shift("psrlw"); return true;
+        case ZYDIS_MNEMONIC_PSRAW: shift("psraw"); return true;
+        case ZYDIS_MNEMONIC_PSLLDQ:
+            line(fmt("%s = sse::pslldq(%s, %u);", xmm(o[0]).c_str(), xmm(o[0]).c_str(),
+                     (unsigned)(o[1].imm.value.u & 0xff)));
+            return true;
+        case ZYDIS_MNEMONIC_PSRLDQ:
+            line(fmt("%s = sse::psrldq(%s, %u);", xmm(o[0]).c_str(), xmm(o[0]).c_str(),
+                     (unsigned)(o[1].imm.value.u & 0xff)));
+            return true;
+        case ZYDIS_MNEMONIC_UCOMISS:
+        case ZYDIS_MNEMONIC_COMISS:
+        case ZYDIS_MNEMONIC_UCOMISD:
+        case ZYDIS_MNEMONIC_COMISD: {
+            const bool dbl = m == ZYDIS_MNEMONIC_UCOMISD || m == ZYDIS_MNEMONIC_COMISD;
+            if (!(want & ALL)) return true;
+            line(fmt("sse::Flags f = sse::ucomi(sse::%s(%s, 0), sse::%s(%s, 0));",
+                     dbl ? "f64" : "f32", xmm(o[0]).c_str(), dbl ? "f64" : "f32",
+                     xsrc(o[1], dbl ? 64 : 32).c_str()));
+            if (want & ZF) line("zf = f.zf;");
+            if (want & PF) line("pf = f.pf;");
+            if (want & CF) line("cf = f.cf;");
+            if (want & OF) line("of = false;");
+            if (want & SF) line("sf = false;");
+            return true;
+        }
+        case ZYDIS_MNEMONIC_CVTSI2SS:
+        case ZYDIS_MNEMONIC_CVTSI2SD:
+            line(fmt("%s = sse::%s(%s, (int32_t)%s);", xmm(o[0]).c_str(),
+                     m == ZYDIS_MNEMONIC_CVTSI2SS ? "cvtsi2ss" : "cvtsi2sd", xmm(o[0]).c_str(),
+                     read(o[1], 32).c_str()));
+            return true;
+        case ZYDIS_MNEMONIC_CVTTSS2SI:
+        case ZYDIS_MNEMONIC_CVTSS2SI:
+        case ZYDIS_MNEMONIC_CVTTSD2SI:
+        case ZYDIS_MNEMONIC_CVTSD2SI: {
+            const bool dbl = m == ZYDIS_MNEMONIC_CVTTSD2SI || m == ZYDIS_MNEMONIC_CVTSD2SI;
+            const bool trunc = m == ZYDIS_MNEMONIC_CVTTSS2SI || m == ZYDIS_MNEMONIC_CVTTSD2SI;
+            line(write(o[0], fmt("(uint32_t)sse::%s(sse::%s(%s, 0))", trunc ? "cvtt_i32" : "cvt_i32",
+                                 dbl ? "f64" : "f32", xsrc(o[1], dbl ? 64 : 32).c_str())));
+            return true;
+        }
+        case ZYDIS_MNEMONIC_MOVMSKPS:
+        case ZYDIS_MNEMONIC_MOVMSKPD:
+            line(write(o[0], fmt("sse::%s(%s)", m == ZYDIS_MNEMONIC_MOVMSKPS ? "movmskps" : "movmskpd",
+                                 xmm(o[1]).c_str())));
+            return true;
+        case ZYDIS_MNEMONIC_MOVAPS: case ZYDIS_MNEMONIC_MOVUPS: case ZYDIS_MNEMONIC_MOVAPD:
+        case ZYDIS_MNEMONIC_MOVUPD: case ZYDIS_MNEMONIC_MOVDQA: case ZYDIS_MNEMONIC_MOVDQU:
+        case ZYDIS_MNEMONIC_MOVNTPS: case ZYDIS_MNEMONIC_MOVNTDQ:
+            if (is_xmm(o[0])) line(fmt("%s = %s;", xmm(o[0]).c_str(), xsrc(o[1], 128).c_str()));
+            else line(fmt("sse::st128(M, %s, %s);", ea(o[0]).c_str(), xmm(o[1]).c_str()));
+            return true;
+        case ZYDIS_MNEMONIC_MOVSS:
+        case ZYDIS_MNEMONIC_MOVSD: {
+            const bool dbl = m == ZYDIS_MNEMONIC_MOVSD;
+            const char* lane = dbl ? "64" : "32";
+            if (is_xmm(o[0]) && is_xmm(o[1]))  // register form merges the low lane
+                line(fmt("sse::set%s(%s, 0, sse::u%s(%s, 0));", lane, xmm(o[0]).c_str(), lane,
+                         xmm(o[1]).c_str()));
+            else if (is_xmm(o[0]))  // load zeroes the rest
+                line(fmt("%s = %s;", xmm(o[0]).c_str(), xsrc(o[1], dbl ? 64 : 32).c_str()));
+            else
+                line(fmt("wr%s(M, %s, sse::u%s(%s, 0));", lane, ea(o[0]).c_str(), lane,
+                         xmm(o[1]).c_str()));
+            return true;
+        }
+        case ZYDIS_MNEMONIC_MOVD:
+            if (is_xmm(o[0])) line(fmt("%s = sse::from32(%s);", xmm(o[0]).c_str(), read(o[1], 32).c_str()));
+            else line(write(o[0], fmt("sse::u32(%s, 0)", xmm(o[1]).c_str())));
+            return true;
+        case ZYDIS_MNEMONIC_MOVQ:
+            if (is_xmm(o[0]))
+                line(fmt("%s = sse::from64(sse::u64(%s, 0));", xmm(o[0]).c_str(),
+                         xsrc(o[1], 64).c_str()));
+            else line(fmt("wr64(M, %s, sse::u64(%s, 0));", ea(o[0]).c_str(), xmm(o[1]).c_str()));
+            return true;
+        case ZYDIS_MNEMONIC_MOVHPS:
+        case ZYDIS_MNEMONIC_MOVHPD:
+            if (is_xmm(o[0])) line(fmt("sse::set64(%s, 1, rd64(M, %s));", xmm(o[0]).c_str(), ea(o[1]).c_str()));
+            else line(fmt("wr64(M, %s, sse::u64(%s, 1));", ea(o[0]).c_str(), xmm(o[1]).c_str()));
+            return true;
+        case ZYDIS_MNEMONIC_MOVLPS:
+        case ZYDIS_MNEMONIC_MOVLPD:
+            if (is_xmm(o[0])) line(fmt("sse::set64(%s, 0, rd64(M, %s));", xmm(o[0]).c_str(), ea(o[1]).c_str()));
+            else line(fmt("wr64(M, %s, sse::u64(%s, 0));", ea(o[0]).c_str(), xmm(o[1]).c_str()));
+            return true;
+        default:
+            die("unsupported SSE instruction at %08x: %s", i.addr, i.text.c_str());
+        }
+    }
+
     void insn(const Insn& i) {
         if (is_x87(i.in.mnemonic)) return x87(i);
+        if (is_sse(i.in.mnemonic) && sse(i, (i.def | i.may_def) & i.live_out)) return;
         const auto m = i.in.mnemonic;
         const auto* o = i.ops;
         const unsigned n = i.in.operand_count_visible;

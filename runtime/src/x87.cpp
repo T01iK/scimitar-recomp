@@ -12,6 +12,8 @@ namespace scimitar::x87 {
 
 namespace {
 
+bool g_qemu = false;
+
 using u128 = unsigned __int128;
 
 enum Class { kZeroC, kFinite, kInf, kNaN };
@@ -170,9 +172,9 @@ uint64_t pack_ieee(const U& u, int prec, int ebits, int rc) {
     switch (u.cls) {
     case kZeroC: return sign;
     case kInf: return sign | inf;
-    case kNaN: {
+    case kNaN: {  // quieted (QEMU keeps a signalling NaN signalling)
         const uint64_t frac = (u.nan_mant << 1) >> (64 - (prec - 1));
-        return sign | inf | frac | (1ull << (prec - 2));
+        return sign | inf | frac | (g_qemu ? 0 : 1ull << (prec - 2));
     }
     default: break;
     }
@@ -195,8 +197,9 @@ U from_ieee(uint64_t bits, int prec, int ebits) {
     if (e == (1 << ebits) - 1) {
         if (frac == 0) u.cls = kInf;
         else {
-            u.cls = kNaN;  // loading quiets a signalling NaN
-            u.nan_mant = 0xc000000000000000ull | (frac << (64 - prec));
+            u.cls = kNaN;  // loading quiets a signalling NaN (QEMU: keeps it)
+            u.nan_mant = (g_qemu ? 0x8000000000000000ull : 0xc000000000000000ull) |
+                         (frac << (64 - prec));
         }
         return u;
     }
@@ -209,9 +212,15 @@ U from_ieee(uint64_t bits, int prec, int ebits) {
     return u;
 }
 
-F80 exact(const U& u) { return pack(u, 64, 0); }
+F80 exact(const U& u) {
+    if (u.cls == kNaN && g_qemu)  // keep the significand as loaded
+        return {u.nan_mant, (uint16_t)((u.sign ? 0x8000 : 0) | 0x7fff)};
+    return pack(u, 64, 0);
+}
 
 }  // namespace
+
+void set_qemu_compat(bool on) { g_qemu = on; }
 
 F80 from_f32(uint32_t bits) { return exact(from_ieee(bits, 24, 8)); }
 F80 from_f64(uint64_t bits) { return exact(from_ieee(bits, 53, 11)); }
@@ -234,9 +243,13 @@ uint64_t to_f64(const X87& s, F80 v) { return pack_ieee(unpack(v), 53, 11, round
 int64_t to_int(const X87& s, F80 v, int bits, bool truncate) {
     const int64_t indefinite = (int64_t)(~0ull << (bits - 1));  // e.g. 0x8000 sign-extended
     const U u = unpack(v);
+    // QEMU's 32- and 64-bit fisttp saturate positive overflow (and NaN) to the
+    // maximum; its 16-bit form stores the indefinite like the hardware.
+    const int64_t positive_overflow = g_qemu && truncate && bits >= 32 ? ~indefinite : indefinite;
     if (u.cls == kZeroC) return 0;
-    if (u.cls != kFinite) return indefinite;
-    if (u.exp >= 64) return indefinite;
+    if (u.cls == kNaN) return positive_overflow;
+    if (u.cls == kInf) return u.sign ? indefinite : positive_overflow;
+    if (u.exp >= 64) return u.sign ? indefinite : positive_overflow;
     // Integer part and the bits below it.
     u128 ip, rest, half;
     const int shift = kTop - u.exp;  // >= 63
@@ -259,7 +272,7 @@ int64_t to_int(const X87& s, F80 v, int bits, bool truncate) {
     }
     if (inc) ip++;
     const u128 limit = (u128)1 << (bits - 1);  // |min|
-    if (u.sign ? ip > limit : ip >= limit) return indefinite;
+    if (u.sign ? ip > limit : ip >= limit) return u.sign ? indefinite : positive_overflow;
     return (int64_t)(u.sign ? 0 - (uint64_t)ip : (uint64_t)ip);
 }
 

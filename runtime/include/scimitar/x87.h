@@ -48,6 +48,13 @@ F80 div(const X87& s, F80 a, F80 b);
 inline F80 chs(F80 a) { return {a.mant, (uint16_t)(a.se ^ 0x8000)}; }
 inline F80 abs(F80 a) { return {a.mant, (uint16_t)(a.se & 0x7fff)}; }
 
+// Test harnesses compare against Unicorn, whose QEMU base differs from x86
+// hardware in two places: 32/64-bit fisttp of an out-of-range value saturates
+// instead of storing the integer indefinite, and converting a signalling NaN
+// (loads from float/double, stores to them) does not quiet it. When enabled, this runtime does the same (tests only; the
+// default is the hardware behaviour).
+void set_qemu_compat(bool on);
+
 // The value an empty register reads as (stack underflow, masked): the
 // default quiet NaN.
 constexpr F80 kIndefinite{0xc000000000000000ull, 0xffff};

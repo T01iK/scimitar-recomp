@@ -14,7 +14,7 @@ add_library(scimitar_macho STATIC recomp/src/macho.cpp)
 target_include_directories(scimitar_macho PUBLIC recomp/src)
 
 add_library(scimitar_runtime STATIC runtime/src/guest_memory.cpp runtime/src/runtime.cpp
-            runtime/src/image_loader.cpp runtime/src/x87.cpp)
+            runtime/src/image_loader.cpp runtime/src/x87.cpp runtime/src/sse.cpp)
 target_include_directories(scimitar_runtime PUBLIC runtime/include)
 target_link_libraries(scimitar_runtime PUBLIC scimitar_macho)
 
