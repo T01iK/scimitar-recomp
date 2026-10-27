@@ -24,6 +24,9 @@ std::vector<FuncEntry>& registry() {
     return r;
 }
 std::once_flag g_sorted;
+std::vector<const FuncEntry*> g_lookup;  // address hash -> entry, built with the sort
+uint32_t g_lookup_bits = 0;
+inline uint32_t lookup_hash(uint32_t addr) { return (addr * 0x9E3779B1u) >> (32 - g_lookup_bits); }
 
 constexpr uint32_t kHostSlots = kHostFnSpan / kHostFnStride;
 FuncEntry g_host[kHostSlots];
@@ -48,10 +51,23 @@ const FuncEntry* find_function(uint32_t addr) {
     std::call_once(g_sorted, [&] {
         std::sort(r.begin(), r.end(),
                   [](const FuncEntry& a, const FuncEntry& b) { return a.addr < b.addr; });
+        // Every virtual and indirect call looks its target up here: an
+        // open-addressing table (at most half full) makes that one or two probes.
+        uint32_t bits = 10;
+        while ((1u << bits) < 2 * r.size()) bits++;
+        g_lookup_bits = bits;
+        g_lookup.assign(1u << bits, nullptr);
+        for (const FuncEntry& e : r) {
+            uint32_t k = lookup_hash(e.addr);
+            while (g_lookup[k]) k = (k + 1) & ((1u << bits) - 1);
+            g_lookup[k] = &e;
+        }
     });
-    auto it = std::lower_bound(r.begin(), r.end(), addr,
-                               [](const FuncEntry& e, uint32_t a) { return e.addr < a; });
-    return it != r.end() && it->addr == addr ? &*it : nullptr;
+    const uint32_t mask = (1u << g_lookup_bits) - 1;
+    for (uint32_t k = lookup_hash(addr);; k = (k + 1) & mask) {
+        const FuncEntry* e = g_lookup[k];
+        if (!e || e->addr == addr) return e;
+    }
 }
 
 const FuncEntry* find_function_containing(uint32_t addr) {

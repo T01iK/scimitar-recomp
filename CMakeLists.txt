@@ -261,7 +261,11 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
             VERBATIM)
         add_library(ac2_full STATIC ${FULL_GEN})
         target_link_libraries(ac2_full PUBLIC scimitar_runtime)
-        set_source_files_properties(${FULL_GEN} PROPERTIES COMPILE_OPTIONS "-O1")
+        # Optimization of the generated game code: the render thread spends most
+        # of its time there, so it pays to optimize, at the cost of build time.
+        set(SCIMITAR_GEN_OPT "-O2" CACHE STRING "Optimization flags for the translated game code")
+        separate_arguments(SCIMITAR_GEN_OPT_LIST UNIX_COMMAND "${SCIMITAR_GEN_OPT}")
+        set_source_files_properties(${FULL_GEN} PROPERTIES COMPILE_OPTIONS "${SCIMITAR_GEN_OPT_LIST}")
 
         # The port: the whole game, the platform layer and the entry point.
         add_executable(ac2 games/ac2/main.cpp games/ac2/overrides.cpp games/ac2/shell.mm)

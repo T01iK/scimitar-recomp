@@ -1293,6 +1293,73 @@ std::string demangle(const std::string& name) {
     return out;
 }
 
+
+// Register caching. The guest registers a function uses live in local variables
+// rather than in the Context: guest memory is accessed through a uint8_t
+// pointer, which may alias anything, so with registers in the Context the C++
+// compiler has to reload them after every guest store. The locals are written
+// back to the Context before anything else can see it (a call to another
+// function, an indirect call, an import, cpuid, fatal, a return) and read again
+// after a call. Works on the finished body: c.eax... become eax..., c.xmm[N]
+// becomes xmmN. Returns the declarations to put at the top of the function.
+std::string cache_registers(std::string& body) {
+    static const char* kGpr[] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"};
+    auto replace_all = [](std::string& s, const std::string& from, const std::string& to) {
+        for (size_t p = s.find(from); p != std::string::npos; p = s.find(from, p + to.size()))
+            s.replace(p, from.size(), to);
+    };
+    std::vector<std::pair<std::string, std::string>> used;  // local, Context field
+    for (const char* r : kGpr) {
+        const std::string field = std::string("c.") + r;
+        if (body.find(field) == std::string::npos) continue;
+        replace_all(body, field, r);
+        used.emplace_back(r, field);
+    }
+    for (int k = 0; k < 8; k++) {
+        const std::string field = fmt("c.xmm[%d]", k), local = fmt("xmm%d", k);
+        if (body.find(field) == std::string::npos) continue;
+        replace_all(body, field, local);
+        used.emplace_back(local, field);
+    }
+    if (used.empty()) return "";
+    std::string out_sync, in_sync, decl;
+    for (const auto& [local, field] : used) {
+        out_sync += field + " = " + local + "; ";
+        in_sync += local + " = " + field + "; ";
+        decl += fmt("    auto %s = %s;\n", local.c_str(), field.c_str());
+    }
+    // Rewrite line by line: calls get a sync on both sides, returns and fatal
+    // calls one before.
+    std::string out;
+    out.reserve(body.size() + body.size() / 4);
+    size_t pos = 0;
+    while (pos < body.size()) {
+        size_t end = body.find('\n', pos);
+        if (end == std::string::npos) end = body.size();
+        const std::string line = body.substr(pos, end - pos);
+        pos = end + 1;
+        const size_t ind = line.find_first_not_of(' ');
+        const std::string code = ind == std::string::npos ? "" : line.substr(ind);
+        const std::string pad = ind == std::string::npos ? "" : line.substr(0, ind);
+        const bool is_call = (code.rfind("f_", 0) == 0 && code.size() > 6 && code.compare(code.size() - 4, 4, "(c);") == 0) ||
+                             (code.rfind("imp_", 0) == 0 && code.compare(code.size() - 4, 4, "(c);") == 0) ||
+                             code == "call_indirect(c, t);" || code == "cpuid(c);";
+        if (is_call) {
+            out += pad + out_sync + "\n" + line + "\n" + pad + in_sync + "\n";
+        } else if (code == "return;") {
+            out += pad + out_sync + "\n" + line + "\n";
+        } else if (code.rfind("default: ", 0) == 0 && code.find("fatal(") != std::string::npos) {
+            out += pad + "default: " + out_sync + code.substr(9) + "\n";  // inside the switch
+        } else if (code.find("fatal(") != std::string::npos) {
+            out += pad + out_sync + "\n" + line + "\n";
+        } else {
+            out += line + "\n";
+        }
+    }
+    body = std::move(out);
+    return decl;
+}
+
 EmitResult emit_function(DecodedFunction& fn, const std::string& cname, const Image* image,
                          const std::string& comment) {
     if (!fn.errors.empty()) die("%s: %s", cname.c_str(), fn.errors.front().c_str());
@@ -1344,6 +1411,8 @@ EmitResult emit_function(DecodedFunction& fn, const std::string& cname, const Im
         }
     }
 
+    const std::string regs = cache_registers(body);
+
     std::string& out = res.code;
     if (!comment.empty()) out += "// " + comment + "\n";
     out += fmt("void %s(scimitar::Context& c) {\n", cname.c_str());
@@ -1351,6 +1420,7 @@ EmitResult emit_function(DecodedFunction& fn, const std::string& cname, const Im
     out += "    uint8_t* const M = c.mem->base();\n";
     out += "    [[maybe_unused]] bool cf = false, pf = false, zf = false, sf = false, of = false;\n";
     if (live_at_entry) out += "    // NOTE: flags read before being set; they start as false.\n";
+    out += regs;
     out += body;
     out += "}\n";
     return res;

@@ -39,11 +39,47 @@ std::map<uint32_t, std::unique_ptr<std::recursive_mutex>>& mutexes() {
     return m;
 }
 
-std::recursive_mutex& mutex_at(uint32_t a) {
+// Every pthread_mutex_lock/unlock looks its host mutex up by guest address, so
+// a lock-free open-addressing cache sits in front of the map: a hit needs no
+// lock. Host mutexes are never freed (destroy keeps them for the address's next
+// use), so a cached pointer stays valid. When the cache fills up, lookups fall
+// back to the map under the lock.
+constexpr uint32_t kMutexCacheBits = 18;
+struct MutexSlot {
+    std::atomic<uint32_t> addr{0};
+    std::atomic<std::recursive_mutex*> mutex{nullptr};
+};
+MutexSlot g_mutex_cache[1u << kMutexCacheBits];
+std::atomic<uint32_t> g_mutex_cache_used{0};
+
+std::recursive_mutex& mutex_slow(uint32_t a) {
     std::lock_guard<std::mutex> l(g_lock);
     auto& p = mutexes()[a];
     if (!p) p = std::make_unique<std::recursive_mutex>();
     return *p;
+}
+
+std::recursive_mutex& mutex_at(uint32_t a) {
+    constexpr uint32_t mask = (1u << kMutexCacheBits) - 1;
+    for (uint32_t k = (a * 0x9E3779B1u) >> (32 - kMutexCacheBits), n = 0; n < 64; k = (k + 1) & mask, n++) {
+        MutexSlot& s = g_mutex_cache[k];
+        const uint32_t key = s.addr.load(std::memory_order_acquire);
+        if (key == a) {
+            if (std::recursive_mutex* m = s.mutex.load(std::memory_order_acquire)) return *m;
+            break;  // being filled in by another thread
+        }
+        if (key) continue;
+        if (g_mutex_cache_used.load(std::memory_order_relaxed) > (3u << kMutexCacheBits) / 4) break;
+        uint32_t expected = 0;
+        if (s.addr.compare_exchange_strong(expected, a, std::memory_order_acq_rel)) {
+            std::recursive_mutex& m = mutex_slow(a);
+            s.mutex.store(&m, std::memory_order_release);
+            g_mutex_cache_used.fetch_add(1, std::memory_order_relaxed);
+            return m;
+        }
+        if (expected == a) break;  // another thread claimed this address just now
+    }
+    return mutex_slow(a);
 }
 
 // A per-host-thread identity the guest sees as pthread_t and as a mach port.
@@ -78,16 +114,13 @@ void imp_pthread_mutexattr_destroy_UNIX2003(Context& c) { shim_return(c, 0); }
 // All guest mutexes are recursive host mutexes: a game that relocks a normal
 // mutex on the same thread would deadlock on x86 too, so this only matters for
 // code that relies on trylock failing for the owner, which the game does not.
+// A host mutex is kept for good once its address has been used (the cache in
+// mutex_at points at it); init and destroy leave it, unlocked, for reuse.
 void imp_pthread_mutex_init(Context& c) {
-    std::lock_guard<std::mutex> l(g_lock);
-    mutexes()[arg32(c, 0)] = std::make_unique<std::recursive_mutex>();
+    mutex_at(arg32(c, 0));
     shim_return(c, 0);
 }
-void imp_pthread_mutex_destroy(Context& c) {
-    std::lock_guard<std::mutex> l(g_lock);
-    mutexes().erase(arg32(c, 0));
-    shim_return(c, 0);
-}
+void imp_pthread_mutex_destroy(Context& c) { shim_return(c, 0); }
 void imp_pthread_mutex_lock(Context& c) {
     mutex_at(arg32(c, 0)).lock();
     shim_return(c, 0);
@@ -315,10 +348,12 @@ std::map<uint32_t, std::unique_ptr<RWLock>>& rwlocks() {
     static std::map<uint32_t, std::unique_ptr<RWLock>> m;
     return m;
 }
-RWLock& rwlock_at(uint32_t a, bool fresh = false) {
+// Like mutexes, a host rwlock is kept once its address has been used: another
+// thread may still be waiting on it when the game initializes the address again.
+RWLock& rwlock_at(uint32_t a) {
     std::lock_guard<std::mutex> l(g_lock);
     auto& p = rwlocks()[a];
-    if (!p || fresh) p = std::make_unique<RWLock>();
+    if (!p) p = std::make_unique<RWLock>();
     return *p;
 }
 
@@ -382,7 +417,7 @@ void imp_pthread_cond_timedwait_relative_np(Context& c) {
 }
 
 void imp_pthread_rwlock_init_UNIX2003(Context& c) {
-    rwlock_at(arg32(c, 0), true);
+    rwlock_at(arg32(c, 0));
     shim_return(c, 0);
 }
 void imp_pthread_rwlock_destroy_UNIX2003(Context& c) { shim_return(c, 0); }

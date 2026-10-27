@@ -33,7 +33,27 @@ void* W(Context& c, uint32_t a) { return a ? c.mem->ptr(a) : nullptr; }
 GLfloat F(Context& c, int i) { return arg_f32(c, i); }
 GLboolean B(Context& c, int i) { return (GLboolean)(arg32(c, i) & 0xff); }
 
+// The buffers bound to each target, tracked in glBindBuffer(ARB) and
+// glDeleteBuffersARB rather than asked with glGetIntegerv on every draw and
+// attribute pointer (Apple's GL makes that query expensive). One context,
+// driven by the render thread.
+GLuint g_array_buffer = 0, g_element_buffer = 0, g_pack_buffer = 0, g_unpack_buffer = 0;
+GLuint* buffer_slot(GLenum target) {
+    switch (target) {
+    case GL_ARRAY_BUFFER: return &g_array_buffer;
+    case GL_ELEMENT_ARRAY_BUFFER: return &g_element_buffer;
+    case GL_PIXEL_PACK_BUFFER: return &g_pack_buffer;
+    case GL_PIXEL_UNPACK_BUFFER: return &g_unpack_buffer;
+    default: return nullptr;
+    }
+}
 bool bound(GLenum binding) {
+    switch (binding) {
+    case GL_ARRAY_BUFFER_BINDING: return g_array_buffer != 0;
+    case GL_ELEMENT_ARRAY_BUFFER_BINDING: return g_element_buffer != 0;
+    case GL_PIXEL_PACK_BUFFER_BINDING: return g_pack_buffer != 0;
+    case GL_PIXEL_UNPACK_BUFFER_BINDING: return g_unpack_buffer != 0;
+    }
     GLint b = 0;
     glGetIntegerv(binding, &b);
     return b != 0;
@@ -145,7 +165,7 @@ template <typename F> void draw_with_shadow_fallback(F draw) {
 // (GLsizei n, GLuint* ids) in or out
 #define VNP(N) void imp_##N(Context& c) { log_call(__func__, c, 2); N((GLsizei)arg32(c, 0), (GLuint*)W(c, arg32(c, 1))); shim_return(c, 0); }
 
-V1(glBegin) V2(glBeginQuery) V2(glBindBuffer) V2(glBindBufferARB)
+V1(glBegin) V2(glBeginQuery)
 V2(glBindRenderbufferEXT)
 V1(glBlendEquation) V2(glBlendFunc) V1(glClearStencil) V1(glCullFace)
 V1(glDepthFunc) V1(glDisable) V1(glDisableVertexAttribArray) V1(glEnable)
@@ -154,7 +174,7 @@ V5(glFramebufferTexture2DEXT) V1(glFrontFace) V0(glLoadIdentity) V1(glMatrixMode
 V2(glPolygonMode) V0(glPopAttrib) V0(glPopMatrix) V1(glPushAttrib) V0(glPushMatrix)
 V1(glReadBuffer) V4(glRenderbufferStorageEXT) V5(glRenderbufferStorageMultisampleEXT)
 V3(glStencilFunc) V1(glStencilMask) V3(glStencilOp) V3(glTexParameteri)
-VNP(glDeleteBuffersARB) VNP(glDeleteFramebuffersEXT) VNP(glDeleteProgramsARB) VNP(glDeleteQueries)
+VNP(glDeleteFramebuffersEXT) VNP(glDeleteProgramsARB) VNP(glDeleteQueries)
 VNP(glDeleteRenderbuffersEXT) VNP(glDeleteTextures) VNP(glGenBuffersARB) VNP(glGenFramebuffersEXT)
 VNP(glGenProgramsARB) VNP(glGenQueries) VNP(glGenRenderbuffersEXT) VNP(glGenTextures)
 #undef V0
@@ -178,6 +198,26 @@ void imp_glClear(Context& c) { log_call(__func__, c, 4);
 void imp_glDrawArrays(Context& c) { log_call(__func__, c, 4);
     g_draws++;
     draw_with_shadow_fallback([&] { glDrawArrays(arg32(c, 0), arg32(c, 1), arg32(c, 2)); });
+    shim_return(c, 0);
+}
+void imp_glBindBuffer(Context& c) { log_call(__func__, c, 2);
+    if (GLuint* slot = buffer_slot(arg32(c, 0))) *slot = arg32(c, 1);
+    glBindBuffer(arg32(c, 0), arg32(c, 1));
+    shim_return(c, 0);
+}
+void imp_glBindBufferARB(Context& c) { log_call(__func__, c, 2);
+    if (GLuint* slot = buffer_slot(arg32(c, 0))) *slot = arg32(c, 1);
+    glBindBufferARB(arg32(c, 0), arg32(c, 1));
+    shim_return(c, 0);
+}
+// Deleting a bound buffer unbinds it.
+void imp_glDeleteBuffersARB(Context& c) { log_call(__func__, c, 2);
+    const GLsizei n = (GLsizei)arg32(c, 0);
+    const GLuint* ids = (const GLuint*)W(c, arg32(c, 1));
+    for (GLsizei k = 0; k < n && ids; k++)
+        for (GLuint* slot : {&g_array_buffer, &g_element_buffer, &g_pack_buffer, &g_unpack_buffer})
+            if (*slot == ids[k]) *slot = 0;
+    glDeleteBuffersARB(n, ids);
     shim_return(c, 0);
 }
 void imp_glActiveTexture(Context& c) { log_call(__func__, c, 1);
@@ -460,6 +500,19 @@ void imp_CGLReleaseContext(Context& c) { log_call(__func__, c, 4);
 namespace scimitar {
 
 void gl_frame_presented(uint64_t frame) {
+    // Apple's multithreaded GL engine moves the driver's work (state validation,
+    // command encoding) off the render thread, which spends about a third of
+    // its time there otherwise. SCIMITAR_GL_MP=0 leaves it off.
+    static bool mp_done = false;
+    if (!mp_done) {
+        mp_done = true;
+        const char* mp = std::getenv("SCIMITAR_GL_MP");
+        if (!(mp && mp[0] == '0'))
+            if (CGLContextObj ctx = CGLGetCurrentContext()) {
+                const CGLError e = CGLEnable(ctx, kCGLCEMPEngine);
+                if (std::getenv("SCIMITAR_VERBOSE")) std::fprintf(stderr, "gl: multithreaded engine %s\n", e ? "unavailable" : "on");
+            }
+    }
     imports::g_log = imports::g_log_frame && frame + 1 == imports::g_log_frame;
     if (imports::g_log_frame && frame == imports::g_log_frame) std::fprintf(stderr, "gl: end of frame %llu\n", (unsigned long long)frame);
 }

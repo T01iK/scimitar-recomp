@@ -46,6 +46,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -117,6 +118,15 @@ struct Shell {
 Shell g;
 std::atomic<uint64_t> g_frames{0};
 bool g_keys_used = false;  // a key or mouse button went down since the last pump (main thread)
+
+// The GL context belongs to the render thread from MacSetContextOpenGL on; the
+// main thread's view updates ([NSOpenGLContext update] on resize, full screen
+// and mode switches) wait for a frame boundary, where MacUpdateOpenGL hands the
+// context over, instead of racing the render thread's drawing.
+std::timed_mutex g_gl_frame;
+std::atomic<bool> g_main_wants_gl{false};
+bool g_layout_pending = false;  // main thread: an update that could not get the context yet
+thread_local bool t_holds_gl = false;
 
 // Mac virtual key code -> HID keyboard usage (page 7), 0 for none.
 uint32_t hid_usage(uint16_t key) {
@@ -495,6 +505,7 @@ void track_activation(Context& c) {
 }
 
 void pump(Context& c) {
+    if (g_layout_pending) scimitar_layout_gl_view();
     static bool stats_at_start = std::getenv("SCIMITAR_STATS") != nullptr;
     if (stats_at_start && g.window) stats_at_start = false, toggle_stats();
     update_stats();
@@ -503,9 +514,19 @@ void pump(Context& c) {
     switch_input(c, poll_gamepad());
     @autoreleasepool {
         apply_window_mode();
-        for (;;) {
+        // The engine's main thread spins on this (Engine::WaitForLoopDone: a
+        // mutex-guarded flag, then the event pump) for the whole game. Waiting up
+        // to 2 ms for the first event instead of polling frees that core and the
+        // mutex, at a cost of at most 2 ms of input latency.
+        // SCIMITAR_PUMP_WAIT_US sets the wait (0 polls, as the original did).
+        static const double wait = [] {
+            const char* v = std::getenv("SCIMITAR_PUMP_WAIT_US");
+            return (v ? std::atof(v) : 2000.0) / 1e6;
+        }();
+        for (bool first = true;; first = false) {
             NSEvent* e = [NSApp nextEventMatchingMask:NSEventMaskAny
-                                            untilDate:[NSDate distantPast]
+                                            untilDate:first && wait > 0 ? [NSDate dateWithTimeIntervalSinceNow:wait]
+                                                                        : [NSDate distantPast]
                                                inMode:NSDefaultRunLoopMode
                                               dequeue:YES];
             if (!e) break;
@@ -590,15 +611,23 @@ void pump(Context& c) {
 // thread's present out meanwhile).
 void scimitar_layout_gl_view() {
     if (!g.window || !g.view) return;
+    g_layout_pending = false;
     const NSSize s = g.window.contentView.bounds.size;
     const double scale = std::min(s.width / g.aspect_w, s.height / g.aspect_h);
     const double vw = std::floor(g.aspect_w * scale), vh = std::floor(g.aspect_h * scale);
     g.view.frame = NSMakeRect(std::floor((s.width - vw) / 2), std::floor((s.height - vh) / 2), vw, vh);
     place_stats();
     if (g.gl) {
-        CGLLockContext(g.gl.CGLContextObj);
-        [g.gl update];
-        CGLUnlockContext(g.gl.CGLContextObj);
+        g_main_wants_gl = true;
+        if (g_gl_frame.try_lock_for(std::chrono::milliseconds(100))) {
+            CGLLockContext(g.gl.CGLContextObj);
+            [g.gl update];
+            CGLUnlockContext(g.gl.CGLContextObj);
+            g_gl_frame.unlock();
+        } else {
+            g_layout_pending = true;  // the render thread is busy (loading): next pump
+        }
+        g_main_wants_gl = false;
     }
 }
 
@@ -685,6 +714,7 @@ void f_000fe140(Context& c) {
 
 // void MacSetContextOpenGL(void): makes the context current on this thread.
 void f_000fe310(Context& c) {
+    if (!t_holds_gl && !NSThread.isMainThread) g_gl_frame.lock(), t_holds_gl = true;
     [g.gl makeCurrentContext];
     shim_return(c, 0);
 }
@@ -698,6 +728,34 @@ void f_000fe590(Context& c) {
     static const char* shots = std::getenv("SCIMITAR_SCREENSHOT");
     frames++;
     g_frames = frames;
+    // SCIMITAR_BENCH=FIRST-LAST: frame times from FIRST to LAST, then the average
+    // and percentiles, and exit.
+    {
+        static uint64_t bench_first = 0, bench_last = 0;
+        static bool bench_init = false;
+        static std::vector<double> times;
+        static auto prev = std::chrono::steady_clock::now();
+        if (!bench_init) {
+            bench_init = true;
+            if (const char* b = std::getenv("SCIMITAR_BENCH"))
+                std::sscanf(b, "%llu-%llu", (unsigned long long*)&bench_first, (unsigned long long*)&bench_last);
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (bench_last && frames > bench_first && frames <= bench_last)
+            times.push_back(std::chrono::duration<double, std::milli>(now - prev).count());
+        prev = now;
+        if (bench_last && frames == bench_last) {
+            std::vector<double> t = times;
+            std::sort(t.begin(), t.end());
+            double sum = 0;
+            for (double x : t) sum += x;
+            auto pct = [&](double p) { return t.empty() ? 0.0 : t[std::min(t.size() - 1, (size_t)(p * t.size()))]; };
+            std::fprintf(stderr, "bench: frames %llu-%llu: %.1f fps avg, frame ms p50 %.2f p95 %.2f p99 %.2f max %.2f\n",
+                         (unsigned long long)bench_first, (unsigned long long)bench_last,
+                         t.empty() ? 0.0 : 1000.0 * t.size() / sum, pct(0.5), pct(0.95), pct(0.99), t.empty() ? 0.0 : t.back());
+            std::_Exit(0);
+        }
+    }
     static auto last = std::chrono::steady_clock::now();  // progress line timing
     static const uint64_t exit_frame = std::getenv("SCIMITAR_EXIT_FRAME") ? std::strtoull(std::getenv("SCIMITAR_EXIT_FRAME"), nullptr, 0) : 0;
     if (exit_frame && frames >= exit_frame) {
@@ -730,6 +788,13 @@ void f_000fe590(Context& c) {
     CGLLockContext(g.gl.CGLContextObj);
     [g.gl flushBuffer];
     CGLUnlockContext(g.gl.CGLContextObj);
+    // Frame boundary: let a waiting main-thread view update in.
+    if (!t_holds_gl && !NSThread.isMainThread) g_gl_frame.lock(), t_holds_gl = true;
+    if (t_holds_gl && g_main_wants_gl.load()) {
+        g_gl_frame.unlock();
+        while (g_main_wants_gl.load()) std::this_thread::yield();
+        g_gl_frame.lock();
+    }
     shim_return(c, 0);
 }
 

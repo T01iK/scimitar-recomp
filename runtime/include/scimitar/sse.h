@@ -14,6 +14,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #include "scimitar/context.h"
 
@@ -78,24 +81,75 @@ inline float rcp(float a) { return fix1(a, 1.0f / a); }
 inline float rsqrt(float a) { return fix1(a, 1.0f / sqrt(a)); }
 
 // ---- scalar and packed arithmetic: d = d op s ----
-#define SCIMITAR_SSE_BINARY(NAME, FN)                                                      \
+// Packed operations on arm64 run as one NEON instruction; only when a lane of
+// the result is NaN are the lanes redone one by one with the x86 NaN rules
+// (rare, so the check is a single vector compare). min/max are a compare and
+// select, which is exactly x86's rule.
+#define SCIMITAR_SSE_SCALAR(NAME, FN)                                                      \
     inline X NAME##ss(X d, const X& s) { set(d, 0, FN(f32(d, 0), f32(s, 0))); return d; } \
-    inline X NAME##sd(X d, const X& s) { set(d, 0, FN(f64(d, 0), f64(s, 0))); return d; } \
-    inline X NAME##ps(X d, const X& s) {                                                  \
+    inline X NAME##sd(X d, const X& s) { set(d, 0, FN(f64(d, 0), f64(s, 0))); return d; }
+#define SCIMITAR_SSE_PACKED_LANES(NAME, FN)                                                \
+    inline X NAME##ps_lanes(X d, const X& s) {                                            \
         for (int i = 0; i < 4; i++) set(d, i, FN(f32(d, i), f32(s, i)));                   \
         return d;                                                                          \
     }                                                                                      \
-    inline X NAME##pd(X d, const X& s) {                                                  \
+    inline X NAME##pd_lanes(X d, const X& s) {                                            \
         for (int i = 0; i < 2; i++) set(d, i, FN(f64(d, i), f64(s, i)));                   \
         return d;                                                                          \
     }
-SCIMITAR_SSE_BINARY(add, add)
-SCIMITAR_SSE_BINARY(sub, sub)
-SCIMITAR_SSE_BINARY(mul, mul)
-SCIMITAR_SSE_BINARY(div, div)
-SCIMITAR_SSE_BINARY(min, min)
-SCIMITAR_SSE_BINARY(max, max)
-#undef SCIMITAR_SSE_BINARY
+SCIMITAR_SSE_SCALAR(add, add)
+SCIMITAR_SSE_SCALAR(sub, sub)
+SCIMITAR_SSE_SCALAR(mul, mul)
+SCIMITAR_SSE_SCALAR(div, div)
+SCIMITAR_SSE_SCALAR(min, min)
+SCIMITAR_SSE_SCALAR(max, max)
+SCIMITAR_SSE_PACKED_LANES(add, add)
+SCIMITAR_SSE_PACKED_LANES(sub, sub)
+SCIMITAR_SSE_PACKED_LANES(mul, mul)
+SCIMITAR_SSE_PACKED_LANES(div, div)
+SCIMITAR_SSE_PACKED_LANES(min, min)
+SCIMITAR_SSE_PACKED_LANES(max, max)
+#undef SCIMITAR_SSE_SCALAR
+#undef SCIMITAR_SSE_PACKED_LANES
+
+#if defined(__aarch64__)
+inline float32x4_t vf(const X& x) { float32x4_t v; std::memcpy(&v, x.b, 16); return v; }
+inline float64x2_t vd(const X& x) { float64x2_t v; std::memcpy(&v, x.b, 16); return v; }
+inline X xv(float32x4_t v) { X x; std::memcpy(x.b, &v, 16); return x; }
+inline X xv(float64x2_t v) { X x; std::memcpy(x.b, &v, 16); return x; }
+inline bool any_nan(float32x4_t r) { return vminvq_u32(vceqq_f32(r, r)) == 0; }
+inline bool any_nan(float64x2_t r) { return (vgetq_lane_u64(vceqq_f64(r, r), 0) & vgetq_lane_u64(vceqq_f64(r, r), 1)) == 0; }
+#define SCIMITAR_SSE_NEON(NAME, OPF, OPD)                                                  \
+    inline X NAME##ps(X d, const X& s) {                                                  \
+        const float32x4_t r = OPF(vf(d), vf(s));                                           \
+        return __builtin_expect(any_nan(r), 0) ? NAME##ps_lanes(d, s) : xv(r);             \
+    }                                                                                      \
+    inline X NAME##pd(X d, const X& s) {                                                  \
+        const float64x2_t r = OPD(vd(d), vd(s));                                           \
+        return __builtin_expect(any_nan(r), 0) ? NAME##pd_lanes(d, s) : xv(r);             \
+    }
+SCIMITAR_SSE_NEON(add, vaddq_f32, vaddq_f64)
+SCIMITAR_SSE_NEON(sub, vsubq_f32, vsubq_f64)
+SCIMITAR_SSE_NEON(mul, vmulq_f32, vmulq_f64)
+SCIMITAR_SSE_NEON(div, vdivq_f32, vdivq_f64)
+#undef SCIMITAR_SSE_NEON
+// x86 min/max: the first operand if strictly smaller (larger), else the second.
+inline X minps(X d, const X& s) { const float32x4_t a = vf(d), b = vf(s); return xv(vbslq_f32(vcltq_f32(a, b), a, b)); }
+inline X maxps(X d, const X& s) { const float32x4_t a = vf(d), b = vf(s); return xv(vbslq_f32(vcgtq_f32(a, b), a, b)); }
+inline X minpd(X d, const X& s) { const float64x2_t a = vd(d), b = vd(s); return xv(vbslq_f64(vcltq_f64(a, b), a, b)); }
+inline X maxpd(X d, const X& s) { const float64x2_t a = vd(d), b = vd(s); return xv(vbslq_f64(vcgtq_f64(a, b), a, b)); }
+#else
+#define SCIMITAR_SSE_PACKED(NAME)                                                          \
+    inline X NAME##ps(X d, const X& s) { return NAME##ps_lanes(d, s); }                   \
+    inline X NAME##pd(X d, const X& s) { return NAME##pd_lanes(d, s); }
+SCIMITAR_SSE_PACKED(add)
+SCIMITAR_SSE_PACKED(sub)
+SCIMITAR_SSE_PACKED(mul)
+SCIMITAR_SSE_PACKED(div)
+SCIMITAR_SSE_PACKED(min)
+SCIMITAR_SSE_PACKED(max)
+#undef SCIMITAR_SSE_PACKED
+#endif
 
 inline X sqrtss(X d, const X& s) { set(d, 0, sqrt(f32(s, 0))); return d; }
 inline X sqrtsd(X d, const X& s) { set(d, 0, sqrt(f64(s, 0))); return d; }
