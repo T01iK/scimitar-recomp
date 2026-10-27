@@ -16,6 +16,13 @@
 // and MacGetMouseState hands both out exactly as the original did. All of this
 // runs on the guest main thread, which is the host main thread.
 //
+// Game pads: the first connected controller the GameController framework
+// offers as an extended gamepad (Xbox, PlayStation, MFi, ...) drives the
+// virtual HID pad (platform/src/iokit.cpp, scimitar/gamepad.h), polled once per
+// frame. The game looks for pads once, at startup, so a controller must be
+// connected before launch; the game then lists it as an input device in its
+// options. SCIMITAR_PAD scripts pad input for unattended runs (below).
+//
 // F6 shows or hides a statistics overlay (frame rate, CPU, memory, guest heap);
 // SCIMITAR_STATS=1 starts with it shown. F6 is not passed to the game.
 //
@@ -27,6 +34,7 @@
 // SCIMITAR_WINDOWED=1 starts full-screen modes in a window.
 #define GL_SILENCE_DEPRECATION
 #import <Cocoa/Cocoa.h>
+#import <GameController/GameController.h>
 #import <OpenGL/OpenGL.h>
 #import <OpenGL/gl.h>
 
@@ -36,12 +44,16 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include <mach/mach.h>
+#include <pthread.h>
 #include <sys/resource.h>
 
+#include "scimitar/gamepad.h"
 #include "scimitar/guest_heap.h"
 #include "scimitar/runtime.h"
 
@@ -274,10 +286,128 @@ void press_scripted_keys(Context& c) {
         }
 }
 
+// ---- game pads ----
+
+// SCIMITAR_PAD="frame:control[:hold],...": scripted pad input, held for `hold`
+// frames (default 10); setting it at all (SCIMITAR_PAD=1) gives the game a pad
+// even with no controller connected. Controls: a b x y lb rb lt rt ls rs start
+// back guide up down left right (buttons, triggers fully pulled, d-pad), and
+// the sticks fully pushed: lup ldown lleft lright rup rdown rleft rright.
+struct ScriptedPad {
+    uint64_t frame;
+    std::string control;
+    uint32_t hold = 10;
+};
+std::vector<ScriptedPad> scripted_pad() {
+    std::vector<ScriptedPad> out;
+    const char* s = std::getenv("SCIMITAR_PAD");
+    while (s && *s) {
+        unsigned long long f;
+        char control[16];
+        unsigned hold;
+        int n = 0;
+        if (std::sscanf(s, "%llu:%15[a-z]%n", &f, control, &n) == 2) {
+            out.push_back({f, control});
+            s += n;
+            if (std::sscanf(s, ":%u%n", &hold, &n) == 1) out.back().hold = hold, s += n;
+        }
+        const char* comma = std::strchr(s, ',');
+        s = comma ? comma + 1 : nullptr;
+    }
+    return out;
+}
+
+// Applies one scripted control to the pad state; false if it is not one.
+bool apply_control(scimitar::GamepadState& p, const std::string& k) {
+    using B = scimitar::GamepadState;
+    static const std::pair<const char*, uint32_t> kButtons[] = {
+        {"a", B::A}, {"b", B::B}, {"x", B::X}, {"y", B::Y}, {"lb", B::LeftShoulder}, {"rb", B::RightShoulder},
+        {"ls", B::LeftThumb}, {"rs", B::RightThumb}, {"start", B::Start}, {"back", B::Back}, {"guide", B::Guide},
+        {"up", B::Up}, {"down", B::Down}, {"left", B::Left}, {"right", B::Right}};
+    for (const auto& [name, bit] : kButtons)
+        if (k == name) return p.buttons |= bit, true;
+    if (k == "lt") return p.left_trigger = 1, true;
+    if (k == "rt") return p.right_trigger = 1, true;
+    if (k == "lup") return p.left_y = 1, true;
+    if (k == "ldown") return p.left_y = -1, true;
+    if (k == "lleft") return p.left_x = -1, true;
+    if (k == "lright") return p.left_x = 1, true;
+    if (k == "rup") return p.right_y = 1, true;
+    if (k == "rdown") return p.right_y = -1, true;
+    if (k == "rleft") return p.right_x = -1, true;
+    if (k == "rright") return p.right_x = 1, true;
+    return false;
+}
+
+GCController* first_gamepad() {
+    for (GCController* p in GCController.controllers)
+        if (p.extendedGamepad) return p;
+    return nil;
+}
+
+// The pad probe (asked by iokit.cpp when the game looks for pads): controllers
+// that are already connected appear a moment after launch, so on the main
+// thread wait up to half a second for one.
+std::string probe_gamepad() {
+    @autoreleasepool {
+        GCController.shouldMonitorBackgroundEvents = YES;  // read the pad even when our window lost focus
+        if (pthread_main_np()) {
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+            while (!first_gamepad() && std::chrono::steady_clock::now() < until)
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
+        }
+        GCController* p = first_gamepad();
+        if (!p) return {};
+        NSString* name = p.vendorName ?: @"Game Controller";
+        if (std::getenv("SCIMITAR_TRACE_INPUT")) std::fprintf(stderr, "ac2: controller \"%s\"\n", name.UTF8String);
+        return name.UTF8String;
+    }
+}
+const bool g_probe_set = (scimitar::set_gamepad_probe(probe_gamepad), true);
+
+// Once per frame: the controller's state and the scripted controls to the pad.
+void poll_gamepad() {
+    static std::vector<ScriptedPad> script = scripted_pad();
+    static size_t next = 0;
+    static std::vector<ScriptedPad> held;
+    static bool had_controller = false;
+    const uint64_t now = g_frames.load();
+    scimitar::GamepadState p;
+    @autoreleasepool {
+        GCController* pad = first_gamepad();
+        if (std::getenv("SCIMITAR_TRACE_INPUT") && (pad != nil) != had_controller)
+            std::fprintf(stderr, "ac2: controller %s\n", pad ? "connected" : "disconnected");
+        had_controller = pad != nil;
+        if (GCExtendedGamepad* g = pad.extendedGamepad) {
+            using B = scimitar::GamepadState;
+            p.left_x = g.leftThumbstick.xAxis.value, p.left_y = g.leftThumbstick.yAxis.value;
+            p.right_x = g.rightThumbstick.xAxis.value, p.right_y = g.rightThumbstick.yAxis.value;
+            p.left_trigger = g.leftTrigger.value, p.right_trigger = g.rightTrigger.value;
+            const std::pair<GCControllerButtonInput*, uint32_t> buttons[] = {
+                {g.buttonA, B::A}, {g.buttonB, B::B}, {g.buttonX, B::X}, {g.buttonY, B::Y},
+                {g.leftShoulder, B::LeftShoulder}, {g.rightShoulder, B::RightShoulder},
+                {g.leftThumbstickButton, B::LeftThumb}, {g.rightThumbstickButton, B::RightThumb},
+                {g.buttonMenu, B::Start}, {g.buttonOptions, B::Back}, {g.buttonHome, B::Guide},
+                {g.dpad.up, B::Up}, {g.dpad.down, B::Down}, {g.dpad.left, B::Left}, {g.dpad.right, B::Right}};
+            for (const auto& [input, bit] : buttons)
+                if (input.pressed) p.buttons |= bit;  // nil inputs (no Home button, ...) read as released
+        }
+    }
+    for (; next < script.size() && script[next].frame <= now; next++) {
+        std::fprintf(stderr, "ac2: frame %llu: pad %s\n", (unsigned long long)now, script[next].control.c_str());
+        held.push_back({now + script[next].hold, script[next].control});
+    }
+    for (size_t i = 0; i < held.size();)
+        if (held[i].frame <= now) held.erase(held.begin() + i);
+        else apply_control(p, held[i++].control);
+    scimitar::hid_gamepad_state(p);
+}
+
 // The original delegate told the game when the application became active or
 // inactive (applicationDidFinishLaunching/DidBecomeActive/WillResignActive):
 // the pad manager, keyboard and mouse included, only runs while active. With
-// scripted keys (SCIMITAR_KEYS) the game is always active, focus or not.
+// scripted keys or pad input (SCIMITAR_KEYS, SCIMITAR_PAD) the game is always
+// active, focus or not.
 //
 // While really active the mouse is captured, as the original did by hiding the
 // cursor and recentring it: the cursor is hidden and decoupled from the mouse,
@@ -296,7 +426,7 @@ void capture_mouse(bool on) {
 
 void track_activation(Context& c) {
     static int last = -1;
-    static const bool always = std::getenv("SCIMITAR_KEYS") != nullptr;
+    static const bool always = std::getenv("SCIMITAR_KEYS") != nullptr || std::getenv("SCIMITAR_PAD") != nullptr;
     // Launched from another app's process, macOS may keep that app frontmost
     // while our window has the keyboard: a key window counts as active too.
     const bool really = NSApp.isActive || g.window.isKeyWindow;
@@ -315,6 +445,7 @@ void pump(Context& c) {
     update_stats();
     track_activation(c);
     press_scripted_keys(c);
+    poll_gamepad();
     @autoreleasepool {
         apply_window_mode();
         for (;;) {

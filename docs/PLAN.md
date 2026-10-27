@@ -142,8 +142,9 @@ imported data, runs all 3,652 static initializers and the game's `main`, and rea
 **gameplay**: the title screen, Story Mode, name entry (a local save is written), then
 the opening sequence in the Abstergo lab, rendered through the host's legacy OpenGL 2.1
 with the game's ARB programs, at about 100 fps at 800x600 from an `-O1` build on an
-M1 Pro, steady past 15,000 frames. Keyboard input works (virtual HID keyboard); audio
-runs through Wwise into a host AUGraph.
+M1 Pro, steady past 15,000 frames. Keyboard input works (virtual HID keyboard), and so
+do game pads (a virtual HID pad fed from the GameController framework); audio runs
+through Wwise into a host AUGraph.
 
 What it took, beyond the translator: the Intel 1/1 Mach timebase (Apple Silicon's
 125/3 made the engine's clock 0); guest thread stacks freed on exit (Wwise starts a
@@ -154,7 +155,7 @@ Cocoa key handlers (`MacHandleKeyDown` only feeds the debug console); rwlocks th
 another thread may unlock.
 
 Bink videos play through FFmpeg (`platform/src/bink.cpp`: the Ubisoft logo at startup,
-with its audio track on a host output unit). Not done yet: game pads. The mouse is captured
+with its audio track on a host output unit). The mouse is captured
 while the game is active (hidden, decoupled cursor), as the original did. Shadow
 samplers (units 9 and 10 in 9,282 forge programs) left with a colour texture bound
 get a lit 1x1 depth texture per draw, where Apple's GL would sample zero. A 45,000-frame
@@ -170,13 +171,42 @@ Graphics lists the display's modes (the game keeps its settings in
 original, and defaults to the desktop mode); switching resolution at runtime goes
 through the game's "keep these settings?" prompt and resizes the GL surface.
 
+Game pads, as the Mac build finds them: `PadManagerNative` looks once, at startup, for
+IOHIDDevice services with PrimaryUsagePage 1 / PrimaryUsage 5 and makes each an
+`io_kit::Joystick` (HID manager matching DeviceUsagePage 1 / DeviceUsage 0, queue of
+X/Y/Z/Rx/Ry/Rz and buttons 1-128, no hat) behind `PadMac`, in slots 5-7 after the five
+keyboard and mouse profiles; only the selected slot drives the game (Options, or
+`[Input] SelectedInput=<pad name>` at startup). `PadIoKit`'s constructor picks a
+built-in layout from vendor/product (0x045e/0x028e Xbox 360 = type 6, also 0x045e/0x0289
+Xbox, 0x0738/0x4516 Mad Catz, 0x0e8f/0x0001, 0x0c12/0x0005, 0x0925/0x8866,
+0x6666/0x0667), else type 8, which maps through `[VendorID/ProductID]` ini bindings
+that no shipped file provides. But the Mac `io_kit::Device` never reads vendor, product
+or name (no registry property call), so on a real Mac every pad was type 8 with
+nothing bound. The port's virtual pad (`platform/src/iokit.cpp`) answers the service
+lookup when a controller is connected, and overrides of `Device::vendorId`/`productId`/
+`product` (`games/ac2/overrides.cpp`) make it the Xbox 360 controller with the
+controller's name. Type 6 reads the 360Controller driver's layout (buttons 1 A, 2 B,
+3 X, 4 Y, 5 LB, 6 RB, 7/8 stick clicks, 9 Start, 10 Back, 11 Guide, 12-15 d-pad up,
+down, left, right; sticks on X/Y and Rx/Ry, +-32768; triggers on Z/Rz, pressed when
+above 0) into a fresh state every frame, so the virtual queue hands out every element
+on each drain. Checked by scripted pad runs: the title, the main menu by d-pad and
+stick (the game switches its prompts to controller buttons), Story Mode, name entry and
+the opening; in Florence (`/nobink /world:Firenze`) the right stick turns the camera,
+the left stick walks Ezio, Start opens the Animus menu, the d-pad moves in it and B
+closes it. Not checked yet: a real controller (only scripted input so far).
+
 The startup videos' "ko" directory is the original Mac build's own behaviour, not a
 port bug: `StartupVideoManager::DetectStartupVideosForLanguage` checks
 `videos\en/Warning_Disclaimer.bik` (a Windows separator) with a plain `open`, which
 fails on any Mac, so it falls back to language 12, whose video directory is "ko".
 
 Unattended runs: `SCIMITAR_KEYS="2000:36,2600:36,3200:36,3800:36"` (frame:keycode[:hold])
-presses Return through the menus, `SCIMITAR_EXIT_FRAME`, `SCIMITAR_SCREENSHOT=dir`
+presses Return through the menus; `SCIMITAR_PAD="2600:a,3200:down,7000:lup:600"`
+(frame:control[:hold], controls a b x y lb rb lt rt ls rs start back guide up down
+left right, and lup ldown lleft lright rup rdown rleft rright for the sticks; any value,
+e.g. `1`, gives the game a pad without a controller) does the same with the pad, which
+must be the selected input (`HOME=/tmp/somewhere` with an `Assassin2.ini` there keeps
+the real settings untouched); `SCIMITAR_EXIT_FRAME`, `SCIMITAR_SCREENSHOT=dir`
 (+`SCIMITAR_SCREENSHOT_EVERY`), `SCIMITAR_SAVE_DIR`; traces: `SCIMITAR_TRACE_GL`,
 `SCIMITAR_TRACE_GL_FRAME=N`, `SCIMITAR_TRACE_INPUT`, `SCIMITAR_TRACE_FILES`, `SCIMITAR_TRACE_THREADS`,
 `SCIMITAR_TRACE_ALLOCS`, `SCIMITAR_TRACE_OBJC`.

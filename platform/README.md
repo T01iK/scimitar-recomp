@@ -37,7 +37,7 @@ the game and implementing what the stubs report is how this layer grows.
 | `src/data_imports.cpp` | binds the pointer slots of imported symbols: functions passed by address get host functions for their shims; `stdin`/`stdout`/`stderr`, `_DefaultRuneLocale` (the ctype tables, i386 layout), `__mb_cur_max`, `mach_task_self_`, the stack guard and the CF/Cocoa constants get values |
 | `src/opengl.cpp` | OpenGL, CGL and GLU (103 imports) passed to the host's legacy OpenGL 2.1: buffer offsets instead of pointers when a VBO/IBO/PBO is bound, mapped buffers through a guest copy, ARB vertex programs cleaned of `vertex.attrib[N].secondary`; `SCIMITAR_TRACE_GL` counts draws and checks programs, `SCIMITAR_TRACE_GL_FRAME=N` logs every call of frame N |
 | `src/audio.cpp` | AUGraph, AudioUnit and AudioObject: Wwise's output graph as a host AUGraph whose render callback calls the guest's on a per-thread guest context |
-| `src/iokit.cpp` | IOKit HID: one virtual keyboard fed by the shell (`hid_keyboard_event`, HID usages) and a silent virtual mouse; the game needs both to read the keyboard. Service lookups find nothing |
+| `src/iokit.cpp` | IOKit HID: one virtual keyboard fed by the shell (`hid_keyboard_event`, HID usages) and a silent virtual mouse; the game needs both to read the keyboard. One virtual game pad (`scimitar/gamepad.h`): the joystick service the game looks for once at startup, present when the shell's probe reports a controller or `SCIMITAR_PAD` is set, with the Xbox 360 controller's HID layout (buttons 1-15, X/Y/Rx/Ry sticks, Z/Rz triggers); each drain of its queue hands out every element's current value, because the game's Xbox 360 pad type rebuilds its state from the queue every frame. `SCIMITAR_TRACE_INPUT` logs the lookups and every change in what the game reads |
 | `src/coregraphics.cpp` | the pre-10.6 display mode dictionaries (with the safe-for-hardware flag the engine filters on); mode switches are reported by the shell (`set_display_mode`) instead of changing the display |
 | `src/carbon_fork.cpp` | Carbon `FSOpenFork`, `PBReadForkSync/Async`, `FSCloseFork`: async reads on a worker thread that calls the guest completion routine |
 | `src/bink.cpp` | the 14 Bink functions on FFmpeg (bink demuxer, binkvideo/binkaudio decoders, swscale to the 32-bit BGRA the game copies into its texture, swresample to a host output unit per video); the BINK structure the game reads lives in guest memory; frames are paced by the wall clock. Without FFmpeg (found by pkg-config) `BinkOpen` fails and videos are skipped |
@@ -54,4 +54,4 @@ static initializers and calls the game's `main`.
 
 The Cocoa shell itself (application, window, OpenGL context, event pump, display
 modes) is game code in `games/ac2/shell.mm`, which replaces the game's `Mac*`
-functions. Still to come: game pads, mouse capture.
+functions; it also feeds the virtual pad from the GameController framework.

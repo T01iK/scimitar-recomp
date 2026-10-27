@@ -239,6 +239,9 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
                    MacScheduleSwitchMode MacSwitchModeIfNeeded MacGetDisplayID)
             list(APPEND AC2_SHELL_OVERRIDES --override _${fn})
         endforeach()
+        # io_kit::Device's vendor, product and name, for the virtual game pad (overrides.cpp).
+        list(APPEND AC2_SHELL_OVERRIDES --override __ZNK6io_kit6Device8vendorIdEv
+             --override __ZNK6io_kit6Device9productIdEv --override __ZNK6io_kit6Device7productEv)
         set(FULL_GEN)
         math(EXPR FULL_LAST "${FULL_PARTS} - 1")
         foreach(k RANGE ${FULL_LAST})
@@ -262,7 +265,8 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
         add_executable(ac2 games/ac2/main.cpp games/ac2/overrides.cpp games/ac2/shell.mm)
         find_library(COCOA_FW Cocoa REQUIRED)
         set_source_files_properties(games/ac2/shell.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-        target_link_libraries(ac2 PRIVATE scimitar_platform ${COCOA_FW}
+        find_library(GAMECONTROLLER_FW GameController REQUIRED)
+        target_link_libraries(ac2 PRIVATE scimitar_platform ${COCOA_FW} ${GAMECONTROLLER_FW}
             "LINKER:-force_load,$<TARGET_FILE:ac2_full>"
             "LINKER:-force_load,$<TARGET_FILE:scimitar_platform>")
         add_dependencies(ac2 ac2_full)
