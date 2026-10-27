@@ -69,7 +69,8 @@ struct AudioOut {
         for (UInt32 k = 0; k < frames * 2; k++) {
             float v = 0;
             if (!a->paused && !a->samples.empty()) {
-                v = a->samples.front() * a->volume;
+                static const bool mute = std::getenv("SCIMITAR_MUTE") != nullptr;  // tests: no sound
+                v = mute ? 0.0f : a->samples.front() * a->volume;
                 a->samples.pop_front();
             }
             dst[k] = v;

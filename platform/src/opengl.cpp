@@ -12,6 +12,8 @@
 #include <OpenGL/glext.h>
 #include <OpenGL/glu.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -19,6 +21,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "scimitar/guest_heap.h"
 #include "scimitar/imports.h"
@@ -87,6 +90,54 @@ struct Mapping {
 std::mutex g_map_lock;
 std::map<GLenum, Mapping> g_maps;
 
+// Write-only maps without the driver. With Apple's multithreaded GL engine,
+// glMapBuffer (and the glGetBufferParameteriv for its size) make the render
+// thread wait for the GL thread to drain its queue; the game orphans and maps a
+// dynamic buffer about 75 times a frame. A write-only map hands out a guest
+// staging block instead (kept per buffer), and unmap uploads it with
+// glBufferSubData, which queues without waiting. Buffer sizes come from
+// glBufferData.
+std::map<GLuint, uint32_t> g_buffer_size;                 // buffer -> size from glBufferData
+std::map<GLuint, std::pair<uint32_t, uint32_t>> g_staging;  // buffer -> guest block, its size
+
+// Occlusion queries without a wait per read. The game reads about 950 queries a
+// frame (available, then result), interleaved with its draws, and every read
+// made the render thread wait for the GL thread. The first read of a frame now
+// collects every finished query at once; reads are answered from that.
+struct Query {
+    bool available = false;
+    GLuint result = 0;
+    uint64_t asked = ~0ull;  // the frame of the last availability read
+};
+std::map<GLuint, Query> g_queries;
+std::vector<std::pair<GLuint, uint64_t>> g_pending_queries;  // ended, not collected: id, frame
+GLuint g_active_query = 0;
+uint64_t g_frame = 0, g_query_frame = ~0ull;
+
+// Queries that ended in an earlier frame are waited for (the game waits for
+// every one anyway), all at once; this frame's are only polled.
+void collect_queries() {
+    std::vector<std::pair<GLuint, uint64_t>> still;
+    for (const auto& [id, frame] : g_pending_queries) {
+        if (id == g_active_query) {
+            still.push_back({id, frame});
+            continue;
+        }
+        if (frame == g_frame) {
+            GLint available = 0;
+            glGetQueryObjectiv(id, GL_QUERY_RESULT_AVAILABLE, &available);
+            if (!available) {
+                still.push_back({id, frame});
+                continue;
+            }
+        }
+        GLuint r = 0;
+        glGetQueryObjectuiv(id, GL_QUERY_RESULT, &r);
+        g_queries[id].available = true, g_queries[id].result = r;
+    }
+    g_pending_queries.swap(still);
+}
+
 // Shadow samplers. 9,282 of the forge fragment programs read texture units 9
 // and 10 as SHADOW2D, and the engine sometimes leaves a colour texture bound
 // there. NVIDIA's GL of the time compared against it; Apple's samples zero
@@ -101,6 +152,42 @@ std::map<GLuint, bool> g_depth_texture;   // texture -> has a depth format
 std::map<GLuint, uint32_t> g_shadow_units;  // fragment program -> unit mask
 GLuint g_fragment_program = 0;
 GLuint g_lit_shadow = 0;                  // the 1x1 depth texture
+
+// Redundant state filtering. The engine already skips most repeated state,
+// but about 10% of its calls still repeat the current value (glTexEnvf nearly
+// always), and uniform uploads often resend the same data. Every call is work
+// for the GL thread, which is the bottleneck, so repeats are dropped here.
+// Measured: no gain (the lookups cost the render thread what the GL thread
+// saves), so it is off unless SCIMITAR_GL_FILTER=1. Popping attributes and
+// deleting buffers forget what is known.
+const bool g_filter = std::getenv("SCIMITAR_GL_FILTER") && std::getenv("SCIMITAR_GL_FILTER")[0] == '1';
+std::atomic<uint64_t> g_filtered{0};
+struct EnvParams {
+    float v[256][4];
+    bool valid[256] = {};
+};
+EnvParams g_env_vertex, g_env_fragment;
+std::map<uint64_t, uint32_t> g_texenv;            // (unit, target, pname) -> value bits
+std::map<uint32_t, std::array<uint32_t, 6>> g_attrib;  // index -> size, type, norm, stride, pointer, buffer
+std::map<int, std::array<uint32_t, 4>> g_scalar;  // which call -> its arguments
+void forget_state() {
+    std::fill(std::begin(g_env_vertex.valid), std::end(g_env_vertex.valid), false);
+    std::fill(std::begin(g_env_fragment.valid), std::end(g_env_fragment.valid), false);
+    g_texenv.clear();
+    g_attrib.clear();
+    g_scalar.clear();
+}
+// True when this call (identified by `which`) repeats its last arguments.
+bool same_scalar(int which, std::array<uint32_t, 4> args) {
+    if (!g_filter) return false;
+    auto it = g_scalar.find(which);
+    if (it != g_scalar.end() && it->second == args) {
+        g_filtered++;
+        return true;
+    }
+    g_scalar[which] = args;
+    return false;
+}
 
 bool is_depth_format(GLint f) {
     return f == GL_DEPTH_COMPONENT || f == GL_DEPTH_COMPONENT16 || f == GL_DEPTH_COMPONENT24 ||
@@ -165,15 +252,15 @@ template <typename F> void draw_with_shadow_fallback(F draw) {
 // (GLsizei n, GLuint* ids) in or out
 #define VNP(N) void imp_##N(Context& c) { log_call(__func__, c, 2); N((GLsizei)arg32(c, 0), (GLuint*)W(c, arg32(c, 1))); shim_return(c, 0); }
 
-V1(glBegin) V2(glBeginQuery)
+V1(glBegin)
 V2(glBindRenderbufferEXT)
-V1(glBlendEquation) V2(glBlendFunc) V1(glClearStencil) V1(glCullFace)
-V1(glDepthFunc) V1(glDisable) V1(glDisableVertexAttribArray) V1(glEnable)
-V1(glEnableVertexAttribArray) V0(glEnd) V1(glEndQuery) V0(glFlush) V4(glFramebufferRenderbufferEXT)
+V1(glBlendEquation) V1(glClearStencil) V1(glCullFace)
+V1(glDisable) V1(glDisableVertexAttribArray) V1(glEnable)
+V1(glEnableVertexAttribArray) V0(glEnd) V4(glFramebufferRenderbufferEXT)
 V5(glFramebufferTexture2DEXT) V1(glFrontFace) V0(glLoadIdentity) V1(glMatrixMode) V2(glPixelStorei)
-V2(glPolygonMode) V0(glPopAttrib) V0(glPopMatrix) V1(glPushAttrib) V0(glPushMatrix)
+V0(glPopMatrix) V1(glPushAttrib) V0(glPushMatrix)
 V1(glReadBuffer) V4(glRenderbufferStorageEXT) V5(glRenderbufferStorageMultisampleEXT)
-V3(glStencilFunc) V1(glStencilMask) V3(glStencilOp) V3(glTexParameteri)
+V3(glStencilFunc) V3(glTexParameteri)
 VNP(glDeleteFramebuffersEXT) VNP(glDeleteProgramsARB) VNP(glDeleteQueries)
 VNP(glDeleteRenderbuffersEXT) VNP(glDeleteTextures) VNP(glGenBuffersARB) VNP(glGenFramebuffersEXT)
 VNP(glGenProgramsARB) VNP(glGenQueries) VNP(glGenRenderbuffersEXT) VNP(glGenTextures)
@@ -201,12 +288,24 @@ void imp_glDrawArrays(Context& c) { log_call(__func__, c, 4);
     shim_return(c, 0);
 }
 void imp_glBindBuffer(Context& c) { log_call(__func__, c, 2);
-    if (GLuint* slot = buffer_slot(arg32(c, 0))) *slot = arg32(c, 1);
+    if (GLuint* slot = buffer_slot(arg32(c, 0))) {
+        if (g_filter && *slot == arg32(c, 1)) {
+            g_filtered++;
+            return shim_return(c, 0);
+        }
+        *slot = arg32(c, 1);
+    }
     glBindBuffer(arg32(c, 0), arg32(c, 1));
     shim_return(c, 0);
 }
 void imp_glBindBufferARB(Context& c) { log_call(__func__, c, 2);
-    if (GLuint* slot = buffer_slot(arg32(c, 0))) *slot = arg32(c, 1);
+    if (GLuint* slot = buffer_slot(arg32(c, 0))) {
+        if (g_filter && *slot == arg32(c, 1)) {
+            g_filtered++;
+            return shim_return(c, 0);
+        }
+        *slot = arg32(c, 1);
+    }
     glBindBufferARB(arg32(c, 0), arg32(c, 1));
     shim_return(c, 0);
 }
@@ -214,9 +313,14 @@ void imp_glBindBufferARB(Context& c) { log_call(__func__, c, 2);
 void imp_glDeleteBuffersARB(Context& c) { log_call(__func__, c, 2);
     const GLsizei n = (GLsizei)arg32(c, 0);
     const GLuint* ids = (const GLuint*)W(c, arg32(c, 1));
-    for (GLsizei k = 0; k < n && ids; k++)
+    for (GLsizei k = 0; k < n && ids; k++) {
         for (GLuint* slot : {&g_array_buffer, &g_element_buffer, &g_pack_buffer, &g_unpack_buffer})
             if (*slot == ids[k]) *slot = 0;
+        g_buffer_size.erase(ids[k]);
+        g_attrib.clear();
+        auto st = g_staging.find(ids[k]);
+        if (st != g_staging.end()) heap::release(*c.mem, st->second.first), g_staging.erase(st);
+    }
     glDeleteBuffersARB(n, ids);
     shim_return(c, 0);
 }
@@ -245,19 +349,65 @@ void imp_glViewport(Context& c) {
     glViewport(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3));
     shim_return(c, 0);
 }
-void imp_glAlphaFunc(Context& c) { log_call(__func__, c, 4); glAlphaFunc(arg32(c, 0), F(c, 1)); shim_return(c, 0); }
-void imp_glBlendColor(Context& c) { log_call(__func__, c, 4); glBlendColor(F(c, 0), F(c, 1), F(c, 2), F(c, 3)); shim_return(c, 0); }
+void imp_glAlphaFunc(Context& c) { log_call(__func__, c, 2);
+    if (!same_scalar(1, {arg32(c, 0), arg32(c, 1), 0, 0})) glAlphaFunc(arg32(c, 0), F(c, 1));
+    shim_return(c, 0);
+}
+void imp_glBlendFunc(Context& c) { log_call(__func__, c, 2);
+    if (!same_scalar(2, {arg32(c, 0), arg32(c, 1), 0, 0})) glBlendFunc(arg32(c, 0), arg32(c, 1));
+    shim_return(c, 0);
+}
+void imp_glDepthFunc(Context& c) { log_call(__func__, c, 1);
+    if (!same_scalar(3, {arg32(c, 0), 0, 0, 0})) glDepthFunc(arg32(c, 0));
+    shim_return(c, 0);
+}
+void imp_glPolygonMode(Context& c) { log_call(__func__, c, 2);
+    if (!same_scalar(4, {arg32(c, 0), arg32(c, 1), 0, 0})) glPolygonMode(arg32(c, 0), arg32(c, 1));
+    shim_return(c, 0);
+}
+void imp_glStencilMask(Context& c) { log_call(__func__, c, 1);
+    if (!same_scalar(5, {arg32(c, 0), 0, 0, 0})) glStencilMask(arg32(c, 0));
+    shim_return(c, 0);
+}
+void imp_glStencilOp(Context& c) { log_call(__func__, c, 3);
+    if (!same_scalar(6, {arg32(c, 0), arg32(c, 1), arg32(c, 2), 0})) glStencilOp(arg32(c, 0), arg32(c, 1), arg32(c, 2));
+    shim_return(c, 0);
+}
+void imp_glPopAttrib(Context& c) { log_call(__func__, c, 0);
+    glPopAttrib();
+    forget_state();
+    shim_return(c, 0);
+}
+void imp_glBlendColor(Context& c) { log_call(__func__, c, 4);
+    if (!same_scalar(7, {arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3)})) glBlendColor(F(c, 0), F(c, 1), F(c, 2), F(c, 3));
+    shim_return(c, 0);
+}
 void imp_glClearColor(Context& c) { log_call(__func__, c, 4); glClearColor(F(c, 0), F(c, 1), F(c, 2), F(c, 3)); shim_return(c, 0); }
 void imp_glClearDepth(Context& c) { log_call(__func__, c, 4); glClearDepth(arg_f64(c, 0)); shim_return(c, 0); }
 void imp_glDepthRange(Context& c) { log_call(__func__, c, 4); glDepthRange(arg_f64(c, 0), arg_f64(c, 2)); shim_return(c, 0); }
 void imp_glColorMask(Context& c) { log_call(__func__, c, 4); glColorMask(B(c, 0), B(c, 1), B(c, 2), B(c, 3)); shim_return(c, 0); }
-void imp_glDepthMask(Context& c) { log_call(__func__, c, 4); glDepthMask(B(c, 0)); shim_return(c, 0); }
+void imp_glDepthMask(Context& c) { log_call(__func__, c, 1);
+    if (!same_scalar(8, {arg32(c, 0) & 0xff, 0, 0, 0})) glDepthMask(B(c, 0));
+    shim_return(c, 0);
+}
 void imp_glPolygonOffset(Context& c) { log_call(__func__, c, 4); glPolygonOffset(F(c, 0), F(c, 1)); shim_return(c, 0); }
 void imp_glRotatef(Context& c) { log_call(__func__, c, 4); glRotatef(F(c, 0), F(c, 1), F(c, 2), F(c, 3)); shim_return(c, 0); }
 void imp_glTranslatef(Context& c) { log_call(__func__, c, 4); glTranslatef(F(c, 0), F(c, 1), F(c, 2)); shim_return(c, 0); }
 void imp_glVertex3f(Context& c) { log_call(__func__, c, 4); glVertex3f(F(c, 0), F(c, 1), F(c, 2)); shim_return(c, 0); }
 void imp_glTexCoord2f(Context& c) { log_call(__func__, c, 4); glTexCoord2f(F(c, 0), F(c, 1)); shim_return(c, 0); }
-void imp_glTexEnvf(Context& c) { log_call(__func__, c, 4); glTexEnvf(arg32(c, 0), arg32(c, 1), F(c, 2)); shim_return(c, 0); }
+void imp_glTexEnvf(Context& c) { log_call(__func__, c, 4);
+    const uint64_t key = (uint64_t)g_unit << 48 | (uint64_t)(arg32(c, 0) & 0xffff) << 32 | arg32(c, 1);
+    if (g_filter) {
+        auto it = g_texenv.find(key);
+        if (it != g_texenv.end() && it->second == arg32(c, 2)) {
+            g_filtered++;
+            return shim_return(c, 0);
+        }
+        g_texenv[key] = arg32(c, 2);
+    }
+    glTexEnvf(arg32(c, 0), arg32(c, 1), F(c, 2));
+    shim_return(c, 0);
+}
 void imp_glTexParameterfv(Context& c) { log_call(__func__, c, 4);
     glTexParameterfv(arg32(c, 0), arg32(c, 1), (const GLfloat*)P(c, arg32(c, 2)));
     shim_return(c, 0);
@@ -266,8 +416,70 @@ void imp_glGetError(Context& c) { log_call(__func__, c, 4); shim_return(c, glGet
 void imp_glGetBooleanv(Context& c) { log_call(__func__, c, 4); glGetBooleanv(arg32(c, 0), (GLboolean*)W(c, arg32(c, 1))); shim_return(c, 0); }
 void imp_glGetFloatv(Context& c) { log_call(__func__, c, 4); glGetFloatv(arg32(c, 0), (GLfloat*)W(c, arg32(c, 1))); shim_return(c, 0); }
 void imp_glGetIntegerv(Context& c) { log_call(__func__, c, 4); glGetIntegerv(arg32(c, 0), (GLint*)W(c, arg32(c, 1))); shim_return(c, 0); }
+// glFlush: one context, and presenting flushes; a flush would only make the
+// render thread wait for the GL thread.
+void imp_glFlush(Context& c) { log_call(__func__, c, 0);
+    static const bool keep = std::getenv("SCIMITAR_GL_FLUSH") && std::getenv("SCIMITAR_GL_FLUSH")[0] == '1';
+    if (keep) glFlush();
+    shim_return(c, 0);
+}
+void imp_glBeginQuery(Context& c) { log_call(__func__, c, 2);
+    const GLuint id = arg32(c, 1);
+    g_queries[id] = {};
+    g_active_query = id;
+    glBeginQuery(arg32(c, 0), id);
+    shim_return(c, 0);
+}
+void imp_glEndQuery(Context& c) { log_call(__func__, c, 1);
+    glEndQuery(arg32(c, 0));
+    if (g_active_query) g_pending_queries.push_back({g_active_query, g_frame});
+    g_active_query = 0;
+    shim_return(c, 0);
+}
 void imp_glGetQueryObjectiv(Context& c) { log_call(__func__, c, 4);
-    glGetQueryObjectiv(arg32(c, 0), arg32(c, 1), (GLint*)W(c, arg32(c, 2)));
+    const GLuint id = arg32(c, 0);
+    const GLenum pname = arg32(c, 1);
+    GLint* out = (GLint*)W(c, arg32(c, 2));
+    static const bool batch = !(std::getenv("SCIMITAR_GL_BATCH_QUERIES") && std::getenv("SCIMITAR_GL_BATCH_QUERIES")[0] == '0');
+    auto it = g_queries.find(id);
+    if (!batch || it == g_queries.end() || (pname != GL_QUERY_RESULT_AVAILABLE && pname != GL_QUERY_RESULT)) {
+        glGetQueryObjectiv(id, pname, out);
+        return shim_return(c, 0);
+    }
+    if (g_query_frame != g_frame) {
+        g_query_frame = g_frame;
+        collect_queries();
+        it = g_queries.find(id);
+    }
+    Query& q = it->second;
+    if (pname == GL_QUERY_RESULT_AVAILABLE) {
+        // Asked again within the frame: the caller is waiting for it (loading
+        // does), so ask the driver, after a flush so that the GPU gets there.
+        if (!q.available && q.asked == g_frame && id != g_active_query) {
+            GLint available = 0;
+            glGetQueryObjectiv(id, GL_QUERY_RESULT_AVAILABLE, &available);
+            if (available) {
+                GLuint r = 0;
+                glGetQueryObjectuiv(id, GL_QUERY_RESULT, &r);
+                q.available = true, q.result = r;
+                g_pending_queries.erase(std::remove_if(g_pending_queries.begin(), g_pending_queries.end(),
+                                                       [&](const auto& p) { return p.first == id; }),
+                                        g_pending_queries.end());
+            }
+        }
+        q.asked = g_frame;
+        *out = q.available ? 1 : 0;
+    } else {
+        if (!q.available && id != g_active_query) {  // the game insists: wait for it
+            GLuint r = 0;
+            glGetQueryObjectuiv(id, GL_QUERY_RESULT, &r);
+            q.available = true, q.result = r;
+            g_pending_queries.erase(std::remove_if(g_pending_queries.begin(), g_pending_queries.end(),
+                                                   [&](const auto& p) { return p.first == id; }),
+                                    g_pending_queries.end());
+        }
+        *out = (GLint)q.result;
+    }
     shim_return(c, 0);
 }
 void imp_glCheckFramebufferStatusEXT(Context& c) { log_call(__func__, c, 4); shim_return(c, glCheckFramebufferStatusEXT(arg32(c, 0))); }
@@ -281,6 +493,8 @@ void imp_glBlitFramebufferEXT(Context& c) { log_call(__func__, c, 4);
 // ---- buffers ----
 // glBufferDataARB(target, GLsizeiptrARB size, const void* data, usage): sizes are 32 bits
 void imp_glBufferDataARB(Context& c) { log_call(__func__, c, 4);
+    if (GLuint* slot = buffer_slot(arg32(c, 0)))
+        if (*slot) g_buffer_size[*slot] = arg32(c, 1);
     glBufferDataARB(arg32(c, 0), (GLsizeiptrARB)arg32(c, 1), P(c, arg32(c, 2)), arg32(c, 3));
     shim_return(c, 0);
 }
@@ -291,6 +505,24 @@ void imp_glBufferSubData(Context& c) { log_call(__func__, c, 4);
 // void* glMapBufferARB(target, access) -> a guest copy of the mapped range
 void imp_glMapBufferARB(Context& c) { log_call(__func__, c, 4);
     const GLenum target = arg32(c, 0), access = arg32(c, 1);
+    static const bool staged = !(std::getenv("SCIMITAR_GL_STAGED_MAPS") && std::getenv("SCIMITAR_GL_STAGED_MAPS")[0] == '0');
+    if (access == GL_WRITE_ONLY_ARB && staged) {
+        const GLuint* slot = buffer_slot(target);
+        const GLuint buffer = slot ? *slot : 0;
+        const auto sz = g_buffer_size.find(buffer);
+        if (buffer && sz != g_buffer_size.end() && sz->second) {
+            auto& st = g_staging[buffer];
+            if (st.second < sz->second) {
+                heap::release(*c.mem, st.first);
+                st = {heap::alloc(*c.mem, sz->second, 64), sz->second};
+            }
+            if (st.first) {
+                std::lock_guard<std::mutex> l(g_map_lock);
+                g_maps[target] = {nullptr, st.first, sz->second, access};
+                return shim_return(c, st.first);
+            }
+        }
+    }
     GLint size = 0;
     glGetBufferParameterivARB(target, GL_BUFFER_SIZE_ARB, &size);
     void* host = glMapBufferARB(target, access);
@@ -309,6 +541,10 @@ void imp_glUnmapBufferARB(Context& c) { log_call(__func__, c, 4);
         auto it = g_maps.find(target);
         if (it != g_maps.end()) m = it->second, g_maps.erase(it);
     }
+    if (!m.host && m.guest) {  // a staged write-only map
+        glBufferSubDataARB(target, 0, m.size, c.mem->ptr(m.guest));
+        return shim_return(c, GL_TRUE);
+    }
     if (m.host && m.access != GL_READ_ONLY_ARB) std::memcpy(m.host, c.mem->ptr(m.guest), m.size);
     const GLboolean r = glUnmapBufferARB(target);
     heap::release(*c.mem, m.guest);
@@ -318,6 +554,15 @@ void imp_glUnmapBufferARB(Context& c) { log_call(__func__, c, 4);
 // ---- drawing ----
 // glVertexAttribPointer(index, size, type, normalized, stride, pointer)
 void imp_glVertexAttribPointer(Context& c) { log_call(__func__, c, 4);
+    if (g_filter) {
+        const std::array<uint32_t, 6> a = {arg32(c, 1), arg32(c, 2), arg32(c, 3) & 0xff, arg32(c, 4), arg32(c, 5), g_array_buffer};
+        auto it = g_attrib.find(arg32(c, 0));
+        if (it != g_attrib.end() && it->second == a) {
+            g_filtered++;
+            return shim_return(c, 0);
+        }
+        g_attrib[arg32(c, 0)] = a;
+    }
     glVertexAttribPointer(arg32(c, 0), (GLint)arg32(c, 1), arg32(c, 2), B(c, 3), (GLsizei)arg32(c, 4),
                           PO(c, arg32(c, 5), GL_ARRAY_BUFFER_BINDING));
     shim_return(c, 0);
@@ -357,6 +602,29 @@ void imp_glProgramStringARB(Context& c) { log_call(__func__, c, 4);
 }
 // gl{Env,Local}Parameters4fvEXT(target, index, count, const float*)
 void imp_glProgramEnvParameters4fvEXT(Context& c) { log_call(__func__, c, 4);
+    if (g_filter) {
+        const GLenum target = arg32(c, 0);
+        const uint32_t index = arg32(c, 1), count = arg32(c, 2);
+        EnvParams* e = target == GL_VERTEX_PROGRAM_ARB ? &g_env_vertex : target == GL_FRAGMENT_PROGRAM_ARB ? &g_env_fragment : nullptr;
+        const float* data = (const float*)P(c, arg32(c, 3));
+        if (e && data && index + count <= 256 && count) {
+            // Send only the changed range, if any.
+            uint32_t first = count, last = 0;
+            for (uint32_t k = 0; k < count; k++)
+                if (!e->valid[index + k] || std::memcmp(e->v[index + k], data + 4 * k, 16) != 0) {
+                    if (first == count) first = k;
+                    last = k;
+                    std::memcpy(e->v[index + k], data + 4 * k, 16);
+                    e->valid[index + k] = true;
+                }
+            if (first == count) {
+                g_filtered++;
+                return shim_return(c, 0);
+            }
+            glProgramEnvParameters4fvEXT(target, index + first, (GLsizei)(last - first + 1), data + 4 * first);
+            return shim_return(c, 0);
+        }
+    }
     glProgramEnvParameters4fvEXT(arg32(c, 0), arg32(c, 1), (GLsizei)arg32(c, 2), (const GLfloat*)P(c, arg32(c, 3)));
     shim_return(c, 0);
 }
@@ -500,6 +768,7 @@ void imp_CGLReleaseContext(Context& c) { log_call(__func__, c, 4);
 namespace scimitar {
 
 void gl_frame_presented(uint64_t frame) {
+    imports::g_frame = frame;
     // Apple's multithreaded GL engine moves the driver's work (state validation,
     // command encoding) off the render thread, which spends about a third of
     // its time there otherwise. SCIMITAR_GL_MP=0 leaves it off.
@@ -520,10 +789,11 @@ void gl_frame_presented(uint64_t frame) {
 void gl_trace_frame() {
     if (!imports::g_trace) return;
     std::fprintf(stderr, "gl: %llu draws, %llu clears, %llu texture uploads, %llu framebuffer binds, %llu programs "
-                         "(%llu rejected), error now 0x%x\n",
+                         "(%llu rejected), %llu redundant calls dropped, error now 0x%x\n",
                  (unsigned long long)imports::g_draws.load(), (unsigned long long)imports::g_clears.load(),
                  (unsigned long long)imports::g_tex.load(), (unsigned long long)imports::g_fbo_binds.load(),
                  (unsigned long long)imports::g_programs.load(), (unsigned long long)imports::g_program_errors.load(),
+                 (unsigned long long)imports::g_filtered.load(),
                  glGetError());
 }
 

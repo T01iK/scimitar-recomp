@@ -10,6 +10,7 @@
 #include <AudioUnit/AudioUnit.h>
 #include <CoreAudio/CoreAudio.h>
 
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -105,7 +106,9 @@ OSStatus render(void* ref, AudioUnitRenderActionFlags* flags, const AudioTimeSta
         for (UInt32 k = 0; k < io->mNumberBuffers; k++) {
             const uint32_t b = glist + 4 + 12 * k;
             const uint32_t size = std::min<uint32_t>(m.read<uint32_t>(b + 4), io->mBuffers[k].mDataByteSize);
-            std::memcpy(io->mBuffers[k].mData, m.ptr(m.read<uint32_t>(b + 8)), size);
+            static const bool mute = std::getenv("SCIMITAR_MUTE") != nullptr;  // tests: same work, no sound
+            if (mute) std::memset(io->mBuffers[k].mData, 0, size);
+            else std::memcpy(io->mBuffers[k].mData, m.ptr(m.read<uint32_t>(b + 8)), size);
             io->mBuffers[k].mDataByteSize = size;
         }
     return r;

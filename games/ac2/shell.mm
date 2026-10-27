@@ -23,6 +23,10 @@
 // connected before launch; the game then lists it as an input device in its
 // options. SCIMITAR_PAD scripts pad input for unattended runs (below).
 //
+// For unattended tests, SCIMITAR_HIDDEN=1 keeps the window on screen but fully
+// transparent and click-through, with no Dock icon, no menu bar and no focus
+// taken (it never goes full screen; the mouse is not captured).
+//
 // F6 shows or hides a statistics overlay (frame rate, CPU, memory, guest heap);
 // SCIMITAR_STATS=1 starts with it shown. F6 is not passed to the game.
 //
@@ -117,6 +121,7 @@ struct Shell {
 };
 Shell g;
 std::atomic<uint64_t> g_frames{0};
+const bool g_hidden = std::getenv("SCIMITAR_HIDDEN") != nullptr;
 bool g_keys_used = false;  // a key or mouse button went down since the last pump (main thread)
 
 // The GL context belongs to the render thread from MacSetContextOpenGL on; the
@@ -198,8 +203,10 @@ void apply_window_mode() {
         [g.window setContentSize:NSMakeSize(std::floor(w * scale), std::floor(h * scale))];
         [g.window center];
     }
+    if (g_hidden) fullscreen = false;
     if (fullscreen != is_fullscreen) [g.window toggleFullScreen:nil];
-    [g.window makeKeyAndOrderFront:nil];
+    if (g_hidden) [g.window orderFrontRegardless];
+    else [g.window makeKeyAndOrderFront:nil];
     scimitar_layout_gl_view();
 }
 
@@ -480,7 +487,7 @@ void switch_input(Context& c, bool pad_used) {
 // SCIMITAR_NO_MOUSE_CAPTURE=1 leaves the cursor alone.
 void capture_mouse(bool on) {
     static bool captured = false;
-    static const bool allowed = std::getenv("SCIMITAR_NO_MOUSE_CAPTURE") == nullptr;
+    static const bool allowed = std::getenv("SCIMITAR_NO_MOUSE_CAPTURE") == nullptr && !g_hidden;
     on = on && allowed;
     if (on == captured) return;
     captured = on;
@@ -640,7 +647,12 @@ using scimitar::shim_return;
 void f_000fdd70(Context& c) {
     @autoreleasepool {
         [NSApplication sharedApplication];
-        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [NSApp setActivationPolicy:g_hidden ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+        // A game: no App Nap or timer coalescing, also while in the background.
+        static id<NSObject> activity = [NSProcessInfo.processInfo
+            beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical
+                              reason:@"game"];
+        (void)activity;
         NSMenu* bar = [[NSMenu alloc] init];
         NSMenuItem* app = [[NSMenuItem alloc] init];
         [bar addItem:app];
@@ -659,7 +671,7 @@ void f_000fdd70(Context& c) {
         [NSApp finishLaunching];
         // Scripted runs leave the keyboard focus where it is: typing elsewhere
         // must not land in the game.
-        if (!std::getenv("SCIMITAR_KEYS") && !std::getenv("SCIMITAR_PAD")) [NSApp activateIgnoringOtherApps:YES];
+        if (!std::getenv("SCIMITAR_KEYS") && !std::getenv("SCIMITAR_PAD") && !g_hidden) [NSApp activateIgnoringOtherApps:YES];
     }
     shim_return(c, 0);
 }
@@ -687,8 +699,15 @@ void f_000fe030(Context& c) {
                         usingBlock:^(NSNotification*) { std::fprintf(stderr, "ac2: left full screen\n"); }];
         }
         [g.window center];
-        [g.window makeKeyAndOrderFront:nil];
-        [NSApp activate];
+        if (g_hidden) {
+            g.window.alphaValue = 0;
+            g.window.ignoresMouseEvents = YES;
+            g.window.hasShadow = NO;
+            [g.window orderFrontRegardless];
+        } else {
+            [g.window makeKeyAndOrderFront:nil];
+            [NSApp activate];
+        }
     }
     shim_return(c, kWindowHandle);
 }
@@ -771,7 +790,9 @@ void f_000fe590(Context& c) {
         scimitar::gl_trace_frame();
     }
     static const uint64_t every = std::getenv("SCIMITAR_SCREENSHOT_EVERY") ? std::strtoull(std::getenv("SCIMITAR_SCREENSHOT_EVERY"), nullptr, 0) : 1800;
-    if (shots && (frames == 60 || frames == 300 || frames == 900 || (every && frames % every == 0))) {
+    static const uint64_t shots_from = std::getenv("SCIMITAR_SCREENSHOT_FROM") ? std::strtoull(std::getenv("SCIMITAR_SCREENSHOT_FROM"), nullptr, 0) : 0;
+    if (shots && frames >= shots_from &&
+        ((!shots_from && (frames == 60 || frames == 300 || frames == 900)) || (every && frames % every == 0))) {
         const int w = g.have_w, h = g.have_h;
         std::vector<uint8_t> px((size_t)w * h * 3);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
