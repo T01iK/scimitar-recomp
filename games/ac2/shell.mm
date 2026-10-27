@@ -18,15 +18,17 @@
 //
 // Display modes are not really switched. The game renders into a GL surface of
 // the mode's size (CGLSetParameter kCGLCPSurfaceBackingSize), which the system
-// scales to the view: in a window of that size, or for full screen in a
-// borderless screen-sized window with the view letterboxed to the mode's aspect.
-// SCIMITAR_WINDOWED=1 keeps full-screen modes in a window.
+// scales to the view, letterboxed to the mode's aspect inside the window. Full
+// screen is macOS's own (a Space of its own: Cmd-Tab and Mission Control keep
+// working); Cmd-Return or Ctrl-Cmd-F toggles it, and the window is resizable.
+// SCIMITAR_WINDOWED=1 starts full-screen modes in a window.
 #define GL_SILENCE_DEPRECATION
 #import <Cocoa/Cocoa.h>
 #import <OpenGL/OpenGL.h>
 #import <OpenGL/gl.h>
 
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -49,6 +51,15 @@ void hid_keyboard_event(uint32_t usage, bool down);  // platform/src/iokit.cpp
 @implementation ScimitarWindow
 - (BOOL)canBecomeKeyWindow { return YES; }
 - (BOOL)canBecomeMainWindow { return YES; }
+@end
+
+void scimitar_layout_gl_view();  // below
+
+// The window's content view: keeps the GL view letterboxed when it resizes.
+@interface ScimitarContentView : NSView
+@end
+@implementation ScimitarContentView
+- (void)resizeSubviewsWithOldSize:(NSSize)old { scimitar_layout_gl_view(); }
 @end
 
 namespace {
@@ -79,6 +90,7 @@ struct Shell {
     std::mutex mode_lock;
     bool window_pending = false, window_fullscreen = false;
     int window_w = 800, window_h = 600;
+    int aspect_w = 800, aspect_h = 600;  // the mode the view is letterboxed to (main thread)
 };
 Shell g;
 std::atomic<uint64_t> g_frames{0};
@@ -133,7 +145,8 @@ void modifiers(Context& c, NSEvent* e) {
                           (f & NSEventModifierFlagShift) ? 1u : 0u});
 }
 
-// Applies a mode switch to the window (main thread).
+// Applies a mode switch to the window (main thread): native full screen, or a
+// window of the mode's size (smaller if the screen is).
 void apply_window_mode() {
     bool fullscreen;
     int w, h;
@@ -143,36 +156,20 @@ void apply_window_mode() {
         g.window_pending = false;
         fullscreen = g.window_fullscreen, w = g.window_w, h = g.window_h;
     }
-    if (fullscreen) {
-        NSScreen* screen = g.window.screen ?: NSScreen.mainScreen;
-        g.window.styleMask = NSWindowStyleMaskBorderless;
-        [g.window setFrame:screen.frame display:YES];
-        g.window.level = NSMainMenuWindowLevel + 1;
-        NSApp.presentationOptions = NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar;
-        // The view keeps the mode's aspect ratio, centred.
-        const NSSize s = g.window.contentView.bounds.size;
-        const double scale = std::min(s.width / w, s.height / h);
-        const double vw = w * scale, vh = h * scale;
-        g.view.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
-        g.view.frame = NSMakeRect((s.width - vw) / 2, (s.height - vh) / 2, vw, vh);
-    } else {
-        NSApp.presentationOptions = NSApplicationPresentationDefault;
-        g.window.level = NSNormalWindowLevel;
-        g.window.styleMask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable;
-        [g.window setContentSize:NSMakeSize(w, h)];
-        g.view.frame = g.window.contentView.bounds;
-        g.view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    g.aspect_w = w, g.aspect_h = h;
+    const bool is_fullscreen = (g.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+    if (!is_fullscreen) {
+        // The windowed size, also what full screen returns to.
+        const NSRect vis = (g.window.screen ?: NSScreen.mainScreen).visibleFrame;
+        const double scale = std::min({1.0, vis.size.width * 0.9 / w, (vis.size.height - 40) * 0.9 / h});
+        [g.window setContentSize:NSMakeSize(std::floor(w * scale), std::floor(h * scale))];
         [g.window center];
     }
+    if (fullscreen != is_fullscreen) [g.window toggleFullScreen:nil];
     [g.window makeKeyAndOrderFront:nil];
-    // AppKit wants this on the main thread; the lock keeps the render thread's
-    // present out meanwhile.
-    CGLLockContext(g.gl.CGLContextObj);
-    [g.gl update];
-    CGLUnlockContext(g.gl.CGLContextObj);
+    scimitar_layout_gl_view();
 }
 
-// Each scripted key is held for its frames, as a person would.
 void press_scripted_keys(Context& c) {
     static std::vector<ScriptedKey> keys = scripted_keys();
     static size_t next = 0;
@@ -307,6 +304,22 @@ void pump(Context& c) {
 
 }  // namespace
 
+// Letterboxes the GL view to the mode's aspect in the content view, and tells
+// the context (AppKit wants that on the main thread; the lock keeps the render
+// thread's present out meanwhile).
+void scimitar_layout_gl_view() {
+    if (!g.window || !g.view) return;
+    const NSSize s = g.window.contentView.bounds.size;
+    const double scale = std::min(s.width / g.aspect_w, s.height / g.aspect_h);
+    const double vw = std::floor(g.aspect_w * scale), vh = std::floor(g.aspect_h * scale);
+    g.view.frame = NSMakeRect(std::floor((s.width - vw) / 2), std::floor((s.height - vh) / 2), vw, vh);
+    if (g.gl) {
+        CGLLockContext(g.gl.CGLContextObj);
+        [g.gl update];
+        CGLUnlockContext(g.gl.CGLContextObj);
+    }
+}
+
 namespace generated {
 
 using scimitar::arg32;
@@ -323,6 +336,14 @@ void f_000fdd70(Context& c) {
         NSMenu* menu = [[NSMenu alloc] init];
         [menu addItemWithTitle:@"Quit Assassin's Creed II" action:@selector(terminate:) keyEquivalent:@"q"];
         app.submenu = menu;
+        NSMenuItem* view = [[NSMenuItem alloc] init];
+        [bar addItem:view];
+        NSMenu* view_menu = [[NSMenu alloc] initWithTitle:@"View"];
+        [view_menu addItemWithTitle:@"Toggle Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"\r"];
+        NSMenuItem* fs = [view_menu addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:)
+                                       keyEquivalent:@"f"];
+        fs.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand;
+        view.submenu = view_menu;
         NSApp.mainMenu = bar;
         [NSApp finishLaunching];
         [NSApp activateIgnoringOtherApps:YES];
@@ -335,15 +356,23 @@ void f_000fe030(Context& c) {
     @autoreleasepool {
         g.window = [[ScimitarWindow alloc] initWithContentRect:NSMakeRect(150, 100, 800, 600)
                                                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                                                         NSWindowStyleMaskMiniaturizable
+                                                         NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
                                                  backing:NSBackingStoreBuffered
                                                    defer:NO];
         g.window.title = @"Assassin's Creed II";
         g.window.acceptsMouseMovedEvents = YES;
         g.window.backgroundColor = NSColor.blackColor;
+        g.window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+        g.window.contentView = [[ScimitarContentView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600)];
         g.view = [[NSView alloc] initWithFrame:g.window.contentView.bounds];
-        g.view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         [g.window.contentView addSubview:g.view];
+        if (std::getenv("SCIMITAR_VERBOSE")) {
+            NSNotificationCenter* nc = NSNotificationCenter.defaultCenter;
+            [nc addObserverForName:NSWindowDidEnterFullScreenNotification object:g.window queue:nil
+                        usingBlock:^(NSNotification*) { std::fprintf(stderr, "ac2: entered full screen\n"); }];
+            [nc addObserverForName:NSWindowDidExitFullScreenNotification object:g.window queue:nil
+                        usingBlock:^(NSNotification*) { std::fprintf(stderr, "ac2: left full screen\n"); }];
+        }
         [g.window center];
         [g.window makeKeyAndOrderFront:nil];
         [NSApp activate];
