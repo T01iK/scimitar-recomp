@@ -54,6 +54,22 @@ const FuncEntry* find_function(uint32_t addr) {
     return it != r.end() && it->addr == addr ? &*it : nullptr;
 }
 
+const FuncEntry* find_function_containing(uint32_t addr) {
+    if (addr >= kHostFnBase && addr < kHostFnBase + kHostFnSpan)
+        return find_function(addr - (addr - kHostFnBase) % kHostFnStride);
+    find_function(0);  // sorts the table once
+    auto& r = registry();
+    auto it = std::upper_bound(r.begin(), r.end(), addr,
+                               [](uint32_t a, const FuncEntry& e) { return a < e.addr; });
+    return it == r.begin() ? nullptr : &*(it - 1);
+}
+
+namespace {
+thread_local Context* t_context = nullptr;
+}
+void set_thread_context(Context* c) { t_context = c; }
+Context* thread_context() { return t_context; }
+
 uint32_t register_host_function(GuestFn fn, const char* name) {
     std::lock_guard<std::mutex> l(g_host_lock);
     const uint32_t k = g_host_count.load();
@@ -148,6 +164,21 @@ void fatal(const char* fmt, ...) {
     va_end(ap);
     if (g_fatal_hook) g_fatal_hook(msg);
     std::fprintf(stderr, "scimitar runtime: %s\n", msg);
+    if (Context* c = t_context) {
+        // Guest backtrace: [ebp] is the caller's ebp, [ebp + 4] the return address.
+        std::fprintf(stderr, "guest backtrace (esp %08x, ebp %08x):\n", c->esp, c->ebp);
+        uint32_t ebp = c->ebp;
+        for (int k = 0; k < 40 && ebp && ebp < 0xfffffff0u; k++) {
+            uint32_t ret, next;
+            std::memcpy(&ret, c->mem->ptr(ebp + 4), 4);
+            std::memcpy(&next, c->mem->ptr(ebp), 4);
+            const FuncEntry* f = ret >= kHostFnBase ? nullptr : find_function_containing(ret);
+            std::fprintf(stderr, "  #%-2d %08x %s\n", k, ret,
+                         ret >= kHostFnBase ? "(host code)" : f ? f->name : "?");
+            if (next <= ebp) break;
+            ebp = next;
+        }
+    }
     std::abort();
 }
 

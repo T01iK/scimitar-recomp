@@ -127,6 +127,17 @@ game.
 **Tooling note**: REA's Ghidra provider needs Ghidra 12.1.x via `GHIDRA_INSTALL_DIR`
 (Homebrew has 12.2); everything above was done without a decompiler.
 
+## Startup progress (2026-10-28)
+
+`build/ac2` (`cmake -DSCIMITAR_FULL_IMAGE=ON`, target `ac2`) is the whole game
+recompiled and linked with the platform layer. Run from the repo root, it loads the
+original image, binds imported data, runs all 3,652 static initializers and enters
+`scimitar::main`, which gets through command-line and language setup, the Orbit layer
+(offline) and `MainCommon::Initialize` to `MainMac::Initialize_AfterInitSystem`, where it
+asks for `+[NSApplication sharedApplication]`: the Cocoa shell (application, window,
+OpenGL view, event loop) is the next platform piece. Imports without a shim stop the run
+with their name, caller and a guest backtrace (`--weak-imports`).
+
 ## Open questions
 
 - AC2 file data starts with a 0 word; `DecompressBuffer` treats it as "nothing to

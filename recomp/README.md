@@ -48,10 +48,12 @@ Image-mode output contains translated game code: it goes to `build/gen/`, never 
   function right after a call ends the function quietly; the generated code calls
   `fatal` if execution ever gets there.
 - `discover_functions` (run by every tool) splits a symbol's extent where a direct
-  call lands inside it, or where code takes the address of a spot its container never
+  call or a jump out of a function lands inside it, or where code or data (static
+  initializer and callback tables) holds the address of a spot its container never
   reaches that starts with the game's prologue (`push %ebp; mov %esp, %ebp`): code
   without a symbol, such as stripped static helpers in the statically linked
-  libstdc++ (40 in AC2).
+  libstdc++ (46 in AC2). Functions in `__TEXT,__StaticInit` (static initializers
+  without symbols) come from `__mod_init_func`.
 - `emit.cpp` emits `void f_XXXXXXXX(scimitar::Context& c)` per function:
   - registers in `c`, guest memory via `M = c.mem->base()` and `rd*/wr*`;
   - internal branches as `goto`;
@@ -122,7 +124,6 @@ function translated into 64 files (947 MB of C++, 39.9M lines, 12 s), which comp
 without errors in 125 s on 10 cores at `-O1` (204 MB of objects; at most 1.24 GB of
 memory and 53 s for one file). Linking needs the rest of the platform layer.
 
-Whole image (`--coverage`): 208,768 of 208,769 functions translate on their own
-(7,894,818 of the 7,894,841 instructions control flow reaches); the one left is
-`start`, the process entry, which the port replaces. 799 jump tables resolve; 5,413
+Whole image (`--coverage`): all 208,782 functions translate on their own (7,895,140
+instructions control flow reaches). 799 jump tables resolve; 5,413
 other indirect jumps are tail calls through a pointer.

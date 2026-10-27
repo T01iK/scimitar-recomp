@@ -25,13 +25,13 @@ void imp_usleep_UNIX2003(Context& c) { shim_return(c, (uint32_t)::usleep(arg32(c
 
 // int __cxa_atexit(void (*fn)(void*), void* arg, void* dso): static
 // destructors; kept, run by run_atexit() when the port shuts down.
-void imp_cxa_atexit(Context& c) {
+void imp___cxa_atexit(Context& c) {
     std::lock_guard<std::mutex> l(g_atexit_lock);
     g_atexit.push_back({arg32(c, 0), arg32(c, 1)});
     shim_return(c, 0);
 }
 
-void imp_stack_chk_fail(Context& c) {
+void imp___stack_chk_fail(Context& c) {
     fatal("stack protector: the guest stack was overwritten (return address %08x)",
           c.mem->read<uint32_t>(c.esp));
 }
@@ -53,6 +53,16 @@ void imp_asl_log(Context& c) {
     shim_return(c, 0);
 }
 
+// void exit(int): static destructors registered with __cxa_atexit are not run
+// (the process is going away; they would touch subsystems not all shimmed yet).
+[[noreturn]] void imp_exit(Context& c) {
+    const int code = (int)arg32(c, 0);
+    std::fflush(stdout);
+    std::fprintf(stderr, "[game exit %d]\n", code);
+    std::_Exit(code);
+}
+[[noreturn]] void imp__exit(Context& c) { std::_Exit((int)arg32(c, 0)); }
+
 void imp_abort(Context& c) { fatal("the game called abort() (from %08x)", c.mem->read<uint32_t>(c.esp)); }
 
 }  // namespace scimitar::imports
@@ -62,9 +72,11 @@ namespace {
 using namespace imports;
 const ImportShim kMisc[] = {
     {"_usleep$UNIX2003", imp_usleep_UNIX2003},
-    {"___cxa_atexit", imp_cxa_atexit},
-    {"___stack_chk_fail", imp_stack_chk_fail},
+    {"___cxa_atexit", imp___cxa_atexit},
+    {"___stack_chk_fail", imp___stack_chk_fail},
     {"_abort", imp_abort},
+    {"_exit", imp_exit},
+    {"__exit", imp__exit},
     {"_asl_open", imp_asl_open},
     {"_asl_close", imp_asl_close},
     {"_asl_set_filter", imp_asl_set_filter},

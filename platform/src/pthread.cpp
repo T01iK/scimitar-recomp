@@ -195,6 +195,7 @@ uint32_t create(Context& c, bool suspended) {
         }
         Context tc;
         tc.mem = mem;
+        set_thread_context(&tc);
         // At the entry of start(arg), esp + 4 is 16-byte aligned (Darwin i386 ABI).
         tc.esp = ((t->stack + t->stack_size) & ~15u) - 12;
         uint32_t result = 0;

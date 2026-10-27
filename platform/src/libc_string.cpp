@@ -104,8 +104,8 @@ void imp_strdup(Context& c) {
     if (d) std::memcpy(P(c, d), P(c, s), n);
     shim_return(c, d);
 }
-void imp_tolower(Context& c) { shim_return(c, (uint32_t)std::tolower((int)arg32(c, 0))); }
-void imp_toupper(Context& c) { shim_return(c, (uint32_t)std::toupper((int)arg32(c, 0))); }
+void imp___tolower(Context& c) { shim_return(c, (uint32_t)std::tolower((int)arg32(c, 0))); }
+void imp___toupper(Context& c) { shim_return(c, (uint32_t)std::toupper((int)arg32(c, 0))); }
 
 // ---- wide strings (32-bit units) ----
 void imp_wcslen(Context& c) { shim_return(c, wlen(c, arg32(c, 0))); }
@@ -205,7 +205,7 @@ const ImportShim kString[] = {
     {"_strncat", imp_strncat},     {"_strlcpy", imp_strlcpy},     {"_strlcat", imp_strlcat},
     {"_strchr", imp_strchr},       {"_strrchr", imp_strrchr},     {"_strstr", imp_strstr},
     {"_strcspn", imp_strcspn},     {"_strdup", imp_strdup},
-    {"___tolower", imp_tolower}, {"___toupper", imp_toupper},
+    {"___tolower", imp___tolower}, {"___toupper", imp___toupper},
     {"_wcslen", imp_wcslen},       {"_wcscmp", imp_wcscmp},       {"_wcsncmp", imp_wcsncmp},
     {"_wcscpy", imp_wcscpy},       {"_wcsncpy", imp_wcsncpy},     {"_wcslcpy", imp_wcslcpy},
     {"_wcslcat", imp_wcslcat},     {"_wcsstr", imp_wcsstr},       {"_wmemcpy", imp_wmemcpy},

@@ -2,6 +2,7 @@
 // Runtime support for generated code: the function registry used by indirect
 // calls, the i386 cdecl helpers used by import shims, and fatal errors.
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 
 #include "scimitar/context.h"
@@ -54,6 +55,15 @@ void cpuid(Context& c);
 
 [[noreturn]] void fatal(const char* fmt, ...);
 
+// The guest thread state of the calling host thread, if any (host main and the
+// threads the platform creates set it). `fatal` uses it to print a guest
+// backtrace by walking the frame-pointer chain (the game keeps frame pointers).
+void set_thread_context(Context* c);
+Context* thread_context();
+// The translated or host function containing guest address `addr` (the one
+// with the greatest start address not above it), or nullptr.
+const FuncEntry* find_function_containing(uint32_t addr);
+
 // Called by `fatal` with the formatted message before it aborts. Test harnesses
 // install one that does not return (e.g. siglongjmp out of the failed run).
 using FatalHook = void (*)(const char* message);
@@ -76,6 +86,32 @@ inline void shim_return(Context& c, uint32_t eax) {
 inline void shim_return64(Context& c, uint64_t v) {
     c.eax = static_cast<uint32_t>(v);
     c.edx = static_cast<uint32_t>(v >> 32);
+    c.esp += 4;
+}
+// float/double arguments (a float takes one slot, a double two) and results:
+// i386 returns floating-point values in x87 ST0.
+inline float arg_f32(const Context& c, int i) {
+    const uint32_t b = arg32(c, i);
+    float f;
+    std::memcpy(&f, &b, 4);
+    return f;
+}
+inline double arg_f64(const Context& c, int i) {
+    const uint64_t b = arg64(c, i);
+    double d;
+    std::memcpy(&d, &b, 8);
+    return d;
+}
+inline void shim_return_f64(Context& c, double v) {
+    uint64_t b;
+    std::memcpy(&b, &v, 8);
+    x87::push(c.fpu, x87::from_f64(b));
+    c.esp += 4;
+}
+inline void shim_return_f32(Context& c, float v) {
+    uint32_t b;
+    std::memcpy(&b, &v, 4);
+    x87::push(c.fpu, x87::from_f32(b));
     c.esp += 4;
 }
 

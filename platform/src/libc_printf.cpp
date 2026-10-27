@@ -48,7 +48,11 @@ void append_utf8(std::string& out, uint32_t cp) {
             out += (char)(0x80 | (cp >> 6 & 0x3f)), out += (char)(0x80 | (cp & 0x3f));
 }
 
+ObjectText g_object_text = nullptr;
+
 }  // namespace
+
+void set_object_formatter(ObjectText f) { g_object_text = f; }
 
 // Formats guest format `fmt` (bytes, or 32-bit units when `wide`) with
 // arguments from guest va_list `ap`. The result is UTF-8 (wide output is
@@ -136,6 +140,11 @@ std::string guest_format(GuestMemory& m, uint32_t fmt, uint32_t ap, bool wide) {
             std::snprintf(buf, sizeof buf, "0x%x", args.u32());
             out += buf;
             break;
+        case '@': {  // CFString/NSString formats: an object, printed as its text
+            const uint32_t obj = args.u32();
+            out += g_object_text ? g_object_text(m, obj) : "(object)";
+            break;
+        }
         case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A': {
             const double v = len == "L" ? args.f80() : args.f64();
             std::snprintf(buf, sizeof buf, (spec + (char)conv).c_str(), v);

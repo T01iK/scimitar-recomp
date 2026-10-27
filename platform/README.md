@@ -26,7 +26,15 @@ the game and implementing what the stubs report is how this layer grows.
 | `src/pthread.cpp` | guest threads (`pthread_create`, `pthread_create_suspended_np` + `thread_resume`, join, exit, attributes): host threads with their own `Context` and a guest stack; mutexes, condition variables (incl. timed and relative waits), rwlocks, `pthread_once`, thread-specific data, `pthread_self` and Mach thread ports |
 | `src/mach_sync.cpp` | `OSAtomicAdd32/64`, `OSAtomicCompareAndSwap32Barrier`, `OSSpinLock*` as host atomics; Mach semaphores; `mach_absolute_time`, `mach_timebase_info`, `gettimeofday`, `time` |
 | `src/libc_misc.cpp` | `usleep`, `__cxa_atexit` (kept), `__stack_chk_fail`, `abort` (fatal), `asl_*` (the engine's logger: errors to stderr, all with `SCIMITAR_LOG=1`) |
-| `src/objc.cpp` | `objc_msgSend`: the game's Objective-C 1 class and selector references are name strings, so messages dispatch on (class or bridge object, selector). So far `NSAutoreleasePool`, `NSProcessInfo` (arguments from `set_process_arguments`), `NSArray`, `NSString`; the game sends 123 distinct selectors in all |
+| `src/bridge.cpp` | the object model Foundation and CoreFoundation share (toll-free): strings, arrays, dictionaries, numbers, booleans, data, URLs, bundles, dates...; the game's constant `CFSTR` strings (`__DATA,__cfstring`) are recognised by address; property lists are parsed with the host's CoreFoundation and converted. Objects are never freed (the game's CF/ObjC reference counting is not tracked) |
+| `src/objc.cpp` | `objc_msgSend`, `objc_msgSend_fpret`: the game's Objective-C 1 class and selector references are name strings, so messages dispatch on (class or bridge object, selector). Foundation without UI: `NSString`, `NSArray`/`NSMutableArray`, `NSDictionary` (incl. plist files), `NSNumber`, `NSDate`, `NSBundle`, `NSFileManager`, `NSProcessInfo` (arguments from `set_process_arguments`), `NSLocale`, `NSRecursiveLock`, `NSNotificationCenter`, `NSTask` (not started), `NSThread sleepForTimeInterval:`, `NSAutoreleasePool`; `NSSearchPathForDirectoriesInDomains`, `NSLog`. The game sends 123 selectors in all; the application, window, OpenGL view and event ones are next |
+| `src/cf.cpp` | the 50 CoreFoundation functions the game imports (bundles and Info.plist values, strings in any encoding, URLs as paths, dictionaries, arrays, numbers, data, preferences, locale, alerts to stderr) and Carbon `FSPathMakeRef`, `GetCurrentProcess`, `GetProcessBundleLocation` |
+| `src/libc_math.cpp` | libm, float/double results in x87 ST0 |
+| `src/libc_conv.cpp` | `strto*`/`ato*`, ctype/locale ("C"), multibyte conversions, `sscanf`/`swscanf` storing through guest pointers, `strftime`/`wcsftime` |
+| `src/libc_process.cpp` | `getenv`, `errno` (per thread), `_NSGetExecutablePath`, time (`gmtime`, `localtime`, `mktime`... on the 44-byte i386 `struct tm`), `qsort` with a guest comparator, `mach_vm_allocate`, `assert`, signals ignored, no `system`/`popen`/`dlopen`; sockets fail with `ENETDOWN` (no online play) |
+| `src/stdio.cpp` | `fopen` & co. (guest `FILE*` handles for host `FILE*`s), `fprintf` |
+| `src/posix_fs.cpp` | `open`, `close`, `write`, `writev`, `stat` family in both i386 layouts (legacy and `$INODE64`), directories in both `dirent` layouts, `mkdir`, `unlink`, `getcwd`, `copyfile`... |
+| `src/data_imports.cpp` | binds the pointer slots of imported symbols: functions passed by address get host functions for their shims; `stdin`/`stdout`/`stderr`, `_DefaultRuneLocale` (the ctype tables, i386 layout), `__mb_cur_max`, `mach_task_self_`, the stack guard and the CF/Cocoa constants get values |
 | `src/orbit.cpp` | not an import: the 22 `MgOrbitdll*` functions of `ubiorbitapi_r2.dylib` (`scimitar/orbit.h`), an offline session and saves as local files; installed by the AC2 override of `LibraryLoader::PrivLoadLibrary` in `games/ac2/overrides.cpp` |
 
 Native functions the game calls through pointers (vtables, callbacks, the Orbit
@@ -34,5 +42,9 @@ functions) are registered with `register_host_function` (`scimitar/runtime.h`),
 which gives each a guest address in `kHostFnBase`. Host code calls back into guest
 code with `call_guest` and `call_virtual`.
 
-Still to come: files and directories, CoreFoundation, the rest of the Cocoa bridge,
-OpenGL, IOKit HID, CoreAudio, Bink (via FFmpeg).
+`games/ac2/main.cpp` is the port's entry point (`ac2`, built with
+`-DSCIMITAR_FULL_IMAGE=ON`): it loads the image, binds the imports, runs the 3,652
+static initializers and calls the game's `main`.
+
+Still to come: the Cocoa shell (application, window, OpenGL view, events), OpenGL,
+IOKit HID, CoreAudio/AudioToolbox, Bink (via FFmpeg), the Carbon fork reads.

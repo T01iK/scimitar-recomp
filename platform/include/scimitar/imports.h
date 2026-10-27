@@ -37,10 +37,21 @@ struct ShimRegistrar {
 // The process arguments the game sees (NSProcessInfo arguments): argv[0] and
 // the game's options. Default: just "scimitar_sf".
 void set_process_arguments(const std::vector<std::string>& args);
+const std::vector<std::string>& process_arguments();
+
+// Fills the executable's pointer slots for imported symbols (data_imports.cpp).
+struct LoadedImage;
+void bind_imports(GuestMemory& m, LoadedImage& image);
+
+// Sets the calling guest thread's errno (libc_process.cpp).
+void set_guest_errno(Context& c, int e);
 
 // printf-style formatting of a guest format string with arguments from guest
 // va_list `ap` (libc_printf.cpp); the result is UTF-8.
 std::string guest_format(GuestMemory& m, uint32_t fmt, uint32_t ap, bool wide);
+// How %@ (CoreFoundation/Foundation formats) prints an object.
+using ObjectText = std::string (*)(GuestMemory& m, uint32_t object);
+void set_object_formatter(ObjectText f);
 
 // When enabled, every shim call appends a line describing its arguments and
 // result. Tests compare these traces between execution engines.

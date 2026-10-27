@@ -58,8 +58,11 @@ DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t en
                                 const Image* image);
 
 // Splits functions at direct call targets that land inside another symbol's
-// extent (code without a symbol of its own, e.g. stripped static helpers),
-// until no new ones appear. Decodes the whole image; returns the number added.
+// extent (code without a symbol of its own, e.g. stripped static helpers), and
+// at code addresses taken in code or stored in data (static initializer and
+// callback tables) that start with the game's prologue where their container
+// never runs, until no new ones appear. Decodes the whole image; returns the
+// number added.
 size_t discover_functions(Image& image);
 
 // Mnemonics the code generator can translate.

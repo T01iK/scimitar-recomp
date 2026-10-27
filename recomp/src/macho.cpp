@@ -123,6 +123,40 @@ Image::Image(const std::string& path) {
                               it->second});
     }
 
+    // Static initializers in other code sections (GCC's __TEXT,__StaticInit)
+    // have no symbols: take their starts from __mod_init_func, plus the start of
+    // such a section (a helper the stubs tail-jump to); each runs to the next one
+    // or the end of its section.
+    std::map<uint32_t, const Section*> extra;
+    for (const Section& sec : sections_) {
+        if (sec.type() != 9) continue;  // S_MOD_INIT_FUNC_POINTERS
+        for (uint32_t a = sec.addr; a + 4 <= sec.addr + sec.size; a += 4) {
+            const uint8_t* p = at(a, 4);
+            if (!p) break;
+            uint32_t v;
+            std::memcpy(&v, p, 4);
+            if (v >= text_->addr && v < text_end) continue;
+            for (const Section& code : sections_)
+                if (code.segname == "__TEXT" && v >= code.addr &&
+                    v < code.addr + code.size) {
+                    extra[v] = &code;
+                    // The stubs tail-jump to a shared helper at the section start.
+                    extra[code.addr] = &code;
+                }
+        }
+    }
+    for (auto it = extra.begin(); it != extra.end(); ++it) {
+        auto next = std::next(it);
+        const uint32_t sec_end = it->second->addr + it->second->size;
+        const uint32_t end = next != extra.end() && next->first < sec_end ? next->first : sec_end;
+        char name[64];
+        std::snprintf(name, sizeof name, "%s+0x%x", it->second->sectname.c_str(),
+                      it->first - it->second->addr);
+        functions_.push_back({it->first, end, name});
+    }
+    std::sort(functions_.begin(), functions_.end(),
+              [](const Function& a, const Function& b) { return a.addr < b.addr; });
+
     // Stubs and pointer slots via the indirect symbol table.
     for (const Section& sec : sections_) {
         const uint32_t t = sec.type();
@@ -146,7 +180,7 @@ Image::Image(const std::string& path) {
 
 const uint8_t* Image::at(uint32_t addr, uint32_t len) const {
     for (const Segment& s : segments_)
-        if (addr >= s.vmaddr && addr + len <= s.vmaddr + s.filesize)
+        if (addr >= s.vmaddr && (uint64_t)addr + len <= (uint64_t)s.vmaddr + s.filesize)
             return data_.data() + s.fileoff + (addr - s.vmaddr);
     return nullptr;
 }

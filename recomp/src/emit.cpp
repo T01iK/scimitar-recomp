@@ -1271,15 +1271,15 @@ bool is_call(Xfer x) {
 std::string func_symbol(uint32_t addr) { return fmt("f_%08x", addr); }
 
 std::string import_symbol(const std::string& dyld_name) {
+    // Drop the one underscore Mach-O prefixes to C names (so `_exit` and
+    // `__exit` stay distinct), keep underscores, fold anything else ('$', '.')
+    // to '_'.
     std::string s = "imp_";
-    bool last_us = true;  // collapse runs of non-identifier characters to one '_'
-    for (char ch : dyld_name) {
-        const bool ok = std::isalnum(static_cast<unsigned char>(ch));
-        if (ok) s += ch;
-        else if (!last_us) s += '_';
-        last_us = !ok;
+    size_t k = dyld_name.size() > 1 && dyld_name[0] == '_' ? 1 : 0;
+    for (; k < dyld_name.size(); k++) {
+        const char ch = dyld_name[k];
+        s += std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' ? ch : '_';
     }
-    if (s.back() == '_') s.pop_back();
     return s;
 }
 

@@ -76,8 +76,15 @@ endif()
 add_library(scimitar_platform STATIC platform/src/posix_io.cpp platform/src/libc_mem.cpp
             platform/src/guest_heap.cpp platform/src/libc_string.cpp platform/src/libc_printf.cpp
             platform/src/pthread.cpp platform/src/mach_sync.cpp platform/src/libc_misc.cpp
-            platform/src/objc.cpp platform/src/orbit.cpp)
+            platform/src/objc.cpp platform/src/orbit.cpp platform/src/libc_math.cpp
+            platform/src/libc_conv.cpp platform/src/libc_process.cpp platform/src/stdio.cpp
+            platform/src/posix_fs.cpp platform/src/data_imports.cpp platform/src/bridge.cpp
+            platform/src/cf.cpp)
 target_include_directories(scimitar_platform PUBLIC platform/include)
+if(APPLE)
+    find_library(COREFOUNDATION_FRAMEWORK CoreFoundation REQUIRED)
+    target_link_libraries(scimitar_platform PUBLIC ${COREFOUNDATION_FRAMEWORK})
+endif()
 target_link_libraries(scimitar_platform PUBLIC scimitar_runtime)
 
 # The local replacement for the Orbit launcher library (saves), as the game drives it.
@@ -204,6 +211,7 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
             OUTPUT ${FULL_GEN}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen/full
             COMMAND scimitar-recomp --image "${AC2_BINARY}" --all --parts ${FULL_PARTS}
+                    --weak-imports --override __ZN2mg11orbitclient13LibraryLoader15PrivLoadLibraryEv
                     --out ${CMAKE_BINARY_DIR}/gen/full/ac2.cpp
             DEPENDS scimitar-recomp "${AC2_BINARY}"
             COMMENT "Translating every function of the local AC2 binary"
@@ -211,6 +219,13 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
         add_library(ac2_full STATIC ${FULL_GEN})
         target_link_libraries(ac2_full PUBLIC scimitar_runtime)
         set_source_files_properties(${FULL_GEN} PROPERTIES COMPILE_OPTIONS "-O1")
+
+        # The port: the whole game, the platform layer and the entry point.
+        add_executable(ac2 games/ac2/main.cpp games/ac2/overrides.cpp)
+        target_link_libraries(ac2 PRIVATE scimitar_platform
+            "LINKER:-force_load,$<TARGET_FILE:ac2_full>"
+            "LINKER:-force_load,$<TARGET_FILE:scimitar_platform>")
+        add_dependencies(ac2 ac2_full)
     endif()
 else()
     message(STATUS "AC2 not found at ${AC2_APP}: game-dependent tests skipped")

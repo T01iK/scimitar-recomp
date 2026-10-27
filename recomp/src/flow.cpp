@@ -322,6 +322,8 @@ DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t en
                 if (m == ZYDIS_MNEMONIC_RET) {
                     i.xfer = Xfer::Ret;
                     i.falls_through = false;
+                } else if (m == ZYDIS_MNEMONIC_HLT || m == ZYDIS_MNEMONIC_UD2) {
+                    i.falls_through = false;  // traps: execution never continues here
                 } else if (m == ZYDIS_MNEMONIC_CALL) {
                     if (!direct) i.xfer = Xfer::CallIndirect;
                     else if (t == next) i.xfer = Xfer::CallNext;
@@ -425,17 +427,40 @@ size_t discover_functions(Image& image) {
     const Section* text = image.text();
     std::vector<uint32_t> todo;
     for (const Function& f : image.functions()) todo.push_back(f.addr);
+    auto prologue_at = [&](uint32_t r) {
+        if (!text || r < text->addr || (uint64_t)r + 3 > (uint64_t)text->addr + text->size ||
+            image.function_at(r))
+            return false;
+        const uint8_t* b = image.at(r, 3);
+        return b && b[0] == 0x55 && b[1] == 0x89 && b[2] == 0xe5;
+    };
+    // Code pointers in data (static initializer tables, callback tables).
+    std::vector<uint32_t> from_data;
+    for (const Section& sec : image.sections()) {
+        if (sec.segname != "__DATA" || sec.type() == 1 /* zerofill */) continue;
+        for (uint32_t a = sec.addr; a + 4 <= sec.addr + sec.size; a += 4) {
+            const uint8_t* p = image.at(a, 4);
+            if (!p) break;
+            uint32_t v;
+            std::memcpy(&v, p, 4);
+            if (prologue_at(v)) from_data.push_back(v | 0x80000000u);
+        }
+    }
+    bool first = true;
     while (!todo.empty()) {
         std::vector<uint32_t> targets;
+        if (first) targets = from_data, first = false;
         std::map<uint32_t, DecodedFunction> decoded;
         for (uint32_t a : todo) {
             const Function* f = image.function_at(a);
             if (!f) continue;
             DecodedFunction fn = decode_function(image.at(f->addr, f->end - f->addr), f->addr,
                                                  f->end, &image);
+            // Direct calls into another function's extent, and jumps that
+            // leave the function for one (tail calls to code without a symbol).
             for (const auto& [ia, i] : fn.insns)
-                if (i.in.mnemonic == ZYDIS_MNEMONIC_CALL && i.xfer == Xfer::None && i.target &&
-                    !image.stubs().count(i.target))
+                if ((i.in.mnemonic == ZYDIS_MNEMONIC_CALL || i.in.mnemonic == ZYDIS_MNEMONIC_JMP) &&
+                    i.xfer == Xfer::None && i.target && !image.stubs().count(i.target))
                     targets.push_back(i.target);
             // An address taken in code (absolute or PIC-relative) that lies in
             // __text, outside the code its container reaches, and starts with
@@ -443,12 +468,7 @@ size_t discover_functions(Image& image) {
             // %esp, %ebp): a function without a symbol that is only called
             // through a pointer.
             for (uint32_t r : fn.refs)
-                if (text && r >= text->addr && r + 3 <= text->addr + text->size &&
-                    !image.function_at(r)) {
-                    const uint8_t* b = image.at(r, 3);
-                    if (b && b[0] == 0x55 && b[1] == 0x89 && b[2] == 0xe5)
-                        targets.push_back(r | 0x80000000u);  // marked: check reach
-                }
+                if (prologue_at(r)) targets.push_back(r | 0x80000000u);  // marked: check reach
         }
         todo.clear();
         for (uint32_t t : targets) {
