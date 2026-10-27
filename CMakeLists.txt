@@ -231,6 +231,11 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
     target_link_libraries(difftest PRIVATE scimitar_platform recomp_core PkgConfig::UNICORN)
     set_source_files_properties(${DIFFTEST_GEN} PROPERTIES COMPILE_OPTIONS "-O1")
     add_test(NAME difftest COMMAND difftest "${AC2_APP}" ${DIFFTEST_ROOTS})
+    # The native replacements of hot game math (games/ac2/native_math.cpp)
+    # against the original x86 in Unicorn.
+    add_executable(native_test tests/difftest/native_test.cpp games/ac2/native_math.cpp)
+    target_link_libraries(native_test PRIVATE scimitar_runtime PkgConfig::UNICORN)
+    add_test(NAME native_math COMMAND native_test "${AC2_APP}")
     if(APPLE)
         add_test(NAME gl_arb_ac2 COMMAND gl_arb_probe "${AC2_BINARY}")
         add_test(NAME arb_msl_ac2 COMMAND arb_msl_test --pipelines "${AC2_BINARY}")
@@ -265,6 +270,13 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
         list(APPEND AC2_SHELL_OVERRIDES --override __ZNK6io_kit6Device8vendorIdEv
              --override __ZNK6io_kit6Device9productIdEv --override __ZNK6io_kit6Device7productEv
              --override __ZN8scimitar15GetPlatformNameENS_8PlatformE)
+        # Hot math of the render thread, native (native_math.cpp, tested by native_test).
+        foreach(fn __ZN8scimitar18CullPlaneAABBoxResERKN4Gear7Vector4IfEES4_S4_
+                   __ZN4Gear8Matrix44IfEmLERKS1_ __ZNK4Gear11Quaternion4IfE8ToMatrixERNS_8Matrix44IfEE
+                   __ZN8scimitar15IsConstantEqualIN4Gear7Vector4IfEEEEbRKT_S6_
+                   __ZN8scimitar6IColor16ConvertFromFloatERKN4Gear7Vector4IfEE)
+            list(APPEND AC2_SHELL_OVERRIDES --override ${fn})
+        endforeach()
         set(FULL_GEN)
         math(EXPR FULL_LAST "${FULL_PARTS} - 1")
         foreach(k RANGE ${FULL_LAST})
@@ -289,7 +301,7 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
         set_source_files_properties(${FULL_GEN} PROPERTIES COMPILE_OPTIONS "${SCIMITAR_GEN_OPT_LIST}")
 
         # The port: the whole game, the platform layer and the entry point.
-        add_executable(ac2 games/ac2/main.cpp games/ac2/overrides.cpp games/ac2/shell.mm)
+        add_executable(ac2 games/ac2/main.cpp games/ac2/overrides.cpp games/ac2/native_math.cpp games/ac2/shell.mm)
         find_library(COCOA_FW Cocoa REQUIRED)
         set_source_files_properties(games/ac2/shell.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         find_library(GAMECONTROLLER_FW GameController REQUIRED)

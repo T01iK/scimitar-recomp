@@ -456,6 +456,45 @@ dump goes to a file outside the repo, because it is game data. Replaying it
 offline through both backends allows image diffs without running the game.
 Metal's GPU frame capture (`MTLCaptureManager`) then shows each pass and draw.
 
+## Backlog
+
+- **Stutter in play** (reported 2026-10-27). The likely cause is compiling
+  shaders and pipelines on first use, on the render thread:
+  - a shader library costs tens of ms cold, a pipeline about 30 ms;
+  - a long Florence session builds 300+ pipelines.
+
+  Steps:
+  1. Confirm it: with `SCIMITAR_TRACE_GL`, log every frame over ~25 ms with
+     what happened in it (libraries and pipelines built and their time, query
+     waits, texture renames).
+  2. Then fix it:
+     - compile each program's library in the background at
+       `glProgramStringARB` (`newLibraryWithSource:completionHandler:`);
+     - keep built pipelines in an `MTLBinaryArchive` under
+       `~/Library/Caches/scimitar-ac2/`;
+     - warm likely variants (alpha test on and off) while a level loads.
+
+  Other suspects to rule out with the same log: `GL_QUERY_RESULT` waits on
+  an unfinished frame, and the engine's own streaming (compare with GL).
+- **Render-thread game code**: native replacements of the hot math
+  (`games/ac2/native_math.cpp`) took Florence on Metal from about 60.5 to
+  65.4-67.4 fps. GL barely changes (51 to 53), because its driver thread is its
+  limit.
+
+  The game code is still ~51% of the render thread. Its next hot spots are
+  bigger engine functions (in profile samples):
+  - `SkinnedPrimitive::Setup` (93), 2.5 KB of engine logic;
+  - `update_shader_constants` (60);
+  - `ColorBalance::FillVolumeTexture` (57), which refills the 16³ grading LUT
+    every frame;
+  - `LODSelectorInstance::AddHWGraphicObjectInstances` (42).
+
+  The backend and the Metal driver are another ~36%; the encoding thread and
+  dirty-bit state are the levers there.
+- **Exit code 139 after a long Metal session**, with no crash report. Probably
+  teardown: `exit()` runs static destructors (the backend's) while the render
+  thread still draws. Reproduce with Cmd-Q, and check GL too.
+
 ## Risks and open points
 
 - **Depth precision and bias**: `Depth32Float` instead of D24 changes the

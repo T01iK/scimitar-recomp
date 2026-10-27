@@ -31,6 +31,17 @@ the controller's buttons (the UI's `PLATFORM` variable is "360" or "PS3" for the
 and the memory start screens while the pad is the selected input; the menus keep
 "PC", which keeps Exit to Desktop and the PC options).
 
+`native_math.cpp` replaces hot math of the render thread with native code that
+computes the same bits:
+- `CullPlaneAABBoxRes`;
+- `Gear::Matrix44::operator*=`;
+- `Gear::Quaternion4::ToMatrix`;
+- `IsConstantEqual<Vector4>`;
+- `IColor::ConvertFromFloat`.
+
+`tests/difftest/native_test.cpp` (`ctest -R native_math`, needs the game) runs each
+against the original x86 in Unicorn.
+
 Playing with a controller: connect it (USB or Bluetooth) before starting `build/ac2`;
 the game looks for pads once, at startup. The shell then makes it the selected input
 from the first frame, and again whenever it is used; a key press or a click goes back
