@@ -160,6 +160,12 @@ samplers (units 9 and 10 in 9,282 forge programs) left with a colour texture bou
 get a lit 1x1 depth texture per draw, where Apple's GL would sample zero. A 45,000-frame
 idle soak (about 7 minutes, mostly at 107 fps) ran clean.
 
+Checked by scripted runs: the Ubisoft logo video, title, main menu (arrow keys),
+Exit to Desktop (clean exit), new session with name entry, the whole opening (security
+camera, Abstergo, Altaïr's memory, Lucy, the Animus) into the lab escape with Desmond
+walking, a save written at the first checkpoint, and loading it from a second run: the
+Story Mode list shows the session with its thumbnail and resumes there.
+
 The startup videos' "ko" directory is the original Mac build's own behaviour, not a
 port bug: `StartupVideoManager::DetectStartupVideosForLanguage` checks
 `videos\en/Warning_Disclaimer.bik` (a Windows separator) with a plain `open`, which
