@@ -32,8 +32,12 @@ Rough estimates assume one experienced developer; they are guesses, not measurem
    behind the game's GL imports is present; a synthetic env/local-parameter, TEX/KIL
    render gives the expected pixels; all programs embedded in the binaries compile
    under native limits (AC2 30 vp + 96 fp, ACB 38 vp + 110 fp; up to 246 vertex
-   env parameters, limit 256). Not yet covered: material shaders loaded from
-   `.forge` data.
+   env parameters, limit 256). **Forge data too** (2026-10-28, `tests/gl/forge_shaders`):
+   the 25 AC2 archives hold 24,911 distinct ARB programs (13,241 vertex, 11,670
+   fragment; 70,033 sections, 8.5 GB decompressed); all compile and stay under native
+   limits (up to 616 instructions, 21 temps). 70 vertex programs read
+   `vertex.attrib[N].secondary` (cgc 2.2 output the drivers of the time accepted);
+   Apple's parser needs the meaningless `.secondary` dropped, which the GL layer will do.
 2. Exception strategy prototype (guest unwinder + host exception to landing pad).
    **Mostly defused** (AC2): 69 `__cxa_throw`/`__cxa_rethrow` call sites, all in the
    statically linked libstdc++ (`std::__throw_*`), `std::vector` catch-and-rethrow and
@@ -86,7 +90,7 @@ Highest first, by how much each blocks the path to the main menu:
 2. ~~Local saves in place of Orbit (risk 6)~~: done, the game's own save code works
    offline against local files.
 3. Memory ordering (risk 5): unknown until the game runs threaded.
-4. Shaders from `.forge` data (rest of risk 1).
+4. ~~Shaders from `.forge` data (rest of risk 1)~~: all 24,911 compile.
 5. Exceptions (risk 2) and build size (risk 4): low.
 
 ## Assessment (2026-10-27)

@@ -255,6 +255,21 @@ std::vector<Embedded> find_programs(const std::string& data) {
     return out;
 }
 
+// Some of the game's vertex programs (cgc 2.2 output for a COLOR1 input bound
+// to a generic attribute) read "vertex.attrib[N].secondary", which the
+// drivers of the time accepted and Apple's current parser rejects. The suffix
+// is meaningless on a generic attribute (the game feeds attribute N itself), so
+// the port's GL layer drops it; the probe checks that this is enough.
+std::string fix_secondary_attrib(std::string text) {
+    for (size_t p = text.find("vertex.attrib["); p != std::string::npos;
+         p = text.find("vertex.attrib[", p + 1)) {
+        const size_t close = text.find(']', p);
+        if (close != std::string::npos && text.compare(close + 1, 10, ".secondary") == 0)
+            text.erase(close + 1, 10);
+    }
+    return text;
+}
+
 // cgc writes "# source file: ...\shaders\NAME.hlsl" and "#program ENTRY".
 std::string describe(const std::string& text) {
     std::string name, entry;
@@ -279,7 +294,7 @@ bool probe_file(const char* path) {
     std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::vector<Embedded> found = find_programs(data);
 
-    int counts[2] = {}, accepted[2] = {}, native[2] = {};
+    int counts[2] = {}, accepted[2] = {}, native[2] = {}, fixed_count[2] = {};
     GLint max_instr[2] = {}, max_temps[2] = {}, max_params[2] = {};
     // A program id is tied to the target it was first bound to, so use one per target.
     GLuint ids[2] = {};
@@ -288,6 +303,16 @@ bool probe_file(const char* path) {
         int k = e.target == GL_FRAGMENT_PROGRAM_ARB;
         ++counts[k];
         CompileResult r = compile(e.target, e.text, ids[k]);
+        if (!r.ok) {
+            const std::string fixed = fix_secondary_attrib(e.text);
+            if (fixed != e.text) {
+                CompileResult r2 = compile(e.target, fixed, ids[k]);
+                if (r2.ok) {
+                    ++fixed_count[k];
+                    r = r2;
+                }
+            }
+        }
         if (r.ok) {
             ++accepted[k];
             native[k] += r.native;
@@ -315,9 +340,10 @@ bool probe_file(const char* path) {
     std::printf("%s:\n", path);
     const char* kinds[2] = {"vertex", "fragment"};
     for (int k = 0; k < 2; ++k)
-        std::printf("  %-8s programs: %3d found, %3d compiled, %3d under native limits"
+        std::printf("  %-8s programs: %3d found, %3d compiled (%d after dropping \".secondary\" "
+                    "from a generic attribute), %3d under native limits"
                     " (max %d instructions, %d temps, %d params)\n",
-                    kinds[k], counts[k], accepted[k], native[k], max_instr[k],
+                    kinds[k], counts[k], accepted[k], fixed_count[k], native[k], max_instr[k],
                     max_temps[k], max_params[k]);
     return accepted[0] == counts[0] && accepted[1] == counts[1] &&
            native[0] == counts[0] && native[1] == counts[1];

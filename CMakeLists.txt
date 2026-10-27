@@ -196,6 +196,17 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
     add_test(NAME difftest COMMAND difftest "${AC2_APP}" ${DIFFTEST_ROOTS})
     if(APPLE)
         add_test(NAME gl_arb_ac2 COMMAND gl_arb_probe "${AC2_BINARY}")
+        # The programs stored in the .forge archives (needs liblzo2).
+        if(LZO2_LIBRARY AND LZO2_INCLUDE_DIR)
+            add_executable(forge_shaders tests/gl/forge_shaders.cpp)
+            target_include_directories(forge_shaders PRIVATE ${LZO2_INCLUDE_DIR})
+            target_link_libraries(forge_shaders PRIVATE ${LZO2_LIBRARY})
+            add_test(NAME forge_shaders COMMAND forge_shaders "${AC2_APP}"
+                     ${CMAKE_BINARY_DIR}/forge_programs.txt)
+            set_tests_properties(forge_shaders PROPERTIES FIXTURES_SETUP forge_programs)
+            add_test(NAME gl_arb_forge COMMAND gl_arb_probe ${CMAKE_BINARY_DIR}/forge_programs.txt)
+            set_tests_properties(gl_arb_forge PROPERTIES FIXTURES_REQUIRED forge_programs)
+        endif()
     endif()
 
     # The whole image (opt in: about 1 GB of C++, ~2 minutes on 10 cores at -O1).
