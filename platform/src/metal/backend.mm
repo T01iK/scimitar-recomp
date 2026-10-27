@@ -420,9 +420,14 @@ void Backend::submit(bool final_of_frame, id<CAMetalDrawable> drawable) {
     if (drawable) [cb_ presentDrawable:drawable];
     const uint64_t seg = seg_;
     std::atomic<uint64_t>* done = &completed_seg_;
+    std::atomic<double>* gpu = &gpu_ms;
+    std::atomic<uint64_t>* gpu_frames_done = &gpu_frames;
     dispatch_semaphore_t sem = final_of_frame ? in_flight_ : nullptr;
     [cb_ addCompletedHandler:^(id<MTLCommandBuffer> cb) {
       if (cb.error) std::fprintf(stderr, "metal: command buffer failed: %s\n", cb.error.localizedDescription.UTF8String);
+      double ms = gpu->load();
+      while (!gpu->compare_exchange_weak(ms, ms + (cb.GPUEndTime - cb.GPUStartTime) * 1000.0)) {}
+      if (sem) (*gpu_frames_done)++;
       uint64_t c = done->load();
       while (c < seg && !done->compare_exchange_weak(c, seg)) {}
       if (sem) dispatch_semaphore_signal(sem);

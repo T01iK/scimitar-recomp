@@ -315,6 +315,8 @@ public:
     // Statistics for SCIMITAR_TRACE_GL.
     uint64_t n_draws = 0, n_passes = 0, n_pipelines = 0, n_clears = 0, n_renames = 0, n_splits = 0;
     uint64_t n_skipped = 0;
+    std::atomic<double> gpu_ms{0};      // GPU time of the command buffers completed
+    std::atomic<uint64_t> gpu_frames{0};  // frames whose last command buffer completed
 
 private:
     CAMetalLayer* layer_ = nil;

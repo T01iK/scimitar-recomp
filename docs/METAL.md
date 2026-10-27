@@ -491,6 +491,27 @@ Metal's GPU frame capture (`MTLCaptureManager`) then shows each pass and draw.
 
   The backend and the Metal driver are another ~36%; the encoding thread and
   dirty-bit state are the levers there.
+- **MetalFX** (the macOS 27 SDK has all of it). The GPU spends ~7.4 ms of a
+  ~15 ms Florence frame at 2560x1440 (`SCIMITAR_TRACE_GL` prints GPU time a
+  frame). The game is CPU-bound, so upscaling alone does not raise fps yet.
+  - *Spatial upscaler*: small and low-risk. Upscale the default framebuffer
+    into the drawable in the present pass (instead of bilinear), behind a
+    switch. It is a quality option now. Once the CPU work is cut and 120 fps is
+    near (8.3 ms budget), rendering at a lower internal size becomes the GPU
+    lever.
+  - *Temporal upscaler*: needs a jittered projection and motion vectors, which
+    the engine does not render.
+  - *Frame interpolation* (`MTLFXFrameInterpolator`): would show ~2x the
+    rendered frames, with more latency. It needs, each frame:
+    - current and previous colour, and depth;
+    - motion vectors;
+    - near/far planes, field of view and the camera matrices;
+    - the HUD in its own texture.
+
+    A prototype could take camera-motion vectors from depth and the camera
+    matrices found among the uploaded constants, and treat the draws after
+    post-processing as the HUD. Animated characters, cloth and crowds would
+    smear without per-object motion.
 - **Exit code 139 after a long Metal session**, with no crash report. Probably
   teardown: `exit()` runs static destructors (the backend's) while the render
   thread still draws. Reproduce with Cmd-Q, and check GL too.

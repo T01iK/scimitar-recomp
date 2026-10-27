@@ -553,11 +553,18 @@ void trace_frame() {
     static const bool on = std::getenv("SCIMITAR_TRACE_GL") != nullptr;
     if (!on) return;
     Backend& b = B();
+    // GPU time per frame since the last report.
+    static double last_ms = 0;
+    static uint64_t last_frames = 0;
+    const double ms = b.gpu_ms.load();
+    const uint64_t frames = b.gpu_frames.load();
+    const double per_frame = frames > last_frames ? (ms - last_ms) / (double)(frames - last_frames) : 0;
+    last_ms = ms, last_frames = frames;
     std::fprintf(stderr, "metal: %llu draws (%llu skipped), %llu passes, %llu clears, %llu pipelines, %llu renames, "
-                         "%llu command buffer splits\n",
+                         "%llu command buffer splits; GPU %.2f ms a frame\n",
                  (unsigned long long)b.n_draws, (unsigned long long)b.n_skipped, (unsigned long long)b.n_passes,
                  (unsigned long long)b.n_clears, (unsigned long long)b.n_pipelines, (unsigned long long)b.n_renames,
-                 (unsigned long long)b.n_splits);
+                 (unsigned long long)b.n_splits, per_frame);
 }
 
 }  // namespace scimitar::metal
