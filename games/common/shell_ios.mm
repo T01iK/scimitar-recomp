@@ -12,7 +12,9 @@
 //   mouse (iPad, GCMouse): deltas and buttons for MacGetMouseState, the
 //                      pointer locked to the game while it is active
 //   game pads: shell_common.mm, through the GameController framework
-//   a tap in the screen's top left corner: the statistics overlay, as F6
+//   a tap in the screen's top left corner: the statistics overlay, as F6;
+//                      in the top right: a frame dump (Metal's, as F13), in the
+//                      app's temporary folder
 //
 // The view fills the screen; the game's picture is letterboxed in it at the
 // mode's aspect. The modes offered are the screen's own size and the common
@@ -284,7 +286,9 @@ void shell::toggle_stats() {
 - (void)tapped:(UITapGestureRecognizer*)tap {
     constexpr CGFloat kCorner = 88;
     const CGPoint p = [tap locationInView:self.view];
-    if (tap.state == UIGestureRecognizerStateEnded && p.x < kCorner && p.y < kCorner) toggle_stats();
+    if (tap.state != UIGestureRecognizerStateEnded || p.y >= kCorner) return;
+    if (p.x < kCorner) toggle_stats();
+    else if (p.x > self.view.bounds.size.width - kCorner) post({InputEvent::Special, kKeyF13});  // frame dump, as F13
 }
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return YES; }

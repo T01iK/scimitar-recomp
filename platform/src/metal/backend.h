@@ -371,12 +371,14 @@ private:
     std::string dump_dir_;
     FILE* dump_log_ = nullptr;
     std::vector<DumpImage> dump_images_;
+    std::map<GLuint, id<MTLTexture>> dump_textures_;  // sampled this frame, by GL name
     void dump_begin_frame();
     void dump_pass_begun(const PassTargets& t, MTLRenderPassDescriptor* rp);
     void dump_pass_ending();
     void dump_draw(GLenum mode, int count, bool indexed, const Program& vp, const Program& fp,
                    const arb::Program& fbase, const id<MTLTexture>* bound);
     void dump_end_frame();
+    void dump_textures();
 
     CAMetalLayer* layer_ = nil;
     Arena arena_;
@@ -475,6 +477,8 @@ private:
 
 Backend& backend();
 const TexFormat* tex_format(GLenum internal, GLenum format, GLenum type);
+// BC1-BC3 (DXT1, DXT3, DXT5) blocks of a w x h image to RGBA8 (frame dumps too).
+void decode_bc_image(int kind, const uint8_t* blocks, int w, int h, uint8_t* rgba);
 MTLPixelFormat renderbuffer_format(GLenum internal, TexFormat* out);
 
 }  // namespace scimitar::metal

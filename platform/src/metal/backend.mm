@@ -857,6 +857,8 @@ void decode_bc(int kind, const uint8_t* blocks, int w, int h, uint8_t* out) {
 
 }  // namespace
 
+void decode_bc_image(int kind, const uint8_t* blocks, int w, int h, uint8_t* rgba) { decode_bc(kind, blocks, w, h, rgba); }
+
 void Backend::upload(Texture& t, int face, int level, int x, int y, int z, int w, int h, int d, GLenum format,
                      GLenum type, const void* pixels, bool compressed) {
     if (!pixels || !t.tex || w <= 0 || h <= 0 || d <= 0) return;

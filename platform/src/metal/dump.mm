@@ -100,8 +100,13 @@ void Backend::dump_begin_frame() {
     char stamp[32];
     const std::time_t now = std::time(nullptr);
     std::strftime(stamp, sizeof stamp, "%H%M%S", std::localtime(&now));
-    mkdir("/tmp/ac2dump", 0755);
-    dump_dir_ = std::string("/tmp/ac2dump/") + stamp;
+#if TARGET_OS_IPHONE  // no /tmp: the app's temporary folder (devicectl copies it from the container)
+    const std::string base = std::string(NSTemporaryDirectory().UTF8String) + "ac2dump";
+#else
+    const std::string base = "/tmp/ac2dump";
+#endif
+    mkdir(base.c_str(), 0755);
+    dump_dir_ = base + "/" + stamp;
     mkdir(dump_dir_.c_str(), 0755);
     dump_log_ = std::fopen((dump_dir_ + "/frame.txt").c_str(), "w");
     if (!dump_log_) return;
@@ -212,6 +217,7 @@ void Backend::dump_draw(GLenum mode, int count, bool indexed, const Program& vp,
         else if (!it->second.tex) gl += " (no storage)";
         else if (it->second.target != want) gl += " (target " + std::to_string(it->second.target) + ", wanted " + std::to_string(want) + ")";
         std::fprintf(dump_log_, "    unit %d: %s  [%s]\n", u, tex_desc(bound[u]).c_str(), gl.c_str());
+        if (it != textures.end() && it->second.tex) dump_textures_[name] = it->second.tex;
     }
     // The fragment program's constants, as gathered.
     for (size_t k = 0; k < fbase.params.size() && k < 12; k++) {
@@ -222,6 +228,45 @@ void Backend::dump_draw(GLenum mode, int count, bool indexed, const Program& vp,
         std::fprintf(dump_log_, "    P[%zu] %s[%u] = %g %g %g %g\n", k, r.kind == arb::ParamRef::Env ? "env" : r.kind == arb::ParamRef::Local ? "local" : "lit",
                      r.index, v[0], v[1], v[2], v[3]);
     }
+}
+
+// Every texture the frame sampled, small: textures/tex_<GL name>_<w>x<h>_<format>.ppm,
+// the mip level nearest 128 pixels, decoded to RGB (BC included).
+void Backend::dump_textures() {
+    mkdir((dump_dir_ + "/textures").c_str(), 0755);
+    for (const auto& [name, t] : dump_textures_) {
+        if (t.storageMode == MTLStorageModePrivate || t.textureType != MTLTextureType2D) continue;
+        NSUInteger level = 0;
+        while (level + 1 < t.mipmapLevelCount && std::max(t.width >> level, t.height >> level) > 128) level++;
+        const int w = (int)std::max<NSUInteger>(1, t.width >> level), h = (int)std::max<NSUInteger>(1, t.height >> level);
+        const MTLPixelFormat f = t.pixelFormat;
+        std::vector<uint8_t> rgba((size_t)w * h * 4);
+        const int bc = f == MTLPixelFormatBC1_RGBA ? 1 : f == MTLPixelFormatBC2_RGBA ? 2 : f == MTLPixelFormatBC3_RGBA ? 3 : 0;
+        if (bc) {
+            const size_t row = (size_t)((w + 3) / 4) * (bc == 1 ? 8 : 16), rows = (size_t)(h + 3) / 4;
+            std::vector<uint8_t> blocks(row * rows);
+            [t getBytes:blocks.data() bytesPerRow:row fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:level];
+            decode_bc_image(bc, blocks.data(), w, h, rgba.data());
+        } else if (f == MTLPixelFormatRGBA8Unorm || f == MTLPixelFormatBGRA8Unorm || f == MTLPixelFormatRGBA8Unorm_sRGB) {
+            [t getBytes:rgba.data() bytesPerRow:(size_t)w * 4 fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:level];
+            if (f == MTLPixelFormatBGRA8Unorm)
+                for (size_t k = 0; k < rgba.size(); k += 4) std::swap(rgba[k], rgba[k + 2]);
+        } else {
+            continue;
+        }
+        char path[512];
+        std::snprintf(path, sizeof path, "%s/textures/tex_%u_%dx%d_%s.ppm", dump_dir_.c_str(), name, (int)t.width,
+                      (int)t.height, fmt_name(f).c_str());
+        // Larger without mip levels (render targets): every step-th texel.
+        const int step = std::max(1, (std::max(w, h) + 127) / 128), ow = (w + step - 1) / step, oh = (h + step - 1) / step;
+        if (FILE* fo = std::fopen(path, "wb")) {
+            std::fprintf(fo, "P6\n%d %d\n255\n", ow, oh);
+            for (int y = 0; y < oh; y++)
+                for (int x = 0; x < ow; x++) std::fwrite(&rgba[((size_t)y * step * w + (size_t)x * step) * 4], 1, 3, fo);
+            std::fclose(fo);
+        }
+    }
+    dump_textures_.clear();
 }
 
 void Backend::dump_end_frame() {
@@ -280,6 +325,7 @@ void Backend::dump_end_frame() {
     std::fclose(dump_log_);
     dump_log_ = nullptr;
     dump_images_.clear();
+    dump_textures();
     std::fprintf(stderr, "metal: frame dumped to %s\n", dump_dir_.c_str());
     std::lock_guard<std::mutex> l(g_dump_lock);
     g_dump_result = dump_dir_;
