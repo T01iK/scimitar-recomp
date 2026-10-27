@@ -26,7 +26,8 @@ enum class Xfer {
     CallImport,    // call to an import stub
     CallNext,      // call to the next instruction (PIC base: pushes eip)
     CallIndirect,  // call through a register or memory
-    JumpIndirect,  // jmp through a register or memory (switch tables)
+    JumpIndirect,  // jmp through a register or memory (treated as a tail call)
+    JumpTable,     // switch: jmp through a jump table to `cases` inside the function
 };
 
 struct Insn {
@@ -36,6 +37,7 @@ struct Insn {
     std::string text;
     Xfer xfer = Xfer::None;
     uint32_t target = 0;  // branch/call target, or stub address for imports
+    std::vector<uint32_t> cases;  // JumpTable: distinct targets, in table order
     bool falls_through = true;
     // Flag liveness (filled by the translator).
     uint8_t use = 0, def = 0, may_def = 0, live_out = 0;

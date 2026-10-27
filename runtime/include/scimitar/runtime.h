@@ -39,6 +39,11 @@ uint32_t host_function_count();
 
 [[noreturn]] void fatal(const char* fmt, ...);
 
+// Called by `fatal` with the formatted message before it aborts. Test harnesses
+// install one that does not return (e.g. siglongjmp out of the failed run).
+using FatalHook = void (*)(const char* message);
+void set_fatal_hook(FatalHook hook);
+
 // ---- cdecl helpers for import shims ----
 // On entry to a shim the return address is at [esp]; argument i (32-bit slots)
 // is at [esp + 4 + 4*i]. A shim finishes with `shim_return`, which pops the

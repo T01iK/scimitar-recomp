@@ -4,11 +4,14 @@
 //   scimitar-recomp --bin CODE.bin --addr 0xADDR --name NAME --out OUT.cpp
 //
 // Image mode (functions from the game executable and everything they call):
-//   scimitar-recomp --image BINARY --root SYMBOL... [--override SYMBOL]... --out OUT.cpp
+//   scimitar-recomp --image BINARY --root SYMBOL... [--roots-file FILE] [--override SYMBOL]...
+//                   [--no-vtables] --out OUT.cpp
 //
+// Roots are symbols or 0xADDR; a roots file holds one per line ('#' comments).
 // Image mode follows direct calls and tail calls from the roots and translates
 // every function reached, except overrides (provided by hand-written code under
-// the same f_XXXXXXXX name). Calls to external imports become calls to
+// the same f_XXXXXXXX name), and, unless --no-vtables, every function in a vtable
+// the translated code refers to. Calls to external imports become calls to
 // scimitar::imports::imp_* shims. The output registers every translated
 // function for indirect calls. It contains translated game code: build output
 // only, never commit it.
@@ -30,8 +33,8 @@ using namespace recomp;
 [[noreturn]] static void usage() {
     std::fprintf(stderr,
                  "usage: scimitar-recomp --bin CODE.bin --addr 0xADDR --name NAME --out OUT.cpp\n"
-                 "       scimitar-recomp --image BINARY --root SYMBOL... [--override SYMBOL]... "
-                 "--out OUT.cpp\n");
+                 "       scimitar-recomp --image BINARY --root SYMBOL... [--roots-file FILE] "
+                 "[--override SYMBOL]... [--no-vtables] --out OUT.cpp\n");
     std::exit(2);
 }
 
@@ -61,10 +64,13 @@ static int fixture_mode(const std::string& bin, uint32_t base, const std::string
 }
 
 static int image_mode(const std::string& path, const std::vector<std::string>& roots,
-                      const std::vector<std::string>& overrides, const std::string& out_path) {
+                      const std::vector<std::string>& overrides, bool follow_vtables,
+                      const std::string& out_path) {
     Image image(path);
     auto resolve = [&](const std::string& sym) {
-        const Function* f = image.function_named(sym);
+        const Function* f = sym.rfind("0x", 0) == 0
+                                ? image.function_at((uint32_t)std::stoul(sym, nullptr, 16))
+                                : image.function_named(sym);
         if (!f) {
             std::fprintf(stderr, "no function named %s\n", sym.c_str());
             std::exit(1);
@@ -116,12 +122,13 @@ static int image_mode(const std::string& path, const std::vector<std::string>& r
         // Virtual methods are reached only through vtables: when code refers to
         // a vtable (typically a constructor installing it), translate every
         // function the vtable points to.
-        for (uint32_t ref : fn.refs)
-            for (uint32_t t : image.vtable_functions(ref))
-                if (!bodies.count(t) && !overridden.count(t)) {
-                    work.push_back(t);
-                    via_vtables.insert(t);
-                }
+        if (follow_vtables)
+            for (uint32_t ref : fn.refs)
+                for (uint32_t t : image.vtable_functions(ref))
+                    if (!bodies.count(t) && !overridden.count(t)) {
+                        work.push_back(t);
+                        via_vtables.insert(t);
+                    }
     }
 
     // Everything reachable from the roots through direct calls must have
@@ -184,8 +191,13 @@ int main(int argc, char** argv) {
     std::string bin, image, name, out;
     uint32_t addr = 0;
     std::vector<std::string> roots, overrides;
+    bool follow_vtables = true;
     for (int k = 1; k < argc; k++) {
         const std::string a = argv[k];
+        if (a == "--no-vtables") {
+            follow_vtables = false;
+            continue;
+        }
         if (k + 1 >= argc) usage();
         const char* v = argv[++k];
         if (a == "--bin") bin = v;
@@ -195,10 +207,19 @@ int main(int argc, char** argv) {
         else if (a == "--image") image = v;
         else if (a == "--root") roots.push_back(v);
         else if (a == "--override") overrides.push_back(v);
+        else if (a == "--roots-file") {
+            std::ifstream rf(v);
+            if (!rf) {
+                std::fprintf(stderr, "cannot read %s\n", v);
+                return 1;
+            }
+            for (std::string l; std::getline(rf, l);)
+                if (!l.empty() && l[0] != '#') roots.push_back(l.substr(0, l.find_first_of(" \t")));
+        }
         else usage();
     }
     if (out.empty()) usage();
     if (!bin.empty() && addr && !name.empty()) return fixture_mode(bin, addr, name, out);
-    if (!image.empty() && !roots.empty()) return image_mode(image, roots, overrides, out);
+    if (!image.empty() && !roots.empty()) return image_mode(image, roots, overrides, follow_vtables, out);
     usage();
 }

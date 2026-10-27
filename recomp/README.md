@@ -6,8 +6,10 @@
 # One self-contained function from raw bytes (fixtures):
 build/scimitar-recomp --bin CODE.bin --addr 0xADDR --name NAME --out OUT.cpp
 
-# Functions from the game executable plus everything they call:
-build/scimitar-recomp --image scimitar_sf --root SYMBOL... [--override SYMBOL]... --out OUT.cpp
+# Functions from the game executable plus everything they call (roots are symbols
+# or 0xADDR; a roots file has one per line):
+build/scimitar-recomp --image scimitar_sf --root SYMBOL... [--roots-file FILE] \
+    [--override SYMBOL]... [--no-vtables] --out OUT.cpp
 
 # Call closure report (what translating some functions would involve):
 build/scimitar-analyze scimitar_sf ROOT_SYMBOL... [--stop NAME_OR_PREFIX]... [--list]
@@ -15,6 +17,13 @@ build/scimitar-analyze scimitar_sf ROOT_SYMBOL... [--stop NAME_OR_PREFIX]... [--
 build/scimitar-analyze scimitar_sf --disasm 0xADDRESS|SYMBOL...
 # Every function that calls or tail-calls the named ones:
 build/scimitar-analyze scimitar_sf --callers SYMBOL...
+# Whole-image progress: how many functions translate on their own, and the first
+# blocker of the others (--list-failures: every failing function;
+# --list-indirect: indirect jumps that are neither jump tables nor tail calls):
+build/scimitar-analyze scimitar_sf --coverage [--list-failures | --list-indirect]
+# Functions for tests/difftest (closure translatable, only allowed imports):
+build/scimitar-analyze scimitar_sf --difftest-candidates [--max N] [--max-closure K] \
+    [--allow-import DYLD_NAME]... [--out FILE]
 ```
 
 Image-mode output contains translated game code: it goes to `build/gen/`, never to git.
@@ -26,7 +35,12 @@ Image-mode output contains translated game code: it goes to `build/gen/`, never 
   to the image's own weak definitions resolve to those functions).
 - `flow.cpp` decodes a function with Zydis by following control flow from its
   entry, and classifies each transfer: internal jump, tail call, call, import call,
-  `call next` (PIC base), indirect call, indirect jump. The compiler emits nothing
+  `call next` (PIC base), indirect call, jump table, other indirect jump. Jump
+  tables are recognised in the compiler's three forms (`jmp *T(,%i,4)`,
+  `lea (,%i,4),%r; jmp *T(%r)`, and PIC-relative `mov K(%pic,%i,4),%r; add %pic,%r;
+  jmp *%r` with `%pic` set by `call next; pop`); the entry count comes from the
+  `cmp imm; ja` bounds check, or the table ends at the first entry outside the
+  function. Their targets are decoded like any branch target. The compiler emits nothing
   after calls that never return, so falling into the next function right after a
   call ends the function quietly.
 - `emit.cpp` emits `void f_XXXXXXXX(scimitar::Context& c)` per function:
@@ -38,8 +52,9 @@ Image-mode output contains translated game code: it goes to `build/gen/`, never 
   - indirect calls go through `call_indirect`, which looks up the registry of
     translated functions (each generated file registers its functions) and of
     native host functions;
-  - indirect jumps are treated as tail calls through a pointer; a target that is
-    not a known function (a switch-table label) stops with its address;
+  - a jump table computes its target as the original code does and dispatches
+    with a C++ `switch` over the table's labels (any other target is fatal);
+  - other indirect jumps are tail calls through a pointer (`call_indirect`);
   - flags are local booleans kept only where a later instruction reads them;
     calls clobber flags; immediates are sized by the operand width.
 - Each emitted block carries the original instruction as a comment.
@@ -52,7 +67,7 @@ Image-mode output contains translated game code: it goes to `build/gen/`, never 
 Supported: `mov movzx movsx lea push pop leave ret jmp call`, all `jcc`/`setcc`/`cmovcc`,
 `add adc sub sbb cmp and or xor test inc dec neg not shl shr sar`, `mul`, `imul` (1, 2
 and 3 operands), `div`/`idiv` (32-bit; a zero divisor or overflow is fatal, as x86
-faults), `nop` forms. Not yet: switch tables, string instructions, x87, SSE, `lock`.
+faults), `nop` forms, jump tables. Not yet: string instructions, x87, SSE, `lock`.
 
 ## Results so far
 
@@ -60,3 +75,9 @@ faults), `nop` forms. Not yet: switch tables, string instructions, x87, SSE, `lo
 |---|---|---|
 | `lzo1x_decompress_safe` fixture | 1 / 431 | 286/286 vectors identical to the original x86 |
 | AC2 forge tables, file read and decompression (`tests/forge`) | 93 / 4142, 5 imports | identical to the original x86 on the real `DataMAC.forge`; decompressed data identical to `liblzo2` |
+| AC2 differential test (`tests/difftest`): 1500 game functions chosen by `--difftest-candidates`, generated inputs, 8 cases each | 2325 / 37317 | 9307 of 9307 cases run identical to Unicorn (1296 functions; 204 had no case that ran: inputs faulted or left the closure) |
+
+Whole image (`--coverage`): 194,357 of 208,730 functions (93.1%) translate on their
+own, but only 66.8% of the 7.89M instructions control flow reaches; the big blockers are
+SSE (`movss`, `movaps`, `cvtsi2ss`, `xorps`) and x87 (`fstp`, `fld`). 791 jump tables
+resolve; 5,412 other indirect jumps are tail calls through a pointer.

@@ -115,6 +115,37 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
         target_link_libraries(forge_test PRIVATE ${LZO2_LIBRARY})
     endif()
     add_test(NAME forge COMMAND forge_test "${AC2_APP}")
+
+    # Differential test: game functions chosen by scimitar-analyze (whole
+    # closure translatable, only imports with shims) run recompiled and in
+    # Unicorn with generated inputs; results must be identical.
+    set(DIFFTEST_IMPORTS _memcpy _memmove _free)
+    set(DIFFTEST_ROOTS ${CMAKE_BINARY_DIR}/gen/difftest_roots.txt)
+    set(DIFFTEST_GEN ${CMAKE_BINARY_DIR}/gen/difftest_functions.cpp)
+    set(DIFFTEST_ALLOW)
+    foreach(imp ${DIFFTEST_IMPORTS})
+        list(APPEND DIFFTEST_ALLOW --allow-import ${imp})
+    endforeach()
+    add_custom_command(
+        OUTPUT ${DIFFTEST_ROOTS}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen
+        COMMAND scimitar-analyze "${AC2_BINARY}" --difftest-candidates --max 1500
+                --max-closure 48 ${DIFFTEST_ALLOW} --out ${DIFFTEST_ROOTS}
+        DEPENDS scimitar-analyze "${AC2_BINARY}"
+        COMMENT "Choosing game functions for the differential test"
+        VERBATIM)
+    add_custom_command(
+        OUTPUT ${DIFFTEST_GEN}
+        COMMAND scimitar-recomp --image "${AC2_BINARY}" --roots-file ${DIFFTEST_ROOTS}
+                --no-vtables --out ${DIFFTEST_GEN}
+        DEPENDS scimitar-recomp ${DIFFTEST_ROOTS}
+        COMMENT "Recompiling the differential test's functions"
+        VERBATIM)
+    add_executable(difftest tests/difftest/difftest.cpp ${DIFFTEST_GEN})
+    target_include_directories(difftest PRIVATE recomp/src)
+    target_link_libraries(difftest PRIVATE scimitar_platform recomp_core PkgConfig::UNICORN)
+    set_source_files_properties(${DIFFTEST_GEN} PROPERTIES COMPILE_OPTIONS "-O1")
+    add_test(NAME difftest COMMAND difftest "${AC2_APP}" ${DIFFTEST_ROOTS})
     if(APPLE)
         add_test(NAME gl_arb_ac2 COMMAND gl_arb_probe "${AC2_BINARY}")
     endif()

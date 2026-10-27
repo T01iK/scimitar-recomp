@@ -292,6 +292,17 @@ public:
             line(callee(i.target, i.xfer == Xfer::TailImport));
             line("return;");
             return;
+        case Xfer::JumpTable: {
+            // The target is computed as the original code does, then matched
+            // against the table's labels.
+            line(fmt("uint32_t t = %s;", read(o[0], 32).c_str()));
+            line("switch (t) {");
+            for (uint32_t t : i.cases) line(fmt("case 0x%08xu: goto L_%08x;", t, t));
+            line(fmt("default: fatal(\"jump table at %08x: target %%08x is not in the table\", t);",
+                     i.addr));
+            line("}");
+            return;
+        }
         case Xfer::JumpIndirect:
             // Treated as a tail call through a pointer (e.g. a virtual call as the
             // last action). A target that is not a known function, such as a
@@ -561,6 +572,7 @@ EmitResult emit_function(DecodedFunction& fn, const std::string& cname, const Im
             uint8_t live = 0;
             if (i.falls_through) live |= live_in(i.addr + i.in.length);
             if (i.xfer == Xfer::Jump || i.xfer == Xfer::CondJump) live |= live_in(i.target);
+            for (uint32_t t : i.cases) live |= live_in(t);
             if (live != i.live_out) {
                 i.live_out = live;
                 changed = true;
@@ -576,6 +588,7 @@ EmitResult emit_function(DecodedFunction& fn, const std::string& cname, const Im
     std::set<uint32_t> jumped_to;
     for (auto& [a, i] : fn.insns)
         if (i.xfer == Xfer::Jump || i.xfer == Xfer::CondJump) jumped_to.insert(i.target);
+        else jumped_to.insert(i.cases.begin(), i.cases.end());
     for (auto& [a, i] : fn.insns) {
         if (jumped_to.count(a)) body += fmt("L_%08x:\n", a);
         body += fmt("    // %08x: %s\n    {\n", a, i.text.c_str());

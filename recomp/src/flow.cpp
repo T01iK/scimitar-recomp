@@ -1,6 +1,7 @@
 #include "flow.h"
 
 #include <cstdio>
+#include <cstring>
 
 #include "macho.h"
 
@@ -55,6 +56,121 @@ std::string fmt_err(const char* f, uint32_t a, const char* s = "") {
     return buf;
 }
 
+// The instruction that ends right where `a` starts, if decoded.
+const Insn* previous(const DecodedFunction& fn, uint32_t a) {
+    auto it = fn.insns.lower_bound(a);
+    if (it == fn.insns.begin()) return nullptr;
+    --it;
+    return it->second.addr + it->second.in.length == a ? &it->second : nullptr;
+}
+
+ZydisRegister reg32(ZydisRegister r) { return ZydisRegisterGetLargestEnclosing(kMode, r); }
+
+bool is_reg(const ZydisDecodedOperand& op, ZydisRegister r) {
+    return op.type == ZYDIS_OPERAND_TYPE_REGISTER && reg32(op.reg.value) == r;
+}
+
+// Value a register holds as a PIC base: `call next; pop reg` sets it to the
+// address of the pop. 0 if the function has no such pair for `r` (or several).
+uint32_t pic_base(const DecodedFunction& fn, ZydisRegister r) {
+    uint32_t v = 0;
+    for (const auto& [a, i] : fn.insns) {
+        if (i.xfer != Xfer::CallNext) continue;
+        auto it = fn.insns.find(i.target);
+        if (it == fn.insns.end() || it->second.in.mnemonic != ZYDIS_MNEMONIC_POP ||
+            !is_reg(it->second.ops[0], r))
+            continue;
+        if (v && v != i.target) return 0;
+        v = i.target;
+    }
+    return v;
+}
+
+// Number of table entries implied by a bounds check shortly before the jump:
+// `cmp x, imm` followed by `ja default` (imm + 1 entries) or `jae` (imm). 0 if
+// none is found.
+uint32_t table_bound(const DecodedFunction& fn, uint32_t jmp_addr) {
+    const Insn* i = previous(fn, jmp_addr);
+    for (int k = 0; i && k < 10; k++, i = previous(fn, i->addr)) {
+        const auto m = i->in.mnemonic;
+        if (m != ZYDIS_MNEMONIC_JNBE && m != ZYDIS_MNEMONIC_JNB) continue;
+        const Insn* c = previous(fn, i->addr);
+        if (!c || c->in.mnemonic != ZYDIS_MNEMONIC_CMP ||
+            c->ops[1].type != ZYDIS_OPERAND_TYPE_IMMEDIATE)
+            return 0;
+        const uint64_t imm = c->ops[1].imm.value.u & 0xffffffffu;
+        if (imm > 4096) return 0;
+        return (uint32_t)imm + (m == ZYDIS_MNEMONIC_JNBE ? 1 : 0);
+    }
+    return 0;
+}
+
+// Recognises the compiler's two jump-table forms and lists their targets:
+//   jmp *table(,%idx,4)                         absolute entries
+//   lea (,%idx,4), %r; jmp *table(%r)           absolute entries, index pre-scaled
+//   mov off(%pic,%idx,4), %r; add %pic, %r; jmp *%r   entries relative to pic
+// Returns false (leaving `cases` empty) for other indirect jumps.
+bool resolve_table(const DecodedFunction& fn, const Insn& j, const Image& image,
+                   std::vector<uint32_t>* cases, std::string* err) {
+    const auto& op = j.ops[0];
+    uint32_t table = 0, rel = 0;
+    if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.base == ZYDIS_REGISTER_NONE &&
+        op.mem.index != ZYDIS_REGISTER_NONE && op.mem.scale == 4) {
+        table = static_cast<uint32_t>(op.mem.disp.value);
+    } else if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.base != ZYDIS_REGISTER_NONE &&
+               op.mem.index == ZYDIS_REGISTER_NONE) {
+        const Insn* lea = previous(fn, j.addr);
+        if (!lea || lea->in.mnemonic != ZYDIS_MNEMONIC_LEA ||
+            !is_reg(lea->ops[0], reg32(op.mem.base)) ||
+            lea->ops[1].mem.base != ZYDIS_REGISTER_NONE || lea->ops[1].mem.scale != 4 ||
+            lea->ops[1].mem.disp.value != 0)
+            return false;
+        table = static_cast<uint32_t>(op.mem.disp.value);
+    } else if (op.type == ZYDIS_OPERAND_TYPE_REGISTER) {
+        const ZydisRegister r = reg32(op.reg.value);
+        const Insn* add = previous(fn, j.addr);
+        if (!add || add->in.mnemonic != ZYDIS_MNEMONIC_ADD || !is_reg(add->ops[0], r) ||
+            add->ops[1].type != ZYDIS_OPERAND_TYPE_REGISTER)
+            return false;
+        const ZydisRegister pic = reg32(add->ops[1].reg.value);
+        const Insn* mov = previous(fn, add->addr);
+        if (!mov || mov->in.mnemonic != ZYDIS_MNEMONIC_MOV || !is_reg(mov->ops[0], r))
+            return false;
+        const auto& m = mov->ops[1];
+        if (m.type != ZYDIS_OPERAND_TYPE_MEMORY || reg32(m.mem.base) != pic || m.mem.scale != 4 ||
+            m.mem.index == ZYDIS_REGISTER_NONE)
+            return false;
+        rel = pic_base(fn, pic);
+        if (!rel) return false;
+        table = rel + static_cast<uint32_t>(m.mem.disp.value);
+    } else {
+        return false;
+    }
+    const uint32_t bound = table_bound(fn, j.addr);
+    const uint32_t limit = bound ? bound : 1024;
+    std::set<uint32_t> seen;
+    for (uint32_t k = 0; k < limit; k++) {
+        const uint8_t* p = image.at(table + 4 * k, 4);
+        if (!p) break;
+        uint32_t e;
+        std::memcpy(&e, p, 4);
+        const uint32_t t = rel + e;
+        if (t < fn.start || t >= fn.end) {
+            if (bound) {
+                *err = fmt_err("jump table entry outside the function at %08x", j.addr);
+                return false;
+            }
+            break;  // no bound known: the table ends at the first foreign entry
+        }
+        if (seen.insert(t).second) cases->push_back(t);
+    }
+    if (cases->empty()) {
+        *err = fmt_err("empty jump table at %08x", j.addr);
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t end,
@@ -70,88 +186,113 @@ DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t en
     ZydisFormatterInit(&att, ZYDIS_FORMATTER_STYLE_ATT);
 
     std::vector<uint32_t> work{start};
-    while (!work.empty()) {
-        uint32_t a = work.back();
-        work.pop_back();
-        bool after_call = false;
-        while (!fn.insns.count(a)) {
-            if (a < start || a >= end) {
-                // The compiler emits nothing after a call that never returns
-                // (abort, __cxa_throw...), so the next function follows directly.
-                if (!after_call)
-                    fn.errors.push_back(fmt_err("falls out of the function at %08x", a));
-                break;
-            }
-            Insn i;
-            i.addr = a;
-            if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, code + (a - start), end - a, &i.in,
-                                                     i.ops))) {
-                fn.errors.push_back(fmt_err("cannot decode at %08x", a));
-                break;
-            }
-            char text[160];
-            ZydisFormatterFormatInstruction(&att, &i.in, i.ops, i.in.operand_count_visible, text,
-                                            sizeof text, a, nullptr);
-            i.text = text;
-            const auto m = i.in.mnemonic;
-            const uint32_t next = a + i.in.length;
-            const bool direct = i.in.operand_count_visible > 0 &&
-                                i.ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
-                                i.ops[0].imm.is_relative;
-            uint32_t t = 0;
-            if (direct) {
-                ZyanU64 abs;
-                ZydisCalcAbsoluteAddress(&i.in, &i.ops[0], a, &abs);
-                t = static_cast<uint32_t>(abs);
-            }
-            const bool inside = t >= start && t < end;
-            const bool is_stub = image && image->stubs().count(t);
-            const bool is_func = image && image->function_at(t);
+    std::set<uint32_t> tables_done;
+    for (;;) {
+        while (!work.empty()) {
+            uint32_t a = work.back();
+            work.pop_back();
+            bool after_call = false;
+            while (!fn.insns.count(a)) {
+                if (a < start || a >= end) {
+                    // The compiler emits nothing after a call that never returns
+                    // (abort, __cxa_throw...), so the next function follows directly.
+                    if (!after_call)
+                        fn.errors.push_back(fmt_err("falls out of the function at %08x", a));
+                    break;
+                }
+                Insn i;
+                i.addr = a;
+                if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, code + (a - start), end - a, &i.in,
+                                                         i.ops))) {
+                    fn.errors.push_back(fmt_err("cannot decode at %08x", a));
+                    break;
+                }
+                char text[160];
+                ZydisFormatterFormatInstruction(&att, &i.in, i.ops, i.in.operand_count_visible, text,
+                                                sizeof text, a, nullptr);
+                i.text = text;
+                const auto m = i.in.mnemonic;
+                const uint32_t next = a + i.in.length;
+                const bool direct = i.in.operand_count_visible > 0 &&
+                                    i.ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
+                                    i.ops[0].imm.is_relative;
+                uint32_t t = 0;
+                if (direct) {
+                    ZyanU64 abs;
+                    ZydisCalcAbsoluteAddress(&i.in, &i.ops[0], a, &abs);
+                    t = static_cast<uint32_t>(abs);
+                }
+                const bool inside = t >= start && t < end;
+                const bool is_stub = image && image->stubs().count(t);
+                const bool is_func = image && image->function_at(t);
 
-            if (m == ZYDIS_MNEMONIC_RET) {
-                i.xfer = Xfer::Ret;
-                i.falls_through = false;
-            } else if (m == ZYDIS_MNEMONIC_CALL) {
-                if (!direct) i.xfer = Xfer::CallIndirect;
-                else if (t == next) i.xfer = Xfer::CallNext;
-                else if (is_stub) i.xfer = Xfer::CallImport;
-                else if (is_func) i.xfer = Xfer::Call;
-                else fn.errors.push_back(fmt_err("call to a non-function address at %08x", a));
-                i.target = t;
-            } else if (m == ZYDIS_MNEMONIC_JMP || is_jcc(m)) {
-                const bool cond = m != ZYDIS_MNEMONIC_JMP;
-                i.target = t;
-                i.falls_through = cond;
-                if (!direct) {
-                    i.xfer = Xfer::JumpIndirect;
-                } else if (inside) {
-                    i.xfer = cond ? Xfer::CondJump : Xfer::Jump;
-                    fn.labels.insert(t);
-                    work.push_back(t);
-                } else if (!cond && is_stub) {
-                    i.xfer = Xfer::TailImport;
-                } else if (!cond && is_func) {
-                    i.xfer = Xfer::TailCall;
-                } else {
-                    fn.errors.push_back(fmt_err("branch leaves the function at %08x", a));
+                if (m == ZYDIS_MNEMONIC_RET) {
+                    i.xfer = Xfer::Ret;
+                    i.falls_through = false;
+                } else if (m == ZYDIS_MNEMONIC_CALL) {
+                    if (!direct) i.xfer = Xfer::CallIndirect;
+                    else if (t == next) i.xfer = Xfer::CallNext;
+                    else if (is_stub) i.xfer = Xfer::CallImport;
+                    else if (is_func) i.xfer = Xfer::Call;
+                    else fn.errors.push_back(fmt_err("call to a non-function address at %08x", a));
+                    i.target = t;
+                } else if (m == ZYDIS_MNEMONIC_JMP || is_jcc(m)) {
+                    const bool cond = m != ZYDIS_MNEMONIC_JMP;
+                    i.target = t;
+                    i.falls_through = cond;
+                    if (!direct) {
+                        i.xfer = Xfer::JumpIndirect;
+                    } else if (inside) {
+                        i.xfer = cond ? Xfer::CondJump : Xfer::Jump;
+                        fn.labels.insert(t);
+                        work.push_back(t);
+                    } else if (!cond && is_stub) {
+                        i.xfer = Xfer::TailImport;
+                    } else if (!cond && is_func) {
+                        i.xfer = Xfer::TailCall;
+                    } else {
+                        fn.errors.push_back(fmt_err("branch leaves the function at %08x", a));
+                    }
+                }
+                for (unsigned k = 0; k < i.in.operand_count_visible; k++) {
+                    const auto& op = i.ops[k];
+                    if (op.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !op.imm.is_relative &&
+                        op.imm.value.u >= 0x1000 && op.imm.value.u <= 0xffffffffu)
+                        fn.refs.insert(static_cast<uint32_t>(op.imm.value.u));
+                    if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.disp.value >= 0x1000)
+                        fn.refs.insert(static_cast<uint32_t>(op.mem.disp.value));
+                }
+                if (!supported_mnemonic(m))
+                    fn.errors.push_back(fmt_err("unsupported instruction at %08x: %s", a, text));
+                const bool ft = i.falls_through;
+                after_call = m == ZYDIS_MNEMONIC_CALL && i.xfer != Xfer::CallNext;
+                fn.insns[a] = i;
+                if (!ft) break;
+                a = next;
+            }
+        }
+        // Jump tables are resolved once the code before them is decoded (their
+        // bounds check and the PIC base come from it); their targets may lead to
+        // more code, and more tables.
+        bool more = false;
+        if (image)
+            for (auto& [a, i] : fn.insns) {
+                if (i.xfer != Xfer::JumpIndirect || !tables_done.insert(a).second) continue;
+                std::vector<uint32_t> cases;
+                std::string err;
+                if (resolve_table(fn, i, *image, &cases, &err)) {
+                    i.xfer = Xfer::JumpTable;
+                    i.cases = cases;
+                    for (uint32_t t : cases) {
+                        fn.labels.insert(t);
+                        work.push_back(t);
+                    }
+                    more = true;
+                } else if (!err.empty()) {
+                    fn.errors.push_back(err);
                 }
             }
-            for (unsigned k = 0; k < i.in.operand_count_visible; k++) {
-                const auto& op = i.ops[k];
-                if (op.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !op.imm.is_relative &&
-                    op.imm.value.u >= 0x1000 && op.imm.value.u <= 0xffffffffu)
-                    fn.refs.insert(static_cast<uint32_t>(op.imm.value.u));
-                if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.disp.value >= 0x1000)
-                    fn.refs.insert(static_cast<uint32_t>(op.mem.disp.value));
-            }
-            if (!supported_mnemonic(m))
-                fn.errors.push_back(fmt_err("unsupported instruction at %08x: %s", a, text));
-            const bool ft = i.falls_through;
-            after_call = m == ZYDIS_MNEMONIC_CALL && i.xfer != Xfer::CallNext;
-            fn.insns[a] = i;
-            if (!ft) break;
-            a = next;
-        }
+        if (!more) break;
     }
     uint32_t prev_end = 0;
     for (auto& [a, i] : fn.insns) {

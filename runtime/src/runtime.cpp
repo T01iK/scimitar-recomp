@@ -56,13 +56,20 @@ void call_indirect(Context& c, uint32_t target) {
     f->fn(c);
 }
 
+namespace {
+FatalHook g_fatal_hook = nullptr;
+}
+
+void set_fatal_hook(FatalHook hook) { g_fatal_hook = hook; }
+
 void fatal(const char* fmt, ...) {
+    char msg[1024];
     va_list ap;
     va_start(ap, fmt);
-    std::fputs("scimitar runtime: ", stderr);
-    std::vfprintf(stderr, fmt, ap);
-    std::fputc('\n', stderr);
+    std::vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
+    if (g_fatal_hook) g_fatal_hook(msg);
+    std::fprintf(stderr, "scimitar runtime: %s\n", msg);
     std::abort();
 }
 
