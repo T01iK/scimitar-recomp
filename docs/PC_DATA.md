@@ -121,7 +121,7 @@ taken, unrolled loops, `cmp`, `lrp`).
 
 | Piece | Effect | Cost |
 |---|---|---|
-| Wwise banks version 44 → 48 | the PC sound packs are silent (the Mac packs work: same project, same event IDs) | high: a bank converter for the HIRC object changes between the two Wwise versions (several days, with the community's bank documentation); or keep the Mac packs |
+| Wwise banks version 44 → 48 | the PC sound packs are silent (the Mac packs work: same project, same event IDs). `CAkBankMgr::ProcessBankHeader` accepts version 48 only (`AK_WrongBankVersion` otherwise); with the version rewritten to 48 as the packs were read (an experiment, not kept) the engine crashed parsing the first bus in the HIRC section (`CAkBus::SetInitialFxParams`), so the object layouts differ, not just the number | high: a bank converter for the HIRC object changes between the two Wwise versions (several days, with the community's bank documentation); or keep the Mac packs |
 | Trees (`RealTree`) | 24 tree vertex shaders read texture coordinates 9-10, which ARB cannot address; they fall back to drawing nothing. The Mac's tree shaders use other inputs, and `CompiledRealTreeMesh` records differ by a few bytes each | medium (about a day): find which attributes the Mac engine binds for tree vertex formats, map 9-10 there, check the record differences |
 | `texldl` with an explicit LOD | sampled with the implicit LOD | small for Metal (`TXL` in the ARB → MSL translator, about two hours); not possible in ARB for GL |
 | `vFace` | back faces of two-sided materials lit as front faces | small for Metal; not possible in ARB |
