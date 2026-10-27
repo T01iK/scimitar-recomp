@@ -34,5 +34,7 @@ void request_dump();
 std::string take_dump_result();
 // Counts of the frame for SCIMITAR_TRACE_GL (stderr).
 void trace_frame();
+// Total time spent compiling MSL and building pipelines so far (ms).
+double compile_ms();
 
 }  // namespace scimitar::metal

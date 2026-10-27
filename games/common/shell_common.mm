@@ -392,9 +392,20 @@ void count_frame(const std::function<bool(int*, int*, std::vector<uint8_t>*)>& r
                 std::sscanf(b, "%llu-%llu", (unsigned long long*)&bench_first, (unsigned long long*)&bench_last);
         }
         const auto now = std::chrono::steady_clock::now();
-        if (bench_last && frames > bench_first && frames <= bench_last)
-            times.push_back(std::chrono::duration<double, std::milli>(now - prev).count());
+        const double dt = std::chrono::duration<double, std::milli>(now - prev).count();
+        if (bench_last && frames > bench_first && frames <= bench_last) times.push_back(dt);
         prev = now;
+        // SCIMITAR_HITCH_MS=N: every frame slower than N ms, with the time the
+        // Metal backend spent compiling shaders and building pipelines in it.
+        static const double hitch_ms = std::getenv("SCIMITAR_HITCH_MS") ? std::atof(std::getenv("SCIMITAR_HITCH_MS")) : 0;
+        if (hitch_ms > 0) {
+            static double last_compile = 0;
+            const double compile = g_metal ? scimitar::metal::compile_ms() : 0;
+            if (dt > hitch_ms)
+                game::log("hitch: frame %llu took %.1f ms (%.1f ms compiling)\n", (unsigned long long)frames, dt,
+                          compile - last_compile);
+            last_compile = compile;
+        }
         if (bench_last && frames == bench_last) {
             std::vector<double> t = times;
             std::sort(t.begin(), t.end());

@@ -3,6 +3,8 @@
 // shims.mm with host arguments.
 #include "backend.h"
 
+#include <chrono>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -1364,7 +1366,9 @@ id<MTLLibrary> Backend::library(const std::string& msl) {
     MTLCompileOptions* o = [MTLCompileOptions new];
     o.preserveInvariance = YES;
     NSError* err = nil;
+    const auto t0 = std::chrono::steady_clock::now();
     id<MTLLibrary> lib = [dev newLibraryWithSource:@(msl.c_str()) options:o error:&err];
+    compile_ms = compile_ms + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     if (!lib) std::fprintf(stderr, "metal: MSL does not compile: %s\n%s\n", err.localizedDescription.UTF8String, msl.c_str());
     libraries_[msl] = lib;
     return lib;
@@ -1398,7 +1402,9 @@ id<MTLFunction> Backend::fragment_function(Program& p, int alpha) {
         [fc setConstantValue:&a type:MTLDataTypeUInt atIndex:arb::kFcAlphaFunc];
     }
     NSError* err = nil;
+    const auto t0 = std::chrono::steady_clock::now();
     f = [lib newFunctionWithName:@"arb_main" constantValues:fc error:&err];
+    compile_ms = compile_ms + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     if (!f) std::fprintf(stderr, "metal: fragment function: %s\n", err.localizedDescription.UTF8String);
     return f;
 }
@@ -1708,7 +1714,9 @@ void Backend::draw(GLenum mode, int first, int count, GLenum index_type, uint32_
         }
         pd.vertexDescriptor = vd;
         NSError* err = nil;
+        const auto t0 = std::chrono::steady_clock::now();
         ps = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
+        compile_ms = compile_ms + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         if (!ps) std::fprintf(stderr, "metal: pipeline: %s\n", err.localizedDescription.UTF8String);
         pipelines_[key] = ps;
         n_pipelines++;
