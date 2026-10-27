@@ -22,7 +22,8 @@ each user supplies their own copy of the game (see [CLAUDE.md](CLAUDE.md)).
 - **Testing**: every translated function can be compared against the original
   x86 code running in the Unicorn CPU emulator.
 
-See [docs/PLAN.md](docs/PLAN.md) for phases and decisions.
+See [docs/PLAN.md](docs/PLAN.md) for phases and decisions. [docs/ANVIL_FAMILY.md](docs/ANVIL_FAMILY.md) assesses
+other games on the engine and their Windows builds.
 
 ## Layout
 

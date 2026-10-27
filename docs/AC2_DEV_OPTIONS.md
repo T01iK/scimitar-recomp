@@ -38,7 +38,7 @@ has been tried in play so far: it loads the world directly.
 | `/fullscreen` | `+0x2073` | | |
 | `/shadows`, `/postfx`, `/msaa`, `/lightmode`, `/fardist`, `/loadingrange`, `/layersDepthBias`, `/brightness` | | renderer | rendering parameters |
 | `/skipmips`, `/skipmipscharacter`, `/skipmipsenvironment` | | textures | lower texture mips |
-| `/language`, `/soundlanguage` | | localisation | text or audio language |
+| `/language:<code>`, `/soundlanguage:<code>` | `+0x17e0`, `+0x17e8` (bit masks) | `SetCurrentTextLanguage`, `SetCurrentSoundLanguage` | text or voice language, by short code (`rus`); overridden at startup by the installed language, so no visible effect (see [Language](#language)) |
 | `/nosound`, `/nobink` | | | no sound, no videos |
 | `/sound*` (about 15: pools, budgets, streamer, thread priorities) | | Wwise setup | sound engine tuning |
 | `/maxthread`, `/heartbeat`, `/quit`, `/autoprofile`, `/profilerout` | | | threads, heartbeat, automatic quit and profiling |
@@ -92,6 +92,28 @@ archive's file table (`FILEDATA` records, 16-byte FAT entries: 64-bit offset,
 | LGS10_Visitazione | `0x579779d4` | |
 
 The LGS worlds are the assassin tombs, each in `DataMAC_<name>.forge`.
+
+## Language
+
+The language the game plays in is the **installed language**: the `Language` key
+of the app's `Info.plist`, which the original installer wrote (`eng` in the Steam
+copy). `scimitar::SelectInstalledLanguage` (`0xeec70`) reads it through
+`MacGetLanguageName` (`CFBundleGetValueForInfoDictionaryKey`) and sets the text,
+subtitle and voice language together. Codes come from `GetShortLanguageName`: `eng`,
+`fre`, `spa`, `pol`, `ger`, `chi`, `hun`, `ita`, `jap`, `cze`, `kor`, `rus`, `dut`,
+`dan`, `nor`, `swe` (1–16). The Mac app holds text and voice for eng, fre, ger, ita,
+spa and rus; dan, dut, nor and swe have text only, and the other codes are not in
+the Mac data.
+
+Neither `/language:rus` nor the system language changes it: the installed language
+is presumably applied after the options run (order not traced), and `scimitar::GetSystemLanguage`
+(`MacGetSystemLanguage`, reading `NSLocale preferredLanguages`) has no callers.
+`SCIMITAR_LANGUAGE` only sets what `NSLocale preferredLanguages` returns, so it has
+no effect on the language either.
+
+Tried 2026-10-27: a bundle whose `Info.plist` says `rus` (with `MacOS` and
+`Resources` symlinked to the real app) shows Russian menus and opens
+`sounds_rus.pck`.
 
 ## Stripped options
 

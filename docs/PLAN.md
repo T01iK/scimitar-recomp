@@ -26,6 +26,9 @@ Rough estimates assume one experienced developer; they are guesses, not measurem
 6. **iOS**: UIKit shell, data delivery, memory limits, extended-virtual-addressing
    entitlement for the 4 GB guest reservation.
 7. **Brotherhood**: rerun the pipeline; 83% of AC2's function names also exist in ACB.
+8. **Other Anvil games (Windows builds)**: a PE front end, MSVC support in the
+   translator and a Win32/Direct3D 9 platform layer; AC2 PC first, then Revelations,
+   AC1 and Prince of Persia (2008). Assessment in [ANVIL_FAMILY.md](ANVIL_FAMILY.md).
 
 ## Early risk checks
 1. Does Apple Silicon legacy OpenGL accept `ARB_vertex_program`/`ARB_fragment_program`?
