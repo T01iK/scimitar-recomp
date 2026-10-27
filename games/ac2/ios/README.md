@@ -47,6 +47,12 @@ The translator runs on the Mac, so build the Mac port first
 `build/gen/full` (or `-DSCIMITAR_GEN_DIR=...`).
 
 Simulator:
+The app icon is made at build time from the Mac game's icon
+(`../steam_depot/33362_5/Assassin's Creed 2.app/Contents/Resources/AC2.icns`, or
+`-DAC2_ICON_SOURCE=...`): `make_icon.swift` draws it over a dark background at
+1024 px and `actool` compiles it into the bundle (`Assets.car`). It is game art,
+so it stays in the build directory; without the file the app has no icon.
+
 
 ```bash
 cmake -S . -B build-ios-sim -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator \

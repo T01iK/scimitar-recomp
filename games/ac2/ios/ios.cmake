@@ -50,6 +50,70 @@ else()
     set(AC2_PLATFORM iPhoneOS)
 endif()
 configure_file(games/ac2/ios/Info.plist.in ${CMAKE_BINARY_DIR}/Info.plist @ONLY)
+
+# The app icon, made at build time from the local game's Mac icon (game art:
+# never in the repo). Without it the app has no icon.
+set(AC2_ICON_SOURCE "${CMAKE_SOURCE_DIR}/../steam_depot/33362_5/Assassin's Creed 2.app/Contents/Resources/AC2.icns"
+    CACHE FILEPATH "The Mac game's icon (AC2.icns), the source of the iOS app icon")
+set(AC2_ICON_PLIST "")
+if(EXISTS "${AC2_ICON_SOURCE}")
+    set(AC2_ICON_DIR ${CMAKE_BINARY_DIR}/icon)
+    set(AC2_ICON_SET ${AC2_ICON_DIR}/Assets.xcassets/AppIcon.appiconset)
+    file(WRITE ${AC2_ICON_DIR}/Assets.xcassets/Contents.json "{\"info\":{\"author\":\"xcode\",\"version\":1}}\n")
+    file(WRITE ${AC2_ICON_SET}/Contents.json
+         "{\"images\":[{\"filename\":\"icon.png\",\"idiom\":\"universal\",\"platform\":\"ios\",\"size\":\"1024x1024\"}],"
+         "\"info\":{\"author\":\"xcode\",\"version\":1}}\n")
+    add_custom_command(OUTPUT ${AC2_ICON_SET}/icon.png
+        COMMAND xcrun --sdk macosx swift ${CMAKE_SOURCE_DIR}/games/ac2/ios/make_icon.swift
+                "${AC2_ICON_SOURCE}" ${AC2_ICON_SET}/icon.png
+        DEPENDS "${AC2_ICON_SOURCE}" ${CMAKE_SOURCE_DIR}/games/ac2/ios/make_icon.swift
+        COMMENT "Making the app icon"
+        VERBATIM)
+    set(AC2_ICON_FILES ${AC2_ICON_DIR}/out/Assets.car ${AC2_ICON_DIR}/out/AppIcon60x60@2x.png
+                       ${AC2_ICON_DIR}/out/AppIcon76x76@2x~ipad.png)
+    string(TOLOWER ${AC2_PLATFORM} AC2_ACTOOL_PLATFORM)
+    add_custom_command(OUTPUT ${AC2_ICON_FILES}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${AC2_ICON_DIR}/out
+        COMMAND xcrun actool ${AC2_ICON_DIR}/Assets.xcassets --compile ${AC2_ICON_DIR}/out
+                --platform ${AC2_ACTOOL_PLATFORM} --minimum-deployment-target ${CMAKE_OSX_DEPLOYMENT_TARGET}
+                --app-icon AppIcon --target-device iphone --target-device ipad
+                --output-partial-info-plist ${AC2_ICON_DIR}/partial.plist
+                --output-format human-readable-text
+        DEPENDS ${AC2_ICON_SET}/icon.png ${AC2_ICON_SET}/Contents.json
+        COMMENT "Compiling the app icon"
+        VERBATIM)
+    target_sources(ac2 PRIVATE ${AC2_ICON_FILES})
+    set_source_files_properties(${AC2_ICON_FILES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    # The keys actool writes to partial.plist.
+    set(AC2_ICON_PLIST [=[
+    <key>CFBundleIcons</key>
+    <dict>
+        <key>CFBundlePrimaryIcon</key>
+        <dict>
+            <key>CFBundleIconFiles</key>
+            <array>
+                <string>AppIcon60x60</string>
+            </array>
+            <key>CFBundleIconName</key>
+            <string>AppIcon</string>
+        </dict>
+    </dict>
+    <key>CFBundleIcons~ipad</key>
+    <dict>
+        <key>CFBundlePrimaryIcon</key>
+        <dict>
+            <key>CFBundleIconFiles</key>
+            <array>
+                <string>AppIcon60x60</string>
+                <string>AppIcon76x76</string>
+            </array>
+            <key>CFBundleIconName</key>
+            <string>AppIcon</string>
+        </dict>
+    </dict>]=])
+else()
+    message(STATUS "No ${AC2_ICON_SOURCE}: the app has no icon")
+endif()
 set_target_properties(ac2 PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_BINARY_DIR}/Info.plist
                                      OUTPUT_NAME ac2)
 target_link_libraries(ac2 PRIVATE scimitar_platform

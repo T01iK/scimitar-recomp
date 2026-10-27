@@ -12,6 +12,7 @@
     <string>@AC2_BUNDLE_ID@</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
+@AC2_ICON_PLIST@
     <key>CFBundleName</key>
     <string>AC2</string>
     <key>CFBundlePackageType</key>
