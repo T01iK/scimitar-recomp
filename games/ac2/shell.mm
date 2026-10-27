@@ -106,6 +106,8 @@ struct Shell {
     NSView* view = nil;  // the GL view, a subview of the window's content view
     NSOpenGLContext* gl = nil;
     NSTextField* stats = nil;  // the F6 overlay, above the GL view
+    NSTextField* notice = nil;  // a short message (frame dumps), bottom left
+    std::chrono::steady_clock::time_point notice_until;
     std::mutex lock;  // mouse state: written by the event loop, read by MacGetMouseState
     float dx = 0, dy = 0, dz = 0;
     struct Button {
@@ -218,6 +220,7 @@ void apply_window_mode() {
 // ---- the F6 statistics overlay ----
 
 constexpr uint16_t kKeyF6 = 97;
+constexpr uint16_t kKeyF13 = 105;  // Metal: dump the next frame (platform/src/metal/dump.mm)
 
 // Top left of the game picture.
 void place_stats() {
@@ -266,6 +269,33 @@ void update_stats(bool force = false) {
     place_stats();
 }
 
+// A message at the bottom left of the game picture for a few seconds (main thread).
+void show_notice(NSString* text, double seconds) {
+    if (!g.window || !g.view) return;
+    if (!g.notice) {
+        g.notice = [NSTextField labelWithString:@""];
+        g.notice.font = [NSFont monospacedSystemFontOfSize:13 weight:NSFontWeightMedium];
+        g.notice.textColor = NSColor.whiteColor;
+        g.notice.drawsBackground = YES;
+        g.notice.backgroundColor = [NSColor colorWithWhite:0 alpha:0.65];
+        [g.window.contentView addSubview:g.notice positioned:NSWindowAbove relativeTo:g.view];
+    }
+    g.notice.stringValue = text;
+    [g.notice sizeToFit];
+    const NSRect v = g.view.frame;
+    [g.notice setFrameOrigin:NSMakePoint(v.origin.x + 8, v.origin.y + 8)];
+    g.notice.hidden = NO;
+    g.notice_until = std::chrono::steady_clock::now() + std::chrono::milliseconds((int)(seconds * 1000));
+}
+
+void update_notice() {
+    if (g_metal) {
+        const std::string dumped = scimitar::metal::take_dump_result();
+        if (!dumped.empty()) show_notice([NSString stringWithFormat:@"Frame saved to %s", dumped.c_str()], 5);
+    }
+    if (g.notice && !g.notice.hidden && std::chrono::steady_clock::now() > g.notice_until) g.notice.hidden = YES;
+}
+
 void toggle_stats() {
     if (!g.window) return;
     if (!g.stats) {
@@ -293,6 +323,11 @@ void press_scripted_keys(Context& c) {
         std::fprintf(stderr, "ac2: frame %llu: key %u\n", (unsigned long long)now, k);
         if (k == kKeyF6) {
             toggle_stats();
+            continue;
+        }
+        if (k == kKeyF13 && g_metal) {
+            scimitar::metal::request_dump();
+            show_notice(@"Capturing frame…", 10);
             continue;
         }
         if (k == 36) scimitar::call_guest(c, kMacHandleChar, {13u});
@@ -521,6 +556,7 @@ void pump(Context& c) {
     static bool stats_at_start = std::getenv("SCIMITAR_STATS") != nullptr;
     if (stats_at_start && g.window) stats_at_start = false, toggle_stats();
     update_stats();
+    update_notice();
     track_activation(c);
     press_scripted_keys(c);
     switch_input(c, poll_gamepad());
@@ -552,6 +588,14 @@ void pump(Context& c) {
                     to_app = false;
                     break;
                 }
+                if (e.keyCode == kKeyF13 && g_metal) {
+                    if (!e.ARepeat) {
+                        scimitar::metal::request_dump();
+                        show_notice(@"Capturing frame…", 10);
+                    }
+                    to_app = false;
+                    break;
+                }
                 if (e.characters.length)
                     scimitar::call_guest(c, kMacHandleChar, {(uint32_t)[e.characters characterAtIndex:0]});
                 modifiers(c, e);
@@ -563,7 +607,7 @@ void pump(Context& c) {
                 break;
             case NSEventTypeKeyUp:
                 if (e.modifierFlags & NSEventModifierFlagCommand) break;
-                if (e.keyCode == kKeyF6) {
+                if (e.keyCode == kKeyF6 || (e.keyCode == kKeyF13 && g_metal)) {
                     to_app = false;
                     break;
                 }

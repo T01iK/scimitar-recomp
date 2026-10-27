@@ -39,17 +39,38 @@ const void* unpack(Context& c, uint32_t a) {
     return a ? c.mem->ptr(a) : nullptr;
 }
 
-void gen(Context& c) {
+// SCIMITAR_TRACE_NAMES=1: every name generated and deleted.
+const bool g_trace_names = std::getenv("SCIMITAR_TRACE_NAMES") != nullptr;
+const char* const kKindNames[] = {"buffer", "texture", "framebuffer", "renderbuffer", "program", "query"};
+
+void gen(Context& c, Backend::NameKind kind) {
     const int n = (int)arg32(c, 0);
     const uint32_t out = arg32(c, 1);
-    for (int k = 0; k < n && out; k++) c.mem->write<uint32_t>(out + 4 * k, B().next_name++);
+    for (int k = 0; k < n && out; k++) {
+        const GLuint name = B().names[kind].get();
+        if (g_trace_names) std::fprintf(stderr, "metal: gen %s %u\n", kKindNames[kind], name);
+        c.mem->write<uint32_t>(out + 4 * k, name);
+    }
     shim_return(c, 0);
 }
 
-template <typename Map> void erase(Context& c, Map& m) {
-    const int n = (int)arg32(c, 0);
-    const uint32_t ids = arg32(c, 1);
-    for (int k = 0; k < n && ids; k++) m.erase(c.mem->read<uint32_t>(ids + 4 * k));
+std::vector<GLuint> ids(Context& c) {
+    std::vector<GLuint> v(arg32(c, 1) ? arg32(c, 0) : 0);
+    for (size_t k = 0; k < v.size(); k++) v[k] = c.mem->read<uint32_t>(arg32(c, 1) + 4 * (uint32_t)k);
+    return v;
+}
+
+void release(const std::vector<GLuint>& v, Backend::NameKind kind) {
+    for (GLuint n : v) {
+        if (g_trace_names) std::fprintf(stderr, "metal: delete %s %u\n", kKindNames[kind], n);
+        B().names[kind].put(n);
+    }
+}
+
+template <typename Map> void erase(Context& c, Map& m, Backend::NameKind kind) {
+    const std::vector<GLuint> v = ids(c);
+    for (GLuint n : v) m.erase(n);
+    release(v, kind);
 }
 
 void set_cap(GLenum cap, bool on) {
@@ -178,7 +199,7 @@ SHIM(glBeginQuery) {
 SHIM(glEndQuery) { B().end_query(); RET; }
 static void bind_buffer(GLenum target, GLuint name) {
     State& s = B().st;
-    if (name) B().buffers[name];
+    if (name) B().buffers[name], B().names[Backend::kBufferNames].use(name);
     switch (target) {
     case GL_ARRAY_BUFFER: s.array_buffer = name; break;
     case GL_ELEMENT_ARRAY_BUFFER: s.element_buffer = name; break;
@@ -194,14 +215,19 @@ SHIM(glBindFramebufferEXT) {
     const GLuint f = arg32(c, 1);
     if (t == GL_FRAMEBUFFER_EXT || t == GL_DRAW_FRAMEBUFFER_EXT) s.draw_fb = f;
     if (t == GL_FRAMEBUFFER_EXT || t == GL_READ_FRAMEBUFFER_EXT) s.read_fb = f;
-    if (f) B().framebuffers[f];
+    if (f) B().framebuffers[f], B().names[Backend::kFramebufferNames].use(f);
     RET;
 }
 SHIM(glBindProgramARB) {
     (arg32(c, 0) == GL_VERTEX_PROGRAM_ARB ? B().st.vp : B().st.fp) = arg32(c, 1);
+    B().names[Backend::kProgramNames].use(arg32(c, 1));
     RET;
 }
-SHIM(glBindRenderbufferEXT) { B().st.renderbuffer = arg32(c, 1); RET; }
+SHIM(glBindRenderbufferEXT) {
+    B().st.renderbuffer = arg32(c, 1);
+    B().names[Backend::kRenderbufferNames].use(arg32(c, 1));
+    RET;
+}
 SHIM(glBindTexture) {
     TexUnit& u = B().st.units[B().st.unit];
     const GLenum t = arg32(c, 0);
@@ -216,6 +242,7 @@ SHIM(glBindTexture) {
     if (name) {
         Texture& tex = B().textures[name];
         if (!tex.target) tex.target = t;
+        B().names[Backend::kTextureNames].use(name);
     }
     RET;
 }
@@ -316,22 +343,22 @@ SHIM(glBlitFramebufferEXT) {
     }
     RET;
 }
-SHIM(glGenBuffersARB) { gen(c); }
-SHIM(glGenFramebuffersEXT) { gen(c); }
-SHIM(glGenProgramsARB) { gen(c); }
-SHIM(glGenQueries) { gen(c); }
-SHIM(glGenRenderbuffersEXT) { gen(c); }
-SHIM(glGenTextures) { gen(c); }
+SHIM(glGenBuffersARB) { gen(c, Backend::kBufferNames); }
+SHIM(glGenFramebuffersEXT) { gen(c, Backend::kFramebufferNames); }
+SHIM(glGenProgramsARB) { gen(c, Backend::kProgramNames); }
+SHIM(glGenQueries) { gen(c, Backend::kQueryNames); }
+SHIM(glGenRenderbuffersEXT) { gen(c, Backend::kRenderbufferNames); }
+SHIM(glGenTextures) { gen(c, Backend::kTextureNames); }
 SHIM(glDeleteBuffersARB) {
-    std::vector<GLuint> ids(arg32(c, 0));
-    for (size_t k = 0; k < ids.size(); k++) ids[k] = c.mem->read<uint32_t>(arg32(c, 1) + 4 * (uint32_t)k);
-    B().delete_buffers((int)ids.size(), ids.data());
+    const std::vector<GLuint> v = ids(c);
+    B().delete_buffers((int)v.size(), v.data());
+    release(v, Backend::kBufferNames);
     RET;
 }
 SHIM(glDeleteTextures) {
-    std::vector<GLuint> ids(arg32(c, 0));
-    for (size_t k = 0; k < ids.size(); k++) ids[k] = c.mem->read<uint32_t>(arg32(c, 1) + 4 * (uint32_t)k);
-    B().delete_textures((int)ids.size(), ids.data());
+    const std::vector<GLuint> v = ids(c);
+    B().delete_textures((int)v.size(), v.data());
+    release(v, Backend::kTextureNames);
     RET;
 }
 SHIM(glDeleteFramebuffersEXT) {
@@ -341,12 +368,12 @@ SHIM(glDeleteFramebuffersEXT) {
         if (s.draw_fb == id) s.draw_fb = 0;
         if (s.read_fb == id) s.read_fb = 0;
     }
-    erase(c, B().framebuffers);
+    erase(c, B().framebuffers, Backend::kFramebufferNames);
     RET;
 }
-SHIM(glDeleteProgramsARB) { erase(c, B().programs); RET; }
-SHIM(glDeleteQueries) { erase(c, B().queries); RET; }
-SHIM(glDeleteRenderbuffersEXT) { erase(c, B().renderbuffers); RET; }
+SHIM(glDeleteProgramsARB) { erase(c, B().programs, Backend::kProgramNames); RET; }
+SHIM(glDeleteQueries) { erase(c, B().queries, Backend::kQueryNames); RET; }
+SHIM(glDeleteRenderbuffersEXT) { erase(c, B().renderbuffers, Backend::kRenderbufferNames); RET; }
 SHIM(glPushAttrib) { g_attrib_stack.push_back(B().st); RET; }
 // Restores the server state groups; bindings of buffers, programs and
 // framebuffers, vertex arrays and pixel storage are not attribute state.

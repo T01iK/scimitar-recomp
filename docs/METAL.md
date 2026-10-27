@@ -456,6 +456,21 @@ dump goes to a file outside the repo, because it is game data. Replaying it
 offline through both backends allows image diffs without running the game.
 Metal's GPU frame capture (`MTLCaptureManager`) then shows each pass and draw.
 
+## Debugging tools
+
+- `MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_ERROR_MODE=nslog`: Metal API validation,
+  logged instead of aborting. The title screen and Florence report no errors.
+- F13 (Metal), or `SCIMITAR_METAL_DUMP_FRAME=N`, dumps a frame to
+  `/tmp/ac2dump/<time>/` (`platform/src/metal/dump.mm`), with a notice on
+  screen:
+  - every pass's colour and depth as images;
+  - `frame.txt`: each pass's attachments (with the GL framebuffer's own) and
+    each draw's shaders, textures (with their GL names), constants and state;
+  - `programs/`: the shaders' text.
+- `SCIMITAR_TRACE_GL_FRAME=A-B` logs every GL call of those frames, on either
+  renderer. `SCIMITAR_TRACE_NAMES=1` logs object names and texture uploads
+  (Metal); `SCIMITAR_TRACE_GL_THREADS=1` logs the threads making GL calls.
+
 ## Backlog
 
 - **Stutter in play** (reported 2026-10-27). The likely cause is compiling
@@ -512,6 +527,24 @@ Metal's GPU frame capture (`MTLCaptureManager`) then shows each pass and draw.
     matrices found among the uploaded constants, and treat the draws after
     post-processing as the HUD. Animated characters, cloth and crowds would
     smear without per-object motion.
+- **Cutscene depth of field without its depth input** (2026-10-27,
+  intermittent). Cutscenes come out blurred and darker.
+  - The engine packs depth into an RGBA8 target (`ShadePixel`, `(z/w+1)/2` in
+    R, G, B), and `depthoffield.hlsl` reads it at unit 2.
+  - In bad sessions that GL texture had no storage, so the backend
+    substituted its 1x1 stand-in.
+  - The engine deletes and regenerates its render targets (at loading) and
+    keeps using the old texture number, which Apple's GL hands out again. The
+    backend now allocates names the same way (per kind, lowest free first),
+    which fixed a session where texture 17785 was left empty.
+  - One later session still had the regenerated texture 5 empty, before
+    uploads were logged. A later session with the same delete/regenerate
+    sequence was correct.
+  - If it returns:
+    - run with `SCIMITAR_TRACE_NAMES=1` (every generated and deleted name and
+      every `glTexImage*`, with the unit's bindings);
+    - press F13 in the bad scene; the dump names the empty texture;
+    - `SCIMITAR_TRACE_GL_THREADS=1` showed a single GL thread.
 - **Exit code 139 after a long Metal session**, with no crash report. Probably
   teardown: `exit()` runs static destructors (the backend's) while the render
   thread still draws. Reproduce with Cmd-Q, and check GL too.

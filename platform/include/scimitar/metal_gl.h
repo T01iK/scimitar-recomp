@@ -6,6 +6,7 @@
 // The GL import shims forward to the backend (platform/src/metal/shims.h); the
 // shell gives the backend its layer and drives presentation.
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "scimitar/guest_memory.h"
@@ -27,6 +28,10 @@ void set_vsync(bool on);
 void present();
 // The default framebuffer as RGB rows, bottom row first (screenshots).
 bool read_default(int* width, int* height, std::vector<uint8_t>* rgb);
+// Dumps the next frame's render passes and draws to /tmp/ac2dump/ (F13).
+void request_dump();
+// The directory of the last finished dump, once (empty if none since).
+std::string take_dump_result();
 // Counts of the frame for SCIMITAR_TRACE_GL (stderr).
 void trace_frame();
 

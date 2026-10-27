@@ -14,6 +14,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -140,6 +141,7 @@ struct Framebuffer {
 struct Program {
     GLenum target = 0;
     std::string text;
+    std::string label;  // its shader source file or program name, for frame dumps
     arb::Program base;          // the translation with default options
     bool ok = false;
     std::vector<std::array<float, 4>> locals;  // grown on demand
@@ -270,7 +272,33 @@ public:
     std::unordered_map<GLuint, Framebuffer> framebuffers;
     std::unordered_map<GLuint, Program> programs;
     std::unordered_map<GLuint, Query> queries;
-    GLuint next_name = 1;
+    // Object names, allocated as GL does: per kind, the lowest unused first.
+    // The engine relies on it: it deletes and regenerates textures and keeps
+    // using the old number, which Apple's GL hands out again.
+    struct Names {
+        GLuint next = 1;          // names from here up were never handed out
+        std::set<GLuint> free;    // freed names below `next`
+        GLuint get() {
+            if (free.empty()) return next++;
+            const GLuint n = *free.begin();
+            free.erase(free.begin());
+            return n;
+        }
+        void put(GLuint n) {
+            if (n && n < next) free.insert(n);
+        }
+        // A name the game uses without generating it (allowed in GL).
+        void use(GLuint n) {
+            if (!n) return;
+            if (n < next) free.erase(n);
+            else {
+                for (GLuint k = next; k < n; k++) free.insert(k);
+                next = n + 1;
+            }
+        }
+    };
+    enum NameKind { kBufferNames, kTextureNames, kFramebufferNames, kRenderbufferNames, kProgramNames, kQueryNames, kNameKinds };
+    Names names[kNameKinds];
     float env[2][kEnv][4] = {};  // [0] vertex, [1] fragment
     uint64_t env_gen[2] = {1, 1};
     GLuint active_query = 0;
@@ -312,6 +340,9 @@ public:
     std::atomic<int> drawable_w{0}, drawable_h{0};
     std::atomic<bool> vsync{true};
 
+    // Frame dumps (F13, dump.mm): the next frame's passes as images, its draws as text.
+    std::atomic<bool> dump_requested{false};
+
     // Statistics for SCIMITAR_TRACE_GL.
     uint64_t n_draws = 0, n_passes = 0, n_pipelines = 0, n_clears = 0, n_renames = 0, n_splits = 0;
     uint64_t n_skipped = 0;
@@ -319,6 +350,25 @@ public:
     std::atomic<uint64_t> gpu_frames{0};  // frames whose last command buffer completed
 
 private:
+    // Frame dumps (dump.mm).
+    struct DumpImage {
+        std::string name;
+        id<MTLTexture> color;
+        id<MTLBuffer> depth;
+        int w = 0, h = 0, dw = 0, dh = 0;
+    };
+    bool dumping_ = false;
+    int dump_pass_ = 0, dump_draw_ = 0;
+    std::string dump_dir_;
+    FILE* dump_log_ = nullptr;
+    std::vector<DumpImage> dump_images_;
+    void dump_begin_frame();
+    void dump_pass_begun(const PassTargets& t, MTLRenderPassDescriptor* rp);
+    void dump_pass_ending();
+    void dump_draw(GLenum mode, int count, bool indexed, const Program& vp, const Program& fp,
+                   const arb::Program& fbase, const id<MTLTexture>* bound);
+    void dump_end_frame();
+
     CAMetalLayer* layer_ = nil;
     Arena arena_;
     FrameSlot slots_[kFrameSlots];

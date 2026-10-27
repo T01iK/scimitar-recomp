@@ -103,8 +103,9 @@ if(APPLE)
     find_library(METAL_FW Metal REQUIRED)
     find_library(QUARTZCORE_FW QuartzCore REQUIRED)
     find_library(FOUNDATION_FW Foundation REQUIRED)
-    target_sources(scimitar_platform PRIVATE platform/src/metal/backend.mm platform/src/metal/shims.mm)
-    set_source_files_properties(platform/src/metal/backend.mm platform/src/metal/shims.mm
+    target_sources(scimitar_platform PRIVATE platform/src/metal/backend.mm platform/src/metal/shims.mm
+                   platform/src/metal/dump.mm)
+    set_source_files_properties(platform/src/metal/backend.mm platform/src/metal/shims.mm platform/src/metal/dump.mm
                                 PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(scimitar_platform PUBLIC scimitar_arb_msl ${METAL_FW} ${QUARTZCORE_FW} ${FOUNDATION_FW})
 endif()

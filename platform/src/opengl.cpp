@@ -12,6 +12,8 @@
 #include <OpenGL/glext.h>
 #include <OpenGL/glu.h>
 
+#include <pthread.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -34,8 +36,29 @@ namespace {
 
 // SCIMITAR_RENDERER=metal: the shims below hand their calls to the Metal backend.
 const bool g_metal = metal::requested();
-#define METAL(N) \
-    if (g_metal) return metal::m_##N(c);
+void log_call(const char* name, Context& c, int nargs);
+// SCIMITAR_TRACE_GL_THREADS=1: which threads make GL calls (the first call of
+// each new thread, with its name). One context means one thread at a time.
+const bool g_trace_threads = std::getenv("SCIMITAR_TRACE_GL_THREADS") != nullptr;
+void note_thread(const char* name) {
+    static std::mutex m;
+    static std::map<uint64_t, uint64_t> seen;  // thread -> calls
+    uint64_t tid = 0;
+    pthread_threadid_np(nullptr, &tid);
+    std::lock_guard<std::mutex> l(m);
+    if (seen[tid]++ == 0) {
+        char tname[64] = {};
+        pthread_getname_np(pthread_self(), tname, sizeof tname);
+        std::fprintf(stderr, "gl: thread %llu (%s) first call %s; %zu threads so far\n", (unsigned long long)tid, tname,
+                     name + 4, seen.size());
+    }
+}
+#define METAL(N)                                \
+    if (g_trace_threads) note_thread("imp_" #N); \
+    if (g_metal) {                              \
+        log_call("imp_" #N, c, 10);             \
+        return metal::m_##N(c);                 \
+    }
 
 const void* P(Context& c, uint32_t a) { return a ? c.mem->ptr(a) : nullptr; }
 void* W(Context& c, uint32_t a) { return a ? c.mem->ptr(a) : nullptr; }

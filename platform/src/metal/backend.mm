@@ -382,6 +382,9 @@ void Backend::begin_frame() {
     s.ring.reset();
     for (id<MTLBuffer> v : s.visibility) std::memset(v.contents, 0, v.length);
     s.vis_cur = 0, s.vis_used = 0;
+    // SCIMITAR_METAL_DUMP_FRAME=N dumps frame N (scripted runs); F7 the next one.
+    static const uint64_t dump_frame = std::getenv("SCIMITAR_METAL_DUMP_FRAME") ? std::strtoull(std::getenv("SCIMITAR_METAL_DUMP_FRAME"), nullptr, 0) : 0;
+    if (dump_requested.exchange(false) || (dump_frame && frame_ == dump_frame)) dump_begin_frame();
 }
 
 // Frees what completed command buffers no longer need and reads finished queries.
@@ -829,7 +832,13 @@ void Backend::upload(Texture& t, int face, int level, int x, int y, int z, int w
 
 void Backend::tex_image(GLenum target, int level, GLenum internal, int w, int h, int d, GLenum format, GLenum type,
                         const void* pixels, bool compressed, uint32_t) {
+    static const bool trace = std::getenv("SCIMITAR_TRACE_NAMES") != nullptr;
     Texture* t = bound_texture(target);
+    if (trace) {
+        const TexUnit& u = st.units[st.unit];
+        std::fprintf(stderr, "metal: teximage unit %u target %x (2d %u cube %u 3d %u) level %d %dx%d internal %x -> %s\n", st.unit,
+                     target, u.t2d, u.cube, u.t3d, level, w, h, internal, t ? "ok" : "no texture bound");
+    }
     if (!t) return;
     const int face = t->target == GL_TEXTURE_CUBE_MAP ? (int)(target - GL_TEXTURE_CUBE_MAP_POSITIVE_X) : 0;
     const TexFormat& f = *tex_format(internal, format, type);
@@ -1016,6 +1025,7 @@ void Backend::end_pass() {
     if (!enc_) return;
     [enc_ endEncoding];
     enc_ = nil;
+    if (dumping_) dump_pass_ending();
     pass_ = {};
 }
 
@@ -1050,6 +1060,7 @@ void Backend::begin_pass(const PassTargets& t) {
     pass_vis_ = s.visibility[s.vis_cur];
     rp.visibilityResultBuffer = pass_vis_;
     enc_ = [cb_ renderCommandEncoderWithDescriptor:rp];
+    if (dumping_) dump_pass_begun(t, rp);
     pass_ = t;
     ec_ = EncoderCache{};
     pass_drawn_ = false;
@@ -1209,6 +1220,17 @@ void Backend::program_string(GLenum target, const std::string& text) {
     for (auto& f : p.fragment_fns) f = nil;
     p.local_gen++;
     p.text = text;
+    // A label for frame dumps: the shader's source file, else its program name.
+    p.label = "program " + std::to_string(name);
+    for (const char* key : {"#program ", "source file: "}) {
+        const size_t at = text.find(key);
+        if (at == std::string::npos) continue;
+        std::string v = text.substr(at + std::strlen(key), text.find('\n', at) - at - std::strlen(key));
+        const size_t slash = v.find_last_of("\\/");
+        if (slash != std::string::npos) v = v.substr(slash + 1);
+        while (!v.empty() && (v.back() == '\r' || v.back() == ' ')) v.pop_back();
+        p.label = v + " (" + std::to_string(name) + ")";
+    }
     if (!p.ok) std::fprintf(stderr, "metal: program %u not translated: %s\n", name, p.base.error.c_str());
 }
 
@@ -1588,6 +1610,7 @@ void Backend::draw(GLenum mode, int first, int count, GLenum index_type, uint32_
     bind_constants(fbase, fprog, 1);
 
     // Textures.
+    id<MTLTexture> bound_tex[kUnits] = {};
     arb::FixedState fixed;
     fixed.alpha_ref = std::clamp(st.alpha_ref, 0.0f, 1.0f);
     for (int u = 0; u < kUnits; u++) {
@@ -1622,6 +1645,7 @@ void Backend::draw(GLenum mode, int first, int count, GLenum index_type, uint32_
             tex = fallback, smp = dummy_sampler_;
         }
         if (t) t->last_use = seg_;
+        bound_tex[u] = tex;
         if (tex != ec_.tex[u]) [enc_ setFragmentTexture:tex atIndex:u], ec_.tex[u] = tex;
         if (smp != ec_.smp[u]) [enc_ setFragmentSamplerState:smp atIndex:u], ec_.smp[u] = smp;
     }
@@ -1669,6 +1693,7 @@ void Backend::draw(GLenum mode, int first, int count, GLenum index_type, uint32_
     }
     pass_drawn_ = true;
     n_draws++;
+    if (dumping_) dump_draw(mode, count, indexed, vprog, fprog, fbase, bound_tex);
 }
 
 // ---- blits and read-back ----
@@ -1848,6 +1873,7 @@ void Backend::present() {
             [e endEncoding];
         }
         submit(true, drawable);
+        if (dumping_) dump_end_frame();
         begin_frame();
     }
 }
