@@ -21,7 +21,8 @@ Rough estimates assume one experienced developer; they are guesses, not measurem
    place of Orbit (risk check 6).
 4. **Playable on macOS**: audio, Bink videos, controllers via GameController
    (replacing `PadProxyMac`), fix translation bugs.
-5. **Metal renderer**: ~100 GL calls on Metal; ARB assembly → Metal Shading Language.
+5. **Metal renderer**: ~100 GL calls on Metal; ARB assembly → Metal Shading Language
+   (design and status in [METAL.md](METAL.md); the translator is done).
 6. **iOS**: UIKit shell, data delivery, memory limits, extended-virtual-addressing
    entitlement for the 4 GB guest reservation.
 7. **Brotherhood**: rerun the pipeline; 83% of AC2's function names also exist in ACB.
@@ -237,6 +238,11 @@ settings barely change that (1280x720 to 2560x1440, low to max: 44-57 fps; shado
 off helps most). Going much higher (120 fps) needs a different graphics backend: a
 translation of the game's GL usage (ARB programs, FBOs, VBOs, fixed state) to Metal
 with cached pipelines, instead of Apple's general GL driver.
+
+That backend is designed in [METAL.md](METAL.md). Its first part, the ARB → MSL
+translator, is done: all 24,911 forge programs and the executable's 126 translate,
+and Metal compiles every distinct translation and builds it into a pipeline
+(`tests/metal/arb_msl_test.mm`). The game still renders through GL.
 
 ## Open questions
 

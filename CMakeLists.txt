@@ -117,6 +117,16 @@ if(APPLE)
     add_executable(gl_arb_probe tests/gl/arb_probe.cpp)
     target_link_libraries(gl_arb_probe PRIVATE ${OPENGL_FRAMEWORK})
     add_test(NAME gl_arb COMMAND gl_arb_probe)
+
+    # The Metal backend's ARB -> MSL translator, run on the GPU with synthetic programs.
+    add_library(scimitar_arb_msl STATIC platform/src/arb_msl.cpp)
+    target_include_directories(scimitar_arb_msl PUBLIC platform/include)
+    find_library(METAL_FW Metal REQUIRED)
+    find_library(FOUNDATION_FW Foundation REQUIRED)
+    add_executable(arb_msl_test tests/metal/arb_msl_test.mm)
+    set_source_files_properties(tests/metal/arb_msl_test.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(arb_msl_test PRIVATE scimitar_arb_msl ${METAL_FW} ${FOUNDATION_FW})
+    add_test(NAME arb_msl COMMAND arb_msl_test)
 endif()
 
 # liblzo2 (optional): regenerates LZO vectors and independently checks forge data.
@@ -215,6 +225,7 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
     add_test(NAME difftest COMMAND difftest "${AC2_APP}" ${DIFFTEST_ROOTS})
     if(APPLE)
         add_test(NAME gl_arb_ac2 COMMAND gl_arb_probe "${AC2_BINARY}")
+        add_test(NAME arb_msl_ac2 COMMAND arb_msl_test --pipelines "${AC2_BINARY}")
         # The programs stored in the .forge archives (needs liblzo2).
         if(LZO2_LIBRARY AND LZO2_INCLUDE_DIR)
             add_executable(forge_shaders tests/gl/forge_shaders.cpp)
@@ -225,6 +236,8 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
             set_tests_properties(forge_shaders PROPERTIES FIXTURES_SETUP forge_programs)
             add_test(NAME gl_arb_forge COMMAND gl_arb_probe ${CMAKE_BINARY_DIR}/forge_programs.txt)
             set_tests_properties(gl_arb_forge PROPERTIES FIXTURES_REQUIRED forge_programs)
+            add_test(NAME arb_msl_forge COMMAND arb_msl_test ${CMAKE_BINARY_DIR}/forge_programs.txt)
+            set_tests_properties(arb_msl_forge PROPERTIES FIXTURES_REQUIRED forge_programs)
         endif()
     endif()
 

@@ -1,0 +1,427 @@
+# Metal rendering backend (design)
+
+Status (2026-10-27): milestone 1 is done. The ARB → MSL translator
+(`platform/src/arb_msl.cpp`, `scimitar/arb_msl.h`) translates every program
+the game has, and Metal compiles all of them. Nothing in the game uses it yet:
+the GL path (`platform/src/opengl.cpp`) stays the default until the Metal path
+renders correctly.
+
+## Why
+
+In Florence (`/nobink /world:Firenze`, `SCIMITAR_BENCH=1200-3600`, M1 Pro) the
+port runs at 50-55 fps, whatever the resolution or quality. The limit is Apple's
+GL driver thread (OpenGLMT with the multithreaded engine on). It spends about
+20 ms a frame on the engine's ~45k GL calls. Filtering redundant state on our side
+gave nothing (see PLAN "Performance"), so the cost is in each call the driver
+handles: validation, GL-to-Metal state translation, and implicit hazard tracking.
+The goal is 120 fps. That needs a backend that knows exactly what this one engine
+does and gives Metal only prebuilt objects: pipelines, depth-stencil states,
+samplers and buffers that need no copies.
+
+## What the game uses
+
+The game's GL usage is narrow, and the backend implements only that.
+
+**Programs.** The game uses only ARB assembly programs written by cgc 2.2: 24,911 in the
+`.forge` archives and 126 in the executable. Programs that differ only in their
+comments translate alike: the forge programs make 10,598 distinct translations. All constants come
+through one `PARAM c[N] = { literals, program.env[a..b], program.local[a..b] }`
+array per program. Only vertex programs use relative addressing (`c[A0.x]`, in
+353 of the 1,025 distinct vertex programs). Fragment programs use `TEX 2D` and `CUBE`, and `TXP SHADOW2D` on
+units 9 and 10. One executable program uses `3D`, one uses `ARB_draw_buffers`
+(two outputs) and one writes `result.depth`. Opcodes: ABS ADD ARL CMP COS DP3 DP4
+FLR FRC KIL LG2 MAD MAX MIN MOV MUL POW RCP RSQ SGE SIN SLT TEX TXP, with `_SAT`.
+The game uses no `state.*` bindings, no fixed-function fog and no position
+invariance.
+
+**One Florence frame** (`SCIMITAR_TRACE_GL_FRAME=2000`, ~44k calls):
+
+| Calls | What |
+|---:|---|
+| 10,785 | `glVertexAttribPointer` (generic attributes only) |
+| 6,286 | `glProgramEnvParameters4fvEXT` |
+| 5,572 | `glBindBuffer` |
+| 3,654 | `glDrawElements`, all `GL_TRIANGLES` with 16-bit indices from an IBO |
+| 3,145 | `glBindProgramARB`: 125 vertex and 109 fragment programs, 160 pairs drawn |
+| 2,649 / 1,449 | `glActiveTexture` / `glBindTexture` |
+| 1,894 / 950 | `glGetQueryObjectiv` / occlusion queries (`GL_SAMPLES_PASSED`) |
+| 1,438 | `glTexEnvf(GL_TEXTURE_FILTER_CONTROL, GL_TEXTURE_LOD_BIAS, 0.0)`, always 0 |
+| 960 | `glProgramLocalParameters4fvEXT` |
+| 918 / 916 | `glEnable` / `glDisable`: alpha test and culling (~410 each), blend, stencil, depth test, polygon offset |
+| 588 | `glAlphaFunc(GL_GEQUAL, ref)` |
+| 289 | `glEnable`/`glDisableVertexAttribArray` |
+| 286 | framebuffer binds and attachment changes: 4 colour targets plus depth and stencil renderbuffers, re-attached ~40 times |
+| 74 | `glBufferData(NULL)` + `glMapBuffer(WRITE_ONLY)` + unmap (orphan and refill) |
+| 72 | `glDrawArrays`: 35 triangle draws and 37 `GL_QUADS` draws |
+| 13 | `glTexSubImage2D/3D` (dynamic textures) |
+| 1 | `glBlitFramebufferEXT` |
+
+The game never calls the CGL functions it imports, either through the title
+screen or through the Florence load (checked with lldb). One GL context, made
+current by the shell, carries every call. There is no `glBegin`/`glEnd`,
+`glPushAttrib` or `glGet*` in a gameplay frame.
+
+## Shape of the backend
+
+```
+guest GL call ─▶ platform/src/opengl.cpp shim ─▶ GL driver            (default)
+                                          └────▶ metal::Gl (state, encode) ─▶ Metal
+```
+
+- **Selection**: `SCIMITAR_RENDERER=metal`. The shims stay where they are.
+  Each shim that matters gets a single branch to the Metal backend's entry,
+  `if (g_metal) return metal::glDrawElements(c);`. That keeps one import table and
+  one place for the guest-pointer rules. The Metal code lives in
+  `platform/src/metal/*.mm`. The shell picks the presentation path (see
+  Presentation) from the same switch.
+- **Threading**: guest GL calls come from whichever thread holds the context:
+  the main thread at startup, then the render thread. The backend has no
+  locks on its hot path. It asserts that calls stay serialized, as GL's one
+  context guarantees.
+- **One command buffer per frame**, committed at present. Encoding happens on
+  the calling thread at first, which is the simplest design. If the render
+  thread becomes the limit, a later step moves encoding to a worker thread fed
+  by a command ring (see Performance).
+
+## Shaders: ARB → MSL (done)
+
+`scimitar::arb::translate(text, options)` returns MSL source, the constant buffer
+layout and the program's interface (attributes read, varyings, textures per
+unit, outputs, kill). It is plain C++, with no Metal.
+
+**Contract with the backend.**
+- Vertex: `vertex.attrib[N]` is `[[attribute(N)]]` (stage_in). NVIDIA's aliases
+  of the conventional attributes map onto those slots (position 0, normal 2,
+  colour 3, texcoord 8+n). Constants are `float4 P[]` at `[[buffer(0)]]`.
+  Outputs are the position plus varyings `user(tc0..tc7, col0, col1, fog)`.
+- Fragment: the varyings it reads, `P[]` at `[[buffer(0)]]`, `arb_fixed` (alpha
+  reference and per-unit LOD bias) at `[[buffer(1)]]`, and `texture(N)`/`sampler(N)`
+  for unit N (`texture2d`, `texturecube`, `texture3d`, `texture1d`, `depth2d` for
+  `SHADOW2D`). Function constant 0 selects the alpha test. Fragment functions
+  must always be fetched with `newFunctionWithName:constantValues:` (empty
+  values = no alpha test).
+- Vertex buffers therefore start at index 1 (attribute buffers 1-30).
+
+**Constants.** Each program gets a compact constant block instead of GL's 256
+environment registers. cgc pads its arrays: a fragment program typically declares
+`program.env[1..127]` so that its locals land at `c[128]`, but reads only five of
+them. The translator inlines literals and assigns one `P` slot to each
+environment or local register the program actually reads (`Program::params`
+lists them). A relatively addressed array gets a contiguous block, with its
+literals in it. At draw time the backend gathers those registers into the frame's
+constant ring. That is typically 5-20 float4s, compared with 2-3.4 KB for whole
+`env` ranges. The largest block in the corpus is 290 float4s, a skinning
+palette.
+
+**Semantics**, as NVIDIA ran cgc's output:
+- Temporaries start at 0, and outputs at (0, 0, 0, 1).
+- `RSQ` and `LG2` use |x|, `POW` is `pow(|x|, y)` and `ARL` floors.
+- Vertex colours are clamped to [0, 1].
+- Relative addressing is clamped to the array.
+- `vertex.attrib[N].secondary` is accepted (a cgc 2.2 quirk).
+- `TXP SHADOW2D` divides by q and compares r. The result is (s, s, s, 1), which is
+  `GL_LUMINANCE` depth mode.
+- `KIL` discards.
+- Alpha test is a specialization constant, so pipelines without it contain no
+  `discard`. On Apple GPUs, any `discard` in a shader turns off hidden-surface
+  removal for that draw.
+
+**GL clip space → Metal.** Every vertex program ends with
+`pos = (x, -y, (z + w) / 2, w)`. Negating y keeps every image in GL's row order:
+memory row 0 is GL's bottom row, in textures and in render targets alike. So:
+- texture uploads, render-to-texture and sampling need no flips;
+- GL viewport and scissor rectangles are used unchanged as Metal rectangles,
+  because GL's y from the bottom is Metal's row from row 0;
+- `fragment.position` equals Metal's `[[position]]` (x, y, z, 1/w);
+- winding is mirrored, so GL's `glFrontFace(GL_CCW)` becomes Metal's clockwise;
+- the default framebuffer is drawn flipped once, when it is presented.
+
+The tests check the row order ("rows bottom-up") and the depth mapping ("clip
+z to depth").
+
+**Position invariance**: `[[position, invariant]]`, compiled with
+`preserveInvariance`. The engine draws the same geometry with different programs
+(depth pre-pass, then `GL_EQUAL`/`GL_LEQUAL`), so positions must be bitwise
+identical.
+
+**Shader variants** (each a cheap re-translation):
+- vertex: `extra_varyings`, outputs a fragment program reads but the vertex
+  program never writes, as (0, 0, 0, 1). Metal refuses a pipeline whose
+  fragment inputs are not all vertex outputs; GL would read undefined values.
+- vertex: integer attribute masks, for non-normalized integer vertex formats
+  (Metal does not convert those to float).
+- fragment: the alpha function, as a specialization only, not a re-translation.
+
+**Cost and caching.**
+- Translating takes about 180 µs per forge program (comments included).
+- Compiling the 10,598 distinct translations took 71 s on 10 cores, cold.
+- Building all of them into render pipelines took 38.5 s, about 30 ms of CPU each.
+
+So:
+1. `glProgramStringARB` translates at once and starts an asynchronous library
+   compile (`newLibraryWithSource:completionHandler:`), keyed by a hash of the
+   MSL. Programs differing only in comments share it.
+2. Pipelines are built on first use and cached in memory, keyed as below.
+3. Built pipelines are kept in an `MTLBinaryArchive` under
+   `~/Library/Caches/scimitar-ac2/`. A later run (or later load of the same area)
+   gets them without compiling, and the archive can be warmed at level load from
+   the programs being loaded.
+4. If a pipeline is not ready at its first draw, the draw waits for it. This
+   is the GL driver's behaviour, and the archive makes it rare.
+
+## State → cached Metal objects
+
+The backend shadows the GL state it needs in plain structs with dirty bits. At
+a draw it resolves only what changed:
+
+- **Render pipeline** (`MTLRenderPipelineState`), keyed by:
+  - the vertex and fragment translations, plus the vertex variant;
+  - the vertex layout: format, offset relative to the binding and binding
+    index per attribute (strides are dynamic, `MTLBufferLayoutStrideDynamic` with
+    `setVertexBuffer:offset:attributeStride:atIndex:`, macOS 14);
+  - colour attachment formats and sample count;
+  - blend enable, factors and equations, and colour write mask (per attachment
+    in Metal, from GL's single state);
+  - the alpha function.
+
+  The key is hashed into a flat table. In the Florence frame, 160 program pairs
+  times a handful of layouts and blend states is likely a few hundred pipelines.
+- **Depth-stencil state**, keyed by depth test, function and write, plus stencil
+  enable, functions, ops, read and write masks (front and back). A few dozen.
+- **Encoder state**, set only on change: cull mode, winding, fill mode
+  (`glPolygonMode`), depth bias (`glPolygonOffset` with
+  `GL_POLYGON_OFFSET_FILL`), viewport with depth range, scissor, stencil
+  reference, blend colour.
+- **Samplers**, keyed by the texture's parameters: wrap, filter, mip filter,
+  anisotropy, LOD clamp, compare mode and function. Built and cached when the
+  parameters change.
+- **Fixed state for programs**: alpha reference and per-unit LOD bias go into
+  `arb_fixed`. The engine sends LOD bias 0 every time, but it is honoured anyway.
+
+GL → Metal mappings are mechanical: blend factors and equations, compare
+functions, stencil ops and cull faces. Notes:
+- `GL_ALPHA_TEST` with `glAlphaFunc` becomes a pipeline specialization plus the
+  reference in `arb_fixed`. The engine toggles it about 410 times a frame, but
+  only between "off" and `GL_GEQUAL`, so at most two variants per program.
+- Enabling `GL_POLYGON_OFFSET_FILL` sets depth bias; disabling it sets 0. Units
+  need calibrating against GL on `Depth32Float` (no 24-bit depth on Apple
+  silicon).
+- Polygon mode `GL_LINE` becomes `MTLTriangleFillModeLines`.
+
+**Constants per draw.**
+- `glProgramEnv/LocalParameters4fvEXT` write into CPU arrays: 256 vertex and
+  256 fragment environment registers, and locals per program.
+- At a draw whose program or registers changed since that stage's last draw,
+  the backend gathers `params` into a bump-allocated slice of the frame's
+  constant ring and calls `setVertexBufferOffset`/`setFragmentBufferOffset`. No
+  per-draw allocation and no `setBytes`.
+- A generation counter per register file makes the "unchanged" check one
+  comparison.
+
+## Buffers without copies
+
+Guest memory is host memory, and Metal can wrap host memory:
+`newBufferWithBytesNoCopy`, page-aligned, on Apple silicon's unified memory.
+
+- **GL buffer storage lives in guest memory.** A GPU arena of 64 MB chunks is
+  allocated from the guest heap with 16 KB alignment. Each chunk is wrapped once
+  as an `MTLBuffer` and sub-allocated for buffer objects. A GL buffer is then an
+  (arena chunk, offset, size) triple with a guest address.
+- **`glBufferData(data)`** copies once into the arena, like any driver.
+- **`glMapBuffer` returns the guest address of the storage itself**: no staging
+  copy, no upload at unmap, no driver round trip. This replaces today's staged
+  write-only maps.
+- **Orphaning**: `glBufferData(NULL)`, or a map of storage the GPU may still read,
+  renames: the buffer gets fresh storage from the arena, and the old storage is
+  freed when the frame that used it completes (frame serial numbers).
+- A write-only map without orphaning on in-flight storage also renames, and
+  copies the old contents first, because GL preserves bytes not written. That is
+  rare.
+- **Client-side arrays** (attribute pointers without a VBO) and immediate data
+  are copied into the frame ring at the draw. Index ranges are found by scanning
+  the indices, as GL drivers do. The Florence frame has none.
+- **Vertex bindings**: attributes that share a buffer and stride become one
+  Metal vertex buffer binding. The smallest attribute offset becomes the binding
+  offset (`setVertexBuffer:offset:` or `setVertexBufferOffset:`), and the rest
+  go into the pipeline's vertex descriptor as relative offsets. The pipeline key
+  therefore does not change when the engine draws from another part of a big VBO.
+- **Disabled arrays** read the attribute's current value (GL's
+  `glVertexAttrib*`, default (0, 0, 0, 1)). It is bound as a 16-byte buffer with
+  `MTLVertexStepFunctionConstant`.
+- **Index buffers**: `drawIndexedPrimitives` with the IBO's chunk and offset.
+  Metal wants the offset aligned to the index size. The engine's 16-bit offsets
+  should be; a misaligned one would be copied to the ring.
+- **`GL_QUADS`** (37 small draws a frame) goes through a static index buffer
+  (0 1 2 0 2 3, ...), with client data copied to the ring. Fans and polygons can
+  use the same path if they show up.
+
+## Textures
+
+- **Formats** (to confirm with a census of the `glTexImage*` formats at load):
+  - DXT1/3/5 → BC1/2/3 (Apple silicon Macs support BC). RGB DXT1 gets an
+    alpha-one swizzle, because Metal's BC1 decodes the 3-colour block's black as
+    transparent.
+  - BGRA8 and RGBA8 → `BGRA8Unorm`/`RGBA8Unorm`.
+  - Luminance, alpha and luminance-alpha → R8/RG8 with texture swizzles.
+  - Half and float formats → as is.
+  - `DEPTH_COMPONENT24` → `Depth32Float`, and `DEPTH24_STENCIL8` →
+    `Depth32Float_Stencil8`.
+- **Uploads**: `replaceRegion` when no command buffer in flight uses the texture
+  (per-texture last-use serial). Otherwise the texture is renamed: new storage,
+  with a blit copy of the old contents when only a sub-rectangle changes. That
+  covers the Bink video textures and the 13 dynamic updates a frame without
+  stalls. Mip levels arrive one by one, as in GL, so storage is created for the
+  full chain from level 0's size. A missing level is generated if the engine
+  asks for mipmaps.
+- **Depth textures sampled as colour** (`TEX 2D` on a depth texture) need GL's
+  (d, d, d, 1). They get a texture view swizzled RRR1.
+- **Shadow units without a depth texture**: the engine sometimes leaves a colour
+  texture on units 9 and 10. Metal cannot bind it to a `depth2d`, so the same
+  lit 1x1 depth texture as the GL path's fallback is bound.
+- Cube maps and 3D textures map directly; 1D textures have no mipmaps in Metal
+  (none are used).
+
+## Framebuffers and render passes
+
+- **The render pass is derived, not explicit.** GL framebuffer binds and
+  attachment changes only mark the attachments dirty. The next draw or clear
+  compares the wanted attachments with the open pass. If they are the same, the
+  pass continues. The engine re-attaches the same renderbuffers ~40 times a
+  frame, and most of those must not split passes.
+- **Load and store**: an attachment cleared by the first `glClear` in a pass
+  gets `MTLLoadActionClear`, and no clear is drawn. Other attachments load,
+  because GL keeps contents. Everything stores, except the default framebuffer's
+  depth after the last pass of the frame.
+- **A `glClear` in the middle of a pass**, or with a scissor or masks, becomes a
+  full-viewport clear draw with a built-in pipeline.
+- **`glBlitFramebufferEXT`**: a blit-encoder copy when sizes and formats match,
+  an MSAA resolve when the source is multisampled, otherwise a scaled draw.
+- **`glReadPixels`** and any other read-back commit the frame so far and wait.
+  This is rare: screenshots, and perhaps save thumbnails.
+- **The default framebuffer** is an offscreen colour texture plus depth-stencil
+  at the game's mode size. It replaces `kCGLCPSurfaceBackingSize`; see
+  Presentation.
+
+## Occlusion queries
+
+- Each frame has a visibility result buffer in counting mode
+  (`MTLVisibilityResultModeCounting`), attached to every render pass of the
+  frame.
+- `glBeginQuery` assigns an 8-byte slot and sets
+  `setVisibilityResultMode:offset:`. `glEndQuery` sets it back to disabled. A
+  query that spans a pass boundary continues in a new slot, and the results are
+  summed.
+- A query's result is ready when its frame's command buffer completes (the
+  completion handler advances a "completed frame" serial).
+- The game reads the previous frame's queries, about 950 a frame. Availability
+  is "has that frame completed". `GL_QUERY_RESULT` on an incomplete frame waits
+  for that command buffer, as GL does.
+- If that wait shows up in profiles, an option is to answer with the query's
+  result from the last completed frame. That gives occlusion one more frame of
+  latency, which engines tolerate.
+
+## Submission, pacing and memory
+
+- One command buffer per frame, committed at `MacUpdateOpenGL` after the
+  present pass.
+- At most 2 frames in flight, with a semaphore signalled by the completion
+  handler.
+- Per-frame rings (constants, client arrays, upload staging) grow on demand and
+  are reused once their frame completes.
+- Deletes are deferred by frame serial: buffers, textures, renderbuffers and
+  programs.
+- An optional early commit after the shadow passes would let the GPU start
+  sooner. Measure first.
+
+## Presentation (the shell's side)
+
+`games/ac2/shell.mm` today owns an `NSOpenGLContext`. With Metal:
+
+- `MacInitializeOpenGL` makes the view layer-backed with a `CAMetalLayer`
+  (BGRA8, `framebufferOnly`, `maximumDrawableCount` 3) and creates the device
+  and queue. No GL context is created.
+- `MacSetContextOpenGL` no longer needs the context handover lock:
+  `[NSOpenGLContext update]` and its frame-boundary handshake go away. The main
+  thread only publishes the view's new size, and the render thread applies it to
+  `drawableSize` at the next present.
+- `MacUpdateOpenGL` encodes the present pass: it takes the next drawable as
+  late as possible, draws the offscreen default framebuffer flipped, scaled and
+  letterboxed to the window's aspect (what the GL path gets from the backing
+  size), then `presentDrawable` and commit. The F6 statistics overlay and
+  `SCIMITAR_SCREENSHOT` read from the offscreen framebuffer.
+- `MacVSyncOpenGL` sets `displaySyncEnabled`.
+- `MacSwitchModeIfNeeded` resizes the offscreen default framebuffer instead of
+  setting the CGL backing size.
+
+## GL calls outside the draw path
+
+- `glGet*` is answered from tracked state and fixed limits.
+- `glGetError` returns tracked errors, normally none.
+- `glCheckFramebufferStatusEXT` is "complete" for valid attachment sets.
+- `glPushAttrib`/`glPopAttrib` save and restore the tracked state groups their
+  masks name.
+- Immediate mode (`glBegin`/`glVertex3f`/`glTexCoord2f` with the matrix stack
+  and `gluPerspective`) gets a small built-in fixed-function pipeline fed from
+  the ring. It never appears in gameplay frames; it may appear at startup.
+- The CGL entry points remain for completeness but stay unused.
+
+## Performance expectations
+
+GL's per-call driver cost is replaced by:
+- a few hash lookups and dirty-bit checks per draw;
+- about 4-8 Metal encoder calls per draw (pipeline when changed, depth-stencil
+  when changed, 1-3 buffer offsets, textures when changed, draw);
+- one gather of 100-300 bytes of constants per draw.
+
+On M1-class CPUs that should be roughly 1-2 µs per draw, so 4-8 ms of encoding
+for 4,000 draws. Today that work happens on GL's thread at about 20 ms. If
+encoding on the render thread then limits the frame, the next step is GL's own
+trick, done cheaply: the render thread records compact draw packets (resolved
+pipeline, buffers, offsets, gathered constants already in the ring) into a
+lock-free ring, and a worker thread replays them into the encoder.
+
+## Milestones
+
+1. **Translator** (done). `tests/metal/arb_msl_test.mm`:
+   - Without the game: 66 synthetic programs covering every opcode, modifier,
+     binding form and texture target. Each is run on the GPU and its pixels are
+     compared with values worked out from the ARB specs. Also checked: the
+     varying contract, integer attributes, the row order and depth mapping, MRT,
+     `result.depth`, and the alpha-test specialization. 12 malformed programs
+     must be refused.
+   - With the game (`ctest`: `arb_msl_forge`, `arb_msl_ac2`): all 24,911 forge
+     programs and the 126 in the executable translate. All 10,598 distinct
+     translations compile, and all of them also build as render pipelines
+     (`--pipelines`, 38.5 s).
+2. **Title screen on Metal**:
+   - backend skeleton: switch, device, layer and present pass;
+   - buffers in the guest arena, textures with the formats the title uses;
+   - programs, state and pipelines, framebuffers and passes, draws.
+
+   Done when the title screen renders like the GL path's screenshot at frame 300
+   (`/nobink`).
+3. **Florence correct**: queries, shadows, MRT, quads, polygon offset, dynamic
+   textures, pipeline archive. Compare screenshots against the GL path at the
+   same frames.
+4. **Florence fast**: benchmark with `bench.sh`, profile, add the encoding
+   thread if needed, tune rings and passes. Make Metal the default once it is
+   both correct and faster.
+
+A useful tool from milestone 2 on is a **frame capture and replay**: dump one
+frame's GL calls plus the buffer, texture and program data they reference. The
+dump goes to a file outside the repo, because it is game data. Replaying it
+offline through both backends allows image diffs without running the game.
+Metal's GPU frame capture (`MTLCaptureManager`) then shows each pass and draw.
+
+## Risks and open points
+
+- **Depth precision and bias**: `Depth32Float` instead of D24 changes the
+  polygon-offset scale and may change z-fighting. Calibrate against the GL
+  path's images.
+- **Pipeline compile hitches** on first sight of a program pair (~30 ms each,
+  cold). The binary archive and warming at load should hide them; measure on
+  a cold cache.
+- **Query waits** if the GPU runs more than a frame behind; see the fallback
+  above.
+- Formats and read-backs not seen in Florence (menus, videos, saves) need the
+  census from milestone 2.
