@@ -35,6 +35,21 @@ const FuncEntry* find_function(uint32_t addr) {
     return it != r.end() && it->addr == addr ? &*it : nullptr;
 }
 
+namespace {
+uint32_t g_host_count = 0;
+}
+
+uint32_t register_host_function(GuestFn fn, const char* name) {
+    const uint32_t addr = kHostFnBase + g_host_count * kHostFnStride;
+    if (g_host_count * kHostFnStride >= kHostFnSpan) fatal("too many host functions");
+    g_host_count++;
+    const FuncEntry e{addr, fn, name};
+    register_functions(&e, 1);
+    return addr;
+}
+
+uint32_t host_function_count() { return g_host_count; }
+
 void call_indirect(Context& c, uint32_t target) {
     const FuncEntry* f = find_function(target);
     if (!f) fatal("indirect call to %08x: not a recompiled function", target);

@@ -38,6 +38,63 @@ int main(int argc, char** argv) {
         return 2;
     }
     Image image(argv[1]);
+    if (std::string(argv[2]) == "--disasm") {
+        // One function by address or symbol, with call targets named.
+        for (int k = 3; k < argc; k++) {
+            const std::string a = argv[k];
+            const Function* f = a.rfind("0x", 0) == 0
+                                    ? image.function_containing((uint32_t)std::stoul(a, nullptr, 16))
+                                    : image.function_named(a);
+            if (!f) {
+                std::fprintf(stderr, "no function at/named %s\n", a.c_str());
+                return 1;
+            }
+            DecodedFunction fn =
+                decode_function(image.at(f->addr, f->end - f->addr), f->addr, f->end, &image);
+            std::printf("%08x-%08x %s\n", f->addr, f->end, demangle(f->name).c_str());
+            for (const auto& e : fn.errors) std::printf("  ! %s\n", e.c_str());
+            for (const auto& [ia, i] : fn.insns) {
+                std::string note;
+                if (i.xfer == Xfer::Call || i.xfer == Xfer::TailCall)
+                    note = demangle(image.function_at(i.target)->name);
+                else if (i.xfer == Xfer::CallImport || i.xfer == Xfer::TailImport) {
+                    const Import& imp = image.stubs().at(i.target);
+                    note = "stub " + demangle(imp.name);
+                }
+                std::printf("  %s%08x  %-48s %s\n", fn.labels.count(ia) ? ">" : " ", ia,
+                            i.text.c_str(), note.c_str());
+            }
+        }
+        return 0;
+    }
+    if (std::string(argv[2]) == "--callers") {
+        // Reverse lookup: every function that calls or tail-calls the named ones.
+        std::set<uint32_t> targets;
+        for (int k = 3; k < argc; k++) {
+            const Function* f = image.function_named(argv[k]);
+            if (!f) {
+                std::fprintf(stderr, "no function named %s\n", argv[k]);
+                return 1;
+            }
+            targets.insert(f->addr);
+        }
+        for (const Function& f : image.functions()) {
+            DecodedFunction fn =
+                decode_function(image.at(f.addr, f.end - f.addr), f.addr, f.end, &image);
+            for (const auto& [a, i] : fn.insns) {
+                uint32_t t = i.target;
+                if (i.xfer == Xfer::CallImport || i.xfer == Xfer::TailImport)
+                    t = image.stubs().at(i.target).internal;
+                if ((i.xfer == Xfer::Call || i.xfer == Xfer::TailCall ||
+                     i.xfer == Xfer::CallImport || i.xfer == Xfer::TailImport) &&
+                    targets.count(t)) {
+                    std::printf("%08x %s -> %s\n", a, demangle(f.name).c_str(),
+                                demangle(image.function_at(t)->name).c_str());
+                }
+            }
+        }
+        return 0;
+    }
     std::vector<std::string> roots, stops;
     bool list = false;
     for (int k = 2; k < argc; k++) {

@@ -55,6 +55,10 @@ public:
     // Address of a defined symbol, or 0.
     uint32_t symbol(const std::string& name) const;
 
+    // If `addr` lies inside a C++ vtable symbol (__ZTV...), the functions its
+    // slots point to; empty otherwise.
+    std::vector<uint32_t> vtable_functions(uint32_t addr) const;
+
 private:
     std::vector<uint8_t> data_;
     std::vector<Segment> segments_;
@@ -62,6 +66,7 @@ private:
     const Section* text_ = nullptr;
     std::vector<Function> functions_;
     std::map<std::string, uint32_t> defined_;
+    std::map<uint32_t, std::string> data_symbols_;  // non-__text symbols by address
     std::map<uint32_t, Import> stubs_, slots_;
 };
 

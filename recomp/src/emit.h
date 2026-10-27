@@ -2,6 +2,7 @@
 // C++ code generation for decoded i386 functions.
 #include <cstdint>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -10,6 +11,11 @@
 namespace recomp {
 
 class Image;
+
+// Thrown when a function cannot be translated (unsupported instruction etc.).
+struct EmitError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 struct EmitResult {
     std::string code;                  // the function definition
@@ -23,8 +29,8 @@ std::string import_symbol(const std::string& dyld_name); // "_read$UNIX2003" -> 
 std::string demangle(const std::string& mangled);
 
 // Translates `fn` into `void cname(scimitar::Context& c)`. `image` resolves calls
-// and import stubs; it may be null for self-contained code. Unsupported code is
-// a fatal error.
+// and import stubs; it may be null for self-contained code. Throws EmitError
+// for code it cannot translate.
 EmitResult emit_function(DecodedFunction& fn, const std::string& cname, const Image* image,
                          const std::string& comment);
 

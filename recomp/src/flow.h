@@ -45,6 +45,7 @@ struct DecodedFunction {
     uint32_t start = 0, end = 0;
     std::map<uint32_t, Insn> insns;
     std::set<uint32_t> labels;  // entry and internal branch targets
+    std::set<uint32_t> refs;    // absolute addresses in immediates and displacements
     std::vector<std::string> errors;
 };
 

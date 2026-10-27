@@ -12,6 +12,11 @@ so tests can compare engines.
 | File | Imports |
 |---|---|
 | `src/posix_io.cpp` | `read`, `lseek` (guest file descriptors are host descriptors) |
+| `src/libc_mem.cpp` | `memcpy`, `memmove`, `free` (recorded only: there is no guest `malloc` yet) |
+
+Native functions the game calls through pointers (vtables, callbacks) are registered
+with `register_host_function` (`scimitar/runtime.h`), which gives each a guest address
+in `kHostFnBase`; `tests/forge` uses this for the engine's memory manager.
 
 Still to come: the rest of libSystem, CoreFoundation, OpenGL, IOKit HID,
 CoreAudio, Bink (via FFmpeg).

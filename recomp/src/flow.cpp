@@ -22,6 +22,9 @@ bool is_jcc(ZydisMnemonic m) {
 
 bool supported_mnemonic(ZydisMnemonic m) {
     if (is_jcc(m)) return true;
+    if (m >= ZYDIS_MNEMONIC_CMOVB && m <= ZYDIS_MNEMONIC_CMOVZ) return true;
+    if (m == ZYDIS_MNEMONIC_MUL || m == ZYDIS_MNEMONIC_IMUL) return true;
+    if (m == ZYDIS_MNEMONIC_DIV || m == ZYDIS_MNEMONIC_IDIV) return true;
     switch (m) {
     case ZYDIS_MNEMONIC_SETO: case ZYDIS_MNEMONIC_SETNO: case ZYDIS_MNEMONIC_SETB:
     case ZYDIS_MNEMONIC_SETNB: case ZYDIS_MNEMONIC_SETZ: case ZYDIS_MNEMONIC_SETNZ:
@@ -132,6 +135,14 @@ DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t en
                 } else {
                     fn.errors.push_back(fmt_err("branch leaves the function at %08x", a));
                 }
+            }
+            for (unsigned k = 0; k < i.in.operand_count_visible; k++) {
+                const auto& op = i.ops[k];
+                if (op.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !op.imm.is_relative &&
+                    op.imm.value.u >= 0x1000 && op.imm.value.u <= 0xffffffffu)
+                    fn.refs.insert(static_cast<uint32_t>(op.imm.value.u));
+                if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.disp.value >= 0x1000)
+                    fn.refs.insert(static_cast<uint32_t>(op.mem.disp.value));
             }
             if (!supported_mnemonic(m))
                 fn.errors.push_back(fmt_err("unsupported instruction at %08x: %s", a, text));

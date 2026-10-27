@@ -1,45 +1,67 @@
-# Forge reader test (needs the game locally)
+# Forge test (needs the game locally)
 
-`forge_test` reads the real `DataMAC.forge` with the engine's own BigFile readers,
-translated from the local AC2 `scimitar_sf` at build time (output in `build/gen/`,
-never committed). CMake skips it when `AC2_APP` does not point at the game.
+`forge_test` reads the real `DataMAC.forge` with the engine's own code, translated
+from the local AC2 `scimitar_sf` at build time (output in `build/gen/`, never
+committed). CMake skips it when `AC2_APP` does not point at the game.
+
+```bash
+build/forge_test "../steam_depot/33362_5/Assassin's Creed 2.app" [--dump]
+build/forge_test "…/Assassin's Creed 2.app" --only-emulated   # original code only
+```
 
 ## What it runs
 
-The engine's sequence from `BigFile::ReadAllFats` / `BigFileFat::ReadAllFats`,
-driven by the test through the real functions:
+1. **Startup**: `_GLOBAL__I__ZN8scimitar27CreateXDecompressionContextEv`, the static
+   initializer that fills `CompressBinStream`'s codec table at `0x2cf8a40`
+   (`LZO1X_1`, `LZO1X_999`, `LZO2A`, `LZX`). Without it the decompressor pointer is 0.
+2. **Tables**, in the engine's order (`BigFile::ReadAllFats` / `BigFileFat::ReadAllFats`):
+   `BigFile::HeaderFile::Read`, `BigFileFat::ReadHeader`, `File::Seek`,
+   `BigFileFatDescription::Read` per table, `FatFile::Read` per entry.
+3. **File data**: for the smallest and the largest compressed entries up to 2 MB,
+   `BigFile::ReadFile` (seeks past the 440-byte `FILEDATA` header, allocates through the
+   engine's memory manager, reads the data), then `CompressBinStream::DecompressBuffer`
+   once per section (see below).
 
-1. `BigFile::HeaderFile::Read` — magic, version, offset of the table header
-2. `BigFileFat::ReadHeader` → `File::Seek` + `BigFileFat::HeaderFat::Read`
-3. `File::Seek` to the first description, then `BigFileFatDescription::Read` for each
-   table, seeking to its "next" offset when it is not -1
-4. `File::Seek` to the first table's entries and `FatFile::Read` for each entry
+93 functions are translated (57 reached through vtables, 2 left as stubs because they
+use SSE and are never called here); imports `read`, `lseek`, `memcpy`, `memmove`, `free`.
 
-10 functions, 486 instructions; imports `read` and `lseek` (`platform/src/posix_io.cpp`).
+The engine reaches its global memory manager through pointer slot `0x278f944`
+(`*(*(*slot))`). The test installs a native one there (host functions in
+`kHostFnBase`): vtable `+0x8` Alloc, `+0xc` AllocAligned, `+0x18` Free; every other slot
+traps with its caller and arguments.
 
 ## Checks
 
 - **Recompiled vs original**: the scenario runs twice in separate guest memories —
-  recompiled functions, and the original x86 in Unicorn (sharing the same import
-  shims). Return values, the `read`/`lseek` call traces and every byte of the test's
-  guest objects must be identical.
-- **Against the raw archive**: header magic `scimitar` and version 25; every entry
-  (offset u64, id u32, size u32) lies inside the file, ids are unique, and the data at
-  each offset starts with a `FILEDATA` record.
+  recompiled, and the original x86 in Unicorn with the same native functions. Return
+  values, the traces of `read`/`lseek`/allocations, every byte of the test's objects
+  and the whole heap (file data and decompressed output) must be identical.
+- **Against the raw archive**: header magic and version; every entry lies inside the
+  file, ids are unique, each starts with `FILEDATA`; `ReadFile` returns exactly the
+  stored bytes; each section's decompressed output equals an independent `liblzo2`
+  decode of the raw bytes, and `DecompressBuffer` consumes all of its input.
 
-Result on AC2 1.0.1 `DataMAC.forge`: 1 table, 75 entries, 250 `read`/`lseek` calls,
-all identical. Mutating one constant in the generated code (the header's version
-check) is caught by the trace and object comparison, not by the archive checks —
-the engine comparison is the primary test.
+Result on AC2 1.0.1 `DataMAC.forge`: 96 calls, 284 traced native calls, 4 sections and
+3,210,611 decompressed bytes, all identical; about 1 second for both runs.
 
-## Layout learned from the readers
+## Formats learned from the code
 
 | Structure | Fields (offset: type) |
 |---|---|
 | `HeaderFile` (at `BigFile+0x8`) | 0: char[9] magic, 0xc: u32 version, 0x10: u64 table-header offset, 0x18: u32, 0x1c: u8 (version > 23) |
 | `HeaderFat` | 8 × u32 (0x0 file count, 0x18 max files per table, 0x1c table count), 0x20: u64 first description offset |
 | `BigFileFatDescription` (0x30 bytes) | 0x0: u32 entry count, 0x4: u32, 0x8: u64 entry table offset, 0x10/0x18: u64, 0x20: u64 next (-1 = none), 0x28/0x2c: u32 |
-| `FatFile` (entry) | 0x0: u64 data offset, 0x8: u32 id, 0xc: u32 size (version > 24) |
+| `FatFile` (entry) | 0x0: u64 record offset, 0x8: u32 id, 0xc: u32 data size (version > 24) |
+| `FILEDATA` record | 440 bytes (`0x1b8`): u64 magic `FILEDATA`, char[128] name, 255 bytes, then u32/u64 fields (`FatFileDataHeader::Read`); the file's data follows |
+| File data | u32 (0 in AC2), then sections |
+| Section | u64 marker `33 aa fb 57 99 fa 04 10`, u16 version (1), u8 codec (0 = `LZO1X_1`), u16 (0x8000), u16 (0x8000), u16 chunk count, chunk count × (u16 decompressed, u16 stored), then per chunk u32 checksum + stored bytes; a chunk is LZO-compressed when stored < decompressed |
 
-`BigFile` holds its `scimitar::File` at `+0x22c`; a `File` is just a file descriptor
-at offset 0.
+`DecompressBuffer` takes `[u32 decompressed size][one section]` and allocates the output.
+73 of the 75 entries are compressed, each as two sections: a 16-byte descriptor (count,
+the entry's own id, a type, …) and the data. How the shipped game consumes data whose
+leading word is 0 (it calls `DecompressBuffer` with it from `CreateBigFileBinStream`
+and `BigFileBinStream::SwitchStream`, which would yield nothing) is still open; the test
+passes each section with its size, as `DecompressBuffer` expects.
+
+`BigFile` holds its `scimitar::File` at `+0x22c` and its table object at `+0x28` (whose
+`+0x40` is the entries array); a `File` is a file descriptor at offset 0.

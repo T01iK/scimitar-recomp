@@ -19,13 +19,12 @@ namespace {
 enum : uint8_t { CF = 1, PF = 2, ZF = 4, SF = 8, OF = 16, ALL = 31 };
 
 [[noreturn]] void die(const char* f, ...) {
+    char buf[512];
     va_list ap;
     va_start(ap, f);
-    std::fputs("scimitar-recomp: ", stderr);
-    std::vfprintf(stderr, f, ap);
-    std::fputc('\n', stderr);
+    std::vsnprintf(buf, sizeof buf, f, ap);
     va_end(ap);
-    std::exit(1);
+    throw EmitError(buf);
 }
 
 std::string fmt(const char* f, ...) {
@@ -66,10 +65,19 @@ bool condition(ZydisMnemonic m, Cond* out) {
         C(JLE, SETLE, "(zf || sf != of)", ZF | SF | OF)
         C(JNLE, SETNLE, "(!zf && sf == of)", ZF | SF | OF)
 #undef C
+#define CM(CMOV, J) \
+    case ZYDIS_MNEMONIC_##CMOV: return condition(ZYDIS_MNEMONIC_##J, out);
+        CM(CMOVO, JO) CM(CMOVNO, JNO) CM(CMOVB, JB) CM(CMOVNB, JNB)
+        CM(CMOVZ, JZ) CM(CMOVNZ, JNZ) CM(CMOVBE, JBE) CM(CMOVNBE, JNBE)
+        CM(CMOVS, JS) CM(CMOVNS, JNS) CM(CMOVP, JP) CM(CMOVNP, JNP)
+        CM(CMOVL, JL) CM(CMOVNL, JNL) CM(CMOVLE, JLE) CM(CMOVNLE, JNLE)
+#undef CM
     default:
         return false;
     }
 }
+
+bool is_cmov(ZydisMnemonic m) { return m >= ZYDIS_MNEMONIC_CMOVB && m <= ZYDIS_MNEMONIC_CMOVZ; }
 
 // ---- operands ----
 
@@ -195,6 +203,10 @@ void flag_effects(Insn& i) {
     case ZYDIS_MNEMONIC_XOR:
     case ZYDIS_MNEMONIC_TEST:
     case ZYDIS_MNEMONIC_NEG:
+    case ZYDIS_MNEMONIC_DIV:   // all flags undefined after division
+    case ZYDIS_MNEMONIC_IDIV:
+    case ZYDIS_MNEMONIC_MUL:   // SF/ZF/PF are architecturally undefined after
+    case ZYDIS_MNEMONIC_IMUL:  // multiplies; compilers never read them
         i.def = ALL;
         return;
     case ZYDIS_MNEMONIC_INC:
@@ -281,7 +293,13 @@ public:
             line("return;");
             return;
         case Xfer::JumpIndirect:
-            die("indirect jumps are not supported yet (%08x: %s)", i.addr, i.text.c_str());
+            // Treated as a tail call through a pointer (e.g. a virtual call as the
+            // last action). A target that is not a known function, such as a
+            // switch-table label, stops in call_indirect with its address.
+            line(fmt("uint32_t t = %s;", read(o[0], 32).c_str()));
+            line("call_indirect(c, t);");
+            line("return;");
+            return;
         default:
             break;
         }
@@ -382,6 +400,60 @@ public:
             if (want & OF) line(fmt("of = a == (%s)0x%xu;", T, 1u << (w - 1)));
             szp(w, want);
             return;
+        case ZYDIS_MNEMONIC_MUL:
+        case ZYDIS_MNEMONIC_IMUL: {
+            const bool sgn = m == ZYDIS_MNEMONIC_IMUL;
+            if (n == 1) {
+                // edx:eax = eax * src (32-bit operands only).
+                if (w != 32) die("8/16-bit one-operand %s at %08x", sgn ? "imul" : "mul", i.addr);
+                if (sgn) line(fmt("int64_t p = (int64_t)(int32_t)c.eax * (int32_t)%s;",
+                                  read(o[0]).c_str()));
+                else line(fmt("uint64_t p = (uint64_t)c.eax * %s;", read(o[0]).c_str()));
+                line("c.eax = (uint32_t)p;");
+                line("c.edx = (uint32_t)((uint64_t)p >> 32);");
+                if (want & (CF | OF))
+                    line(sgn ? "cf = of = p != (int64_t)(int32_t)p;" : "cf = of = c.edx != 0;");
+                if (want & (ZF | SF | PF)) {
+                    line("uint32_t r = c.eax;");
+                    szp(32, want);
+                }
+                return;
+            }
+            if (!sgn) die("multi-operand mul at %08x", i.addr);
+            // imul dst, src  /  imul dst, src, imm: truncated signed product.
+            const char* S = w == 16 ? "int16_t" : "int32_t";
+            const std::string x = n == 2 ? read(o[0]) : read(o[1]);
+            const std::string y = n == 2 ? read(o[1], w) : read(o[2], w);
+            line(fmt("int64_t p = (int64_t)(%s)%s * (int64_t)(%s)%s;", S, x.c_str(), S, y.c_str()));
+            line(fmt("%s r = (%s)p;", T, T));
+            line(write(o[0], "r"));
+            if (want & (CF | OF)) line(fmt("cf = of = p != (int64_t)(%s)r;", S));
+            szp(w, want);
+            return;
+        }
+        case ZYDIS_MNEMONIC_DIV:
+        case ZYDIS_MNEMONIC_IDIV: {
+            // edx:eax / src -> quotient in eax, remainder in edx (32-bit only).
+            // x86 raises #DE on a zero divisor or an overflowing quotient.
+            if (w != 32) die("8/16-bit division at %08x", i.addr);
+            line(fmt("uint32_t d = %s;", read(o[0]).c_str()));
+            line(fmt("if (d == 0) fatal(\"division by zero at %08x\");", i.addr));
+            line("uint64_t n = (uint64_t)c.edx << 32 | c.eax;");
+            if (m == ZYDIS_MNEMONIC_DIV) {
+                line("uint64_t q = n / d;");
+                line(fmt("if (q >> 32) fatal(\"division overflow at %08x\");", i.addr));
+                line("c.eax = (uint32_t)q;");
+                line("c.edx = (uint32_t)(n % d);");
+            } else {
+                line("int64_t sn = (int64_t)n, sd = (int32_t)d;");
+                line("if (sn == INT64_MIN && sd == -1) fatal(\"division overflow\");");
+                line("int64_t q = sn / sd;");
+                line(fmt("if (q != (int32_t)q) fatal(\"division overflow at %08x\");", i.addr));
+                line("c.eax = (uint32_t)q;");
+                line("c.edx = (uint32_t)(sn % sd);");
+            }
+            return;
+        }
         case ZYDIS_MNEMONIC_SHL:
         case ZYDIS_MNEMONIC_SHR:
         case ZYDIS_MNEMONIC_SAR: {
@@ -412,6 +484,14 @@ public:
         }
         default:
             break;
+        }
+        if (is_cmov(m) && condition(m, &cond)) {
+            // The source is read even when the condition is false, as on x86.
+            line(fmt("%s v = %s;", T, read(o[1]).c_str()));
+            line(fmt("if %s { %s }",
+                     cond.expr[0] == '(' ? cond.expr : fmt("(%s)", cond.expr).c_str(),
+                     write(o[0], "v").c_str()));
+            return;
         }
         if (condition(m, &cond)) {
             if (is_jcc(m)) {

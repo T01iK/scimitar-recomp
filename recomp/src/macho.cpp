@@ -108,6 +108,7 @@ Image::Image(const std::string& path) {
     for (const Sym& s : syms) {
         if (s.type & N_STAB || (s.type & N_TYPE) != N_SECT) continue;
         defined_.emplace(s.name, s.value);
+        if (s.sect != text_index) data_symbols_.emplace(s.value, s.name);
         if (s.sect == text_index) {
             auto it = starts.find(s.value);
             // Prefer external names; keep the first otherwise.
@@ -167,6 +168,25 @@ const Function* Image::function_containing(uint32_t addr) const {
 const Function* Image::function_named(const std::string& name) const {
     const uint32_t a = symbol(name);
     return a ? function_at(a) : nullptr;
+}
+
+std::vector<uint32_t> Image::vtable_functions(uint32_t addr) const {
+    std::vector<uint32_t> out;
+    auto it = data_symbols_.upper_bound(addr);
+    if (it == data_symbols_.begin()) return out;
+    auto next = it;
+    --it;
+    if (it->second.rfind("__ZTV", 0) != 0) return out;
+    const uint32_t end = next == data_symbols_.end() ? it->first : next->first;
+    if (addr >= end) return out;
+    for (uint32_t a = it->first; a + 4 <= end; a += 4) {
+        const uint8_t* p = at(a, 4);
+        if (!p) break;
+        uint32_t v;
+        std::memcpy(&v, p, 4);
+        if (function_at(v)) out.push_back(v);
+    }
+    return out;
 }
 
 uint32_t Image::symbol(const std::string& name) const {

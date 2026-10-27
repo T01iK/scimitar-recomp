@@ -68,7 +68,7 @@ if(UNICORN_FOUND)
              ${LZO_VECTORS} ${CMAKE_BINARY_DIR}/lzo_oracle_results.tsv)
 endif()
 
-add_library(scimitar_platform STATIC platform/src/posix_io.cpp)
+add_library(scimitar_platform STATIC platform/src/posix_io.cpp platform/src/libc_mem.cpp)
 target_include_directories(scimitar_platform PUBLIC platform/include)
 target_link_libraries(scimitar_platform PUBLIC scimitar_runtime)
 
@@ -79,6 +79,10 @@ if(APPLE)
     target_link_libraries(gl_arb_probe PRIVATE ${OPENGL_FRAMEWORK})
     add_test(NAME gl_arb COMMAND gl_arb_probe)
 endif()
+
+# liblzo2 (optional): regenerates LZO vectors and independently checks forge data.
+find_library(LZO2_LIBRARY lzo2)
+find_path(LZO2_INCLUDE_DIR lzo/lzo1x.h)
 
 # Tests that need the game: translated from the local copy at AC2_APP, never
 # committed. Skipped when the game is not there.
@@ -96,12 +100,20 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
                 --root __ZN8scimitar4File4SeekExNS0_8SeekTypeE
                 --root __ZN8scimitar21BigFileFatDescription4ReadEPNS_7BigFileERNS_4FileEmm
                 --root __ZN8scimitar7FatFile4ReadEPNS_7BigFileERNS_4FileEm
+                --root __ZN8scimitar7BigFile8ReadFileENS_12BigFileIndexERm
+                --root __ZN8scimitar17CompressBinStream16DecompressBufferEPhmRS1_RmRN4Gear12MemInterfaceE
+                --root __GLOBAL__I__ZN8scimitar27CreateXDecompressionContextEv
+                --root _lzo1x_decompress
                 --out ${FORGE_GEN}
         DEPENDS scimitar-recomp "${AC2_BINARY}"
         COMMENT "Recompiling the forge readers from the local AC2 binary"
         VERBATIM)
     add_executable(forge_test tests/forge/forge_test.cpp ${FORGE_GEN})
     target_link_libraries(forge_test PRIVATE scimitar_platform PkgConfig::UNICORN)
+    if(LZO2_LIBRARY AND LZO2_INCLUDE_DIR)  # independent decode of the archive
+        target_include_directories(forge_test PRIVATE ${LZO2_INCLUDE_DIR})
+        target_link_libraries(forge_test PRIVATE ${LZO2_LIBRARY})
+    endif()
     add_test(NAME forge COMMAND forge_test "${AC2_APP}")
     if(APPLE)
         add_test(NAME gl_arb_ac2 COMMAND gl_arb_probe "${AC2_BINARY}")
@@ -111,8 +123,6 @@ else()
 endif()
 
 # Regenerates tests/lzo/vectors from liblzo2 (optional; vectors are committed).
-find_library(LZO2_LIBRARY lzo2)
-find_path(LZO2_INCLUDE_DIR lzo/lzo1x.h)
 if(LZO2_LIBRARY AND LZO2_INCLUDE_DIR)
     add_executable(lzo_gen_vectors tests/lzo/gen_vectors.c)
     target_include_directories(lzo_gen_vectors PRIVATE ${LZO2_INCLUDE_DIR})

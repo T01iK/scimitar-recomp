@@ -27,11 +27,15 @@ void trace(const char* fmt, ...) {
 const ImportShim kShims[] = {
     {"_read$UNIX2003", imports::imp_read_UNIX2003},
     {"_lseek", imports::imp_lseek},
+    {"_memcpy", imports::imp_memcpy},
+    {"_memmove", imports::imp_memmove},
+    {"_free", imports::imp_free},
 };
 
 }  // namespace
 
 void set_import_trace(bool on) { g_trace = on; }
+bool import_trace_enabled() { return g_trace; }
 
 std::vector<std::string>& import_trace() {
     static std::vector<std::string> t;

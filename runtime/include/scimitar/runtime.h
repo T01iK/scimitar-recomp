@@ -27,6 +27,16 @@ struct FuncRegistrar {
 // `call` through a register or memory: the return address is already pushed.
 void call_indirect(Context& c, uint32_t target);
 
+// Native functions the game can call through pointers (vtables, callbacks).
+// Each gets a guest address in [kHostFnBase, kHostFnBase + kHostFnSpan) and is
+// registered like a translated function; it must follow the shim convention
+// (finish with shim_return). Registration order decides the addresses.
+constexpr uint32_t kHostFnBase = 0xf0000000;
+constexpr uint32_t kHostFnSpan = 0x00100000;
+constexpr uint32_t kHostFnStride = 16;
+uint32_t register_host_function(GuestFn fn, const char* name);
+uint32_t host_function_count();
+
 [[noreturn]] void fatal(const char* fmt, ...);
 
 // ---- cdecl helpers for import shims ----
