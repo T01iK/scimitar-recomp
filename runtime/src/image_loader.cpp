@@ -7,10 +7,25 @@
 
 namespace scimitar {
 
+namespace {
+const recomp::Image* g_image = nullptr;
+}
+
+const recomp::Image* loaded_image() { return g_image; }
+
+uint32_t guest_symbol_or_0(const char* name) { return g_image ? g_image->symbol(name) : 0; }
+
+uint32_t guest_symbol(const char* name) {
+    const uint32_t a = guest_symbol_or_0(name);
+    if (!a) fatal("the game has no symbol %s", name);
+    return a;
+}
+
 LoadedImage load_image(GuestMemory& mem, const std::string& path) {
     LoadedImage out;
     out.image = std::make_unique<recomp::Image>(path);
     const recomp::Image& img = *out.image;
+    g_image = &img;
 
     for (const recomp::Segment& s : img.segments()) {
         if (s.name == "__PAGEZERO" || s.name == "__LINKEDIT" || s.vmsize == 0) continue;

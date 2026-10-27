@@ -1,21 +1,26 @@
-// Hand-written replacements for AC2 functions, linked in place of their
-// translations (scimitar-recomp --override SYMBOL). Each keeps the function's
-// guest calling convention.
+// Hand-written replacements for game functions, linked in place of their
+// translations (scimitar-recomp --override SYMBOL forwards the function to
+// scimitar::overrides::ov_SYMBOL). Each keeps the function's guest calling
+// convention. Shared by the games; each game's CMake list says which it uses.
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #include "scimitar/gamepad.h"
+#include "scimitar/image_loader.h"
 #include "scimitar/orbit.h"
 #include "scimitar/runtime.h"
 
-namespace generated {
+namespace scimitar::overrides {
 
-// mg::orbitclient::LibraryLoader::PrivLoadLibrary() at 0x00abccc0, run once
+// mg::orbitclient::LibraryLoader::PrivLoadLibrary() (AC2, which links the Orbit
+// client statically; Brotherhood has it in libubiorbitapi_r2_loader.dylib,
+// replaced by the import shims in platform/src/orbit.cpp), run once
 // by LibraryLoader::GetInstance on a zeroed 0x60-byte loader: +0 library
 // handle, +4 error code (0 = loaded), +8..+0x5c the 22 MgOrbitdll* functions in
 // dlsym order. Orbit is not ported (see docs/PLAN.md): instead of finding the
 // launcher and dlopen'ing ubiorbitapi_r2.dylib, install the local replacement.
-void f_00abccc0(scimitar::Context& c) {
+void ov__ZN2mg11orbitclient13LibraryLoader15PrivLoadLibraryEv(scimitar::Context& c) {
     const uint32_t self = scimitar::arg32(c, 0);
     c.mem->write<uint32_t>(self + 0, 0x0b17a000);  // any non-null handle
     c.mem->write<uint32_t>(self + 4, 0);
@@ -41,20 +46,20 @@ bool is_virtual_pad(scimitar::Context& c, uint32_t device) {
 }
 }  // namespace
 
-// unsigned long io_kit::Device::vendorId() const at 0x0023a720
-void f_0023a720(scimitar::Context& c) {
+// unsigned long io_kit::Device::vendorId() const
+void ov__ZNK6io_kit6Device8vendorIdEv(scimitar::Context& c) {
     const uint32_t self = scimitar::arg32(c, 0);
     scimitar::shim_return(c, is_virtual_pad(c, self) ? scimitar::kGamepadVendor : c.mem->read<uint32_t>(self + 0x20));
 }
 
-// unsigned long io_kit::Device::productId() const at 0x0023a730
-void f_0023a730(scimitar::Context& c) {
+// unsigned long io_kit::Device::productId() const
+void ov__ZNK6io_kit6Device9productIdEv(scimitar::Context& c) {
     const uint32_t self = scimitar::arg32(c, 0);
     scimitar::shim_return(c, is_virtual_pad(c, self) ? scimitar::kGamepadProduct : c.mem->read<uint32_t>(self + 0x24));
 }
 
-// const wchar_t* io_kit::Device::product() const at 0x0023a740 (UTF-32 on the Mac)
-void f_0023a740(scimitar::Context& c) {
+// const wchar_t* io_kit::Device::product() const (UTF-32 on the Mac)
+void ov__ZNK6io_kit6Device7productEv(scimitar::Context& c) {
     const uint32_t self = scimitar::arg32(c, 0);
     if (is_virtual_pad(c, self)) {
         const std::string name = scimitar::hid_gamepad_name();
@@ -72,9 +77,9 @@ void f_0023a740(scimitar::Context& c) {
     scimitar::shim_return(c, self + 0x28);
 }
 
-// const char* GetPlatformName(Platform) at 0x00162920: an entry of the 8-byte
-// name table at 0x01f42500 (0 "360", 1 "PC", 2 "PC_DX10", 3 "PS3", 4 "LRB",
-// 5 "MAC"). FireItem::GetVariable answers the UI's PLATFORM variable with
+// const char* GetPlatformName(Platform): an entry of the 8-byte name table
+// g_PlatformNames (0 "360", 1 "PC", 2 "PC_DX10", 3 "PS3", 4 "LRB", 5 "MAC").
+// FireItem::GetVariable answers the UI's PLATFORM variable with
 // GetPlatformName(1), "PC". The UI movies are the consoles' too: on "360" and
 // "PS3" they draw the controller's buttons, but the menus also drop what
 // consoles lack (Exit to Desktop, ...). So while the pad is the selected input
@@ -82,20 +87,80 @@ void f_0023a740(scimitar::Context& c) {
 // loads) and the memory start screens (MissionActivatorMenu) get "360", or
 // "PS3" for a PlayStation controller; TitleMenu, PauseMenu and the material
 // cache descriptor, the other caller, keep the real answer.
-void f_00162920(scimitar::Context& c) {
-    constexpr uint32_t kNames = 0x01f42500, kFireGetVariableReturn = 0x0168c6ac;
-    constexpr uint32_t kHudVtable = 0x027e99c8, kMissionActivatorMenuVtable = 0x027eb768;  // __ZTV... + 8
+namespace {
+struct PlatformNameCallers {
+    uint32_t names = 0, fire_return = 0, hud_vtable = 0, mission_vtable = 0;
+};
+// Where FireItem::GetVariable calls GetPlatformName: the return address after
+// its `call rel32` to it (0 if there is none).
+uint32_t return_after_call(uint32_t caller, uint32_t callee) {
+    const recomp::Image* img = scimitar::loaded_image();
+    const recomp::Function* f = img ? img->function_at(caller) : nullptr;
+    if (!f) return 0;
+    const uint8_t* p = img->at(f->addr, f->end - f->addr);
+    for (uint32_t k = 0; p && k + 5 <= f->end - f->addr; k++) {
+        if (p[k] != 0xe8) continue;
+        int32_t rel;
+        std::memcpy(&rel, p + k + 1, 4);
+        if (f->addr + k + 5 + (uint32_t)rel == callee) return f->addr + k + 5;
+    }
+    return 0;
+}
+const PlatformNameCallers& platform_name_callers() {
+    static const PlatformNameCallers p = [] {
+        PlatformNameCallers r;
+        using scimitar::guest_symbol_or_0;
+        // The table's symbol has internal linkage in Brotherhood (an "L" in the name).
+        r.names = guest_symbol_or_0("__ZN8scimitar15g_PlatformNamesE");
+        if (!r.names) r.names = scimitar::guest_symbol("__ZN8scimitarL15g_PlatformNamesE");
+        r.fire_return = return_after_call(
+            guest_symbol_or_0("__ZN8scimitar8FireItem11GetVariableEPN4fire6PlayerEtPKPKwRNS1_20BasicStringInterfaceIwEE"),
+            guest_symbol_or_0("__ZN8scimitar15GetPlatformNameENS_8PlatformE"));
+        const auto vtable = [](const char* name) { const uint32_t a = guest_symbol_or_0(name); return a ? a + 8 : 0; };
+        r.hud_vtable = vtable("__ZTVN8scimitar3ac229MultiComponentShowingFireItemE");
+        r.mission_vtable = vtable("__ZTVN8scimitar3ac220MissionActivatorMenuE");
+        return r;
+    }();
+    return p;
+}
+}  // namespace
+
+void ov__ZN8scimitar15GetPlatformNameENS_8PlatformE(scimitar::Context& c) {
+    const PlatformNameCallers& k = platform_name_callers();
     uint32_t platform = scimitar::arg32(c, 0);
-    if (c.mem->read<uint32_t>(c.esp) == kFireGetVariableReturn) {
+    if (k.fire_return && c.mem->read<uint32_t>(c.esp) == k.fire_return) {
         // FireItem::GetVariable(this, ...) keeps a frame: its `this` is at [ebp + 8].
         const uint32_t vtable = c.mem->read<uint32_t>(c.mem->read<uint32_t>(c.ebp + 8));
-        if ((vtable == kHudVtable || vtable == kMissionActivatorMenuVtable) && scimitar::gamepad_selected())
+        if (vtable && (vtable == k.hud_vtable || vtable == k.mission_vtable) && scimitar::gamepad_selected())
             platform = scimitar::gamepad_kind() == scimitar::GamepadKind::PlayStation ? 3 : 0;
         if (std::getenv("SCIMITAR_TRACE_INPUT"))
             std::fprintf(stderr, "ui: PLATFORM for the FireItem with vtable %08x: %s\n", vtable,
-                         (const char*)c.mem->ptr(kNames + 8 * platform));
+                         (const char*)c.mem->ptr(k.names + 8 * platform));
     }
-    scimitar::shim_return(c, kNames + 8 * platform);
+    scimitar::shim_return(c, k.names + 8 * platform);
 }
 
-}  // namespace generated
+// bool MacLaunchExecutable(const char* path, const char* arguments)
+// (Brotherhood): starts another program through NSTask; the game uses it for
+// its multiplayer executable (acbmp_sf), whose servers are gone. Reports that
+// nothing could be started, which the game handles as a failed launch.
+void ov_MacLaunchExecutable(scimitar::Context& c) {
+    const uint32_t path = scimitar::arg32(c, 0);
+    std::fprintf(stderr, "shell: not launching %s (no online play)\n",
+                 path ? (const char*)c.mem->ptr(path) : "(null)");
+    scimitar::shim_return(c, 0);
+}
+
+// bool MacCheckUpdaterLaunch(void) (Brotherhood): looks for the Ubisoft
+// launcher's updater and starts it (true: quit, the updater restarts the
+// game). There is no launcher here: false, start the game.
+void ov_MacCheckUpdaterLaunch(scimitar::Context& c) { scimitar::shim_return(c, 0); }
+
+// bool MacLaunchBundle(...) (Brotherhood): opens another application bundle
+// (the launcher, the Uplay browser). Nothing is started.
+void ov_MacLaunchBundle(scimitar::Context& c) {
+    std::fprintf(stderr, "shell: not launching another application\n");
+    scimitar::shim_return(c, 0);
+}
+
+}  // namespace scimitar::overrides

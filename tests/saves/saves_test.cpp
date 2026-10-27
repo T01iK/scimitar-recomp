@@ -1,7 +1,7 @@
 // Saves through the game's own code. scimitar::OrbitClient (Initialize,
 // IsOrbitReady, Setup, SaveGameWrite/Read/Delete) and the mg::orbitclient
 // wrappers under it run recompiled, with the launcher library replaced by the
-// local one (games/ac2/overrides.cpp: PrivLoadLibrary installs it). Checks that
+// local one (games/common/overrides.cpp: PrivLoadLibrary installs it). Checks that
 // the game starts its Orbit layer offline, that what it saves reads back
 // identically, that slots and the options blob are separate, that
 // overwriting and deleting work, and that the saves are files on disk.

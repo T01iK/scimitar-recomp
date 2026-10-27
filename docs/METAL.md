@@ -85,7 +85,7 @@ guest GL call ─▶ platform/src/opengl.cpp shim ─▶ GL driver            (d
     simple state setters.
   - `platform/src/metal/backend.{h,mm}`: memory, objects, passes, pipelines,
     draws, queries and presentation.
-  - The shell (`games/ac2/shell.mm`) picks the presentation path from the same
+  - The shell (`games/common/shell.mm`) picks the presentation path from the same
     switch (see Presentation).
 - **Threading**: guest GL calls come from whichever thread holds the context:
   the main thread at startup, then the render thread. The backend has no
@@ -350,7 +350,7 @@ Guest memory is host memory, and Metal can wrap host memory:
 
 ## Presentation (the shell's side)
 
-`games/ac2/shell.mm` today owns an `NSOpenGLContext`. With Metal:
+`games/common/shell.mm` today owns an `NSOpenGLContext`. With Metal:
 
 - `MacInitializeOpenGL` makes the view layer-backed with a `CAMetalLayer`
   (BGRA8, `framebufferOnly`, `maximumDrawableCount` 3) and creates the device

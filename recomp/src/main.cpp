@@ -10,8 +10,8 @@
 //
 // Roots are symbols or 0xADDR; a roots file holds one per line ('#' comments).
 // Image mode follows direct calls and tail calls from the roots and translates
-// every function reached, except overrides (provided by hand-written code under
-// the same f_XXXXXXXX name), and, unless --no-vtables, every function in a vtable
+// every function reached, except overrides: those forward to hand-written code
+// named after their symbol (scimitar::overrides::ov_SYMBOL, see override_symbol), and, unless --no-vtables, every function in a vtable
 // the translated code refers to and every function whose address it takes. With --parts N the output is split into
 // OUT_0.cpp .. OUT_{N-1}.cpp of about equal size. --weak-imports adds a weak
 // stub for every import that calls fatal(); a real shim linked in replaces it
@@ -221,15 +221,31 @@ static int image_mode(const std::string& path, std::vector<std::string> roots,
         out += "\n";
         for (uint32_t a : groups[g]) out += bodies[a] + "\n";
         out += "}  // namespace generated\n\n";
+        // Overridden functions forward to their hand-written replacement,
+        // named after the symbol (override_symbol); the first part defines them.
+        std::vector<uint32_t> entries = groups[g];
+        if (g == 0 && !overridden.empty()) {
+            out += "namespace scimitar::overrides {\n";
+            for (uint32_t a : overridden)
+                out += "void " + override_symbol(image.function_at(a)->name) + "(scimitar::Context& c);\n";
+            out += "}  // namespace scimitar::overrides\n\nnamespace generated {\n";
+            for (uint32_t a : overridden) {
+                out += "// " + demangle(image.function_at(a)->name) + ": hand-written\n";
+                out += "void " + func_symbol(a) + "(scimitar::Context& c) { scimitar::overrides::" +
+                       override_symbol(image.function_at(a)->name) + "(c); }\n";
+                entries.push_back(a);
+            }
+            out += "}  // namespace generated\n\n";
+        }
         out += "static const scimitar::FuncEntry kFunctions[] = {\n";
-        for (uint32_t a : groups[g]) {
+        for (uint32_t a : entries) {
             char buf[64];
             std::snprintf(buf, sizeof buf, "    {0x%08xu, generated::", a);
             out += buf + func_symbol(a) + ", \"" + image.function_at(a)->name + "\"},\n";
         }
-        if (groups[g].empty()) out += "    {0, nullptr, nullptr},\n";
+        if (entries.empty()) out += "    {0, nullptr, nullptr},\n";
         out += "};\nstatic scimitar::FuncRegistrar kRegistrar(kFunctions, " +
-               std::string(groups[g].empty() ? "0" : "sizeof kFunctions / sizeof *kFunctions") +
+               std::string(entries.empty() ? "0" : "sizeof kFunctions / sizeof *kFunctions") +
                ");\n";
         std::string file = out_path;
         if (parts > 1) {

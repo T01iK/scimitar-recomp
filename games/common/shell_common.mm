@@ -1,4 +1,4 @@
-// What the AC2 port's Mac and iOS shells share (shell_common.h).
+// What the port's Mac and iOS shells share (shell_common.h).
 //
 // Game pads: the first connected controller the GameController framework
 // offers as an extended gamepad (Xbox, PlayStation, MFi, ...) drives the
@@ -24,7 +24,9 @@
 #include <pthread.h>
 #include <sys/resource.h>
 
+#include "game.h"
 #include "shell_common.h"
+#include "scimitar/image_loader.h"
 #include "scimitar/gamepad.h"
 #include "scimitar/guest_heap.h"
 #include "scimitar/metal_gl.h"
@@ -36,7 +38,7 @@ void gl_trace_frame();
 void hid_keyboard_event(uint32_t usage, bool down);  // platform/src/iokit.cpp
 }
 
-namespace ac2shell {
+namespace shell {
 
 std::atomic<uint64_t> g_frames{0};
 std::atomic<bool> g_keys_used{false};
@@ -46,9 +48,6 @@ Context* g_pump_context = nullptr;
 Mode g_mode;
 
 namespace {
-
-constexpr uint32_t kPadManagerSlot = 0x0278f9b0;  // -> the PadManagerNative* global
-constexpr uint32_t kSelectPad = 0x0023f250;       // void PadManagerNative::SelectPad(unsigned long)
 
 const uint8_t kHidUsage[128] = {
     0x04, 0x16, 0x07, 0x09, 0x0b, 0x0a, 0x1d, 0x1b, 0x06, 0x19, 0x64, 0x05, 0x14, 0x1a, 0x08, 0x15,  // 0x00
@@ -74,7 +73,7 @@ struct Mouse {
 Mouse g_mouse;
 
 void modifiers(Context& c, bool ctrl, bool alt, bool shift) {
-    scimitar::call_guest(c, kMacUpdateKeyModifiersState, {ctrl ? 1u : 0u, alt ? 1u : 0u, shift ? 1u : 0u});
+    scimitar::call_guest(c, game_functions().update_modifiers, {ctrl ? 1u : 0u, alt ? 1u : 0u, shift ? 1u : 0u});
 }
 
 // ---- scripted keys ----
@@ -111,7 +110,7 @@ void press_scripted_keys(Context& c) {
     const uint64_t now = g_frames.load();
     for (; next < keys.size() && keys[next].frame <= now; next++) {
         const uint16_t k = keys[next].code;
-        std::fprintf(stderr, "ac2: frame %llu: key %u\n", (unsigned long long)now, k);
+        game::log("frame %llu: key %u\n", (unsigned long long)now, k);
         if (k == kKeyF6) {
             toggle_stats();
             continue;
@@ -120,16 +119,16 @@ void press_scripted_keys(Context& c) {
             request_frame_dump();
             continue;
         }
-        if (k == 36) scimitar::call_guest(c, kMacHandleChar, {13u});
+        if (k == 36) scimitar::call_guest(c, game_functions().handle_char, {13u});
         modifiers(c, false, false, false);
-        scimitar::call_guest(c, kMacHandleKeyDown, {(uint32_t)k});
+        scimitar::call_guest(c, game_functions().handle_key_down, {(uint32_t)k});
         scimitar::hid_keyboard_event(hid_usage(k), true);
         g_keys_used = true;
         held.push_back({now + keys[next].hold, k});
     }
     for (size_t i = 0; i < held.size();)
         if (held[i].frame <= now) {
-            scimitar::call_guest(c, kMacHandleKeyUp, {(uint32_t)held[i].code});
+            scimitar::call_guest(c, game_functions().handle_key_up, {(uint32_t)held[i].code});
             scimitar::hid_keyboard_event(hid_usage(held[i].code), false);
             held.erase(held.begin() + i);
         } else {
@@ -211,7 +210,7 @@ std::string probe_gamepad() {
         GCController* p = first_gamepad();
         if (!p) return {};
         NSString* name = p.vendorName ?: @"Game Controller";
-        if (std::getenv("SCIMITAR_TRACE_INPUT")) std::fprintf(stderr, "ac2: controller \"%s\"\n", name.UTF8String);
+        if (std::getenv("SCIMITAR_TRACE_INPUT")) game::log("controller \"%s\"\n", name.UTF8String);
         return name.UTF8String;
     }
 }
@@ -236,7 +235,7 @@ bool poll_gamepad() {
     @autoreleasepool {
         GCController* pad = first_gamepad();
         if (std::getenv("SCIMITAR_TRACE_INPUT") && (pad != nil) != had_controller)
-            std::fprintf(stderr, "ac2: controller %s\n", pad ? "connected" : "disconnected");
+            game::log("controller %s\n", pad ? "connected" : "disconnected");
         had_controller = pad != nil;
         if (GCExtendedGamepad* g = pad.extendedGamepad) {
             // PlayStation controllers get the PS3 button art, all others the Xbox 360 one.
@@ -259,7 +258,7 @@ bool poll_gamepad() {
         }
     }
     for (; next < script.size() && script[next].frame <= now; next++) {
-        std::fprintf(stderr, "ac2: frame %llu: pad %s\n", (unsigned long long)now, script[next].control.c_str());
+        game::log("frame %llu: pad %s\n", (unsigned long long)now, script[next].control.c_str());
         held.push_back({now + script[next].hold, script[next].control});
     }
     for (size_t i = 0; i < held.size();)
@@ -272,8 +271,9 @@ bool poll_gamepad() {
 }
 
 // The game reads only its selected input (PadProxyMac: keyboard and mouse
-// profiles in slots 0-4, pads in 5-7, each slot 0x420 bytes from +0x54c: the
-// selected index, then per slot +0x554 the Pad, +0x558 its type, 2 for pads)
+// profiles in slots 0-4, pads in 5-7, each slot 0x420 bytes; at the game's
+// pad_proxy_selected (AC2 +0x54c) the selected index, then per slot +8 the Pad,
+// +12 its type, 2 for pads)
 // and selects a pad only from the options or at startup by the name saved in
 // Assassin2.ini. Here the pad is selected from the first frame on when there is
 // one, and whenever it is used; a key or a click goes back to the keyboard
@@ -284,15 +284,16 @@ void switch_input(Context& c, bool pad_used) {
     const bool keys_used = g_keys_used.exchange(false);
     if (g_frames.load() == 0) return;  // the game reads its saved choice before the first frame
     const scimitar::GuestMemory& m = *c.mem;
-    const uint32_t manager = m.read<uint32_t>(m.read<uint32_t>(kPadManagerSlot));
+    const uint32_t manager = m.read<uint32_t>(game_functions().pad_manager);
     const uint32_t data = manager ? m.read<uint32_t>(manager + 4) : 0;
     const uint32_t proxy = data ? m.read<uint32_t>(data) : 0;
     if (!proxy) return;
+    const uint32_t sel = game::kInfo.pad_proxy_selected;
     uint32_t pad_slot = 0;
     for (uint32_t k = 5; k < 8 && !pad_slot; k++)
-        if (m.read<uint32_t>(proxy + 0x554 + 0x420 * k) && m.read<uint32_t>(proxy + 0x558 + 0x420 * k) == 2) pad_slot = k;
+        if (m.read<uint32_t>(proxy + sel + 8 + 0x420 * k) && m.read<uint32_t>(proxy + sel + 12 + 0x420 * k) == 2) pad_slot = k;
     if (!pad_slot) return;
-    const uint32_t selected = m.read<uint32_t>(proxy + 0x54c);
+    const uint32_t selected = m.read<uint32_t>(proxy + sel);
     scimitar::set_gamepad_selected(selected == pad_slot);  // also follows choices made in the options
     uint32_t want = selected;
     if ((pad_used || !started) && selected != pad_slot) keyboard_slot = selected < 5 ? selected : 0, want = pad_slot;
@@ -300,12 +301,30 @@ void switch_input(Context& c, bool pad_used) {
     started = true;
     if (want == selected) return;
     if (std::getenv("SCIMITAR_TRACE_INPUT"))
-        std::fprintf(stderr, "ac2: input: %s (slot %u)\n", want == pad_slot ? "pad" : "keyboard and mouse", want);
-    scimitar::call_guest(c, kSelectPad, {manager, want});
+        game::log("input: %s (slot %u)\n", want == pad_slot ? "pad" : "keyboard and mouse", want);
+    scimitar::call_guest(c, game_functions().select_pad, {manager, want});
     scimitar::set_gamepad_selected(want == pad_slot);
 }
 
 }  // namespace
+
+const GameFunctions& game_functions() {
+    static const GameFunctions f = [] {
+        using scimitar::guest_symbol;
+        GameFunctions g;
+        g.handle_char = guest_symbol("_MacHandleChar");
+        g.update_modifiers = guest_symbol("_MacUpdateKeyModifiersState");
+        g.handle_key_down = guest_symbol("_MacHandleKeyDown");
+        g.handle_key_up = guest_symbol("_MacHandleKeyUp");
+        g.set_active = guest_symbol("_MacSetApplicationActive");
+        g.write_bindings = guest_symbol("__ZN8scimitar22MAC_WriteInputBindingsEv");
+        g.write_config = guest_symbol("__ZN8scimitar19MAC_WriteConfigFileEv");
+        g.select_pad = guest_symbol("__ZN8scimitar16PadManagerNative9SelectPadEm");
+        g.pad_manager = guest_symbol("__ZN8scimitar10PadManager13ms_PadManagerE");
+        return g;
+    }();
+    return f;
+}
 
 uint32_t hid_usage(uint16_t key) { return key < 128 ? kHidUsage[key] : 0; }
 
@@ -316,18 +335,27 @@ uint16_t mac_key(uint32_t usage) {
 }
 
 void key_down(Context& c, uint16_t key, uint16_t ch, bool ctrl, bool alt, bool shift, bool repeat) {
-    if (ch) scimitar::call_guest(c, kMacHandleChar, {(uint32_t)ch});
+    if (ch) scimitar::call_guest(c, game_functions().handle_char, {(uint32_t)ch});
     modifiers(c, ctrl, alt, shift);
-    scimitar::call_guest(c, kMacHandleKeyDown, {(uint32_t)key});
+    scimitar::call_guest(c, game_functions().handle_key_down, {(uint32_t)key});
     if (!repeat) scimitar::hid_keyboard_event(hid_usage(key), true);
     g_keys_used = true;
-    if (std::getenv("SCIMITAR_TRACE_INPUT")) std::fprintf(stderr, "ac2: key %u down\n", key);
+    if (std::getenv("SCIMITAR_TRACE_INPUT")) game::log("key %u down\n", key);
 }
 
 void key_up(Context& c, uint16_t key, bool ctrl, bool alt, bool shift) {
     modifiers(c, ctrl, alt, shift);
-    scimitar::call_guest(c, kMacHandleKeyUp, {(uint32_t)key});
+    scimitar::call_guest(c, game_functions().handle_key_up, {(uint32_t)key});
     scimitar::hid_keyboard_event(hid_usage(key), false);
+}
+
+void request_mode(bool fullscreen, int width, int height) {
+    g_mode.want_fullscreen = fullscreen;
+    g_mode.want_w = width;
+    g_mode.want_h = height;
+    g_mode.pending = true;
+    if (std::getenv("SCIMITAR_TRACE_GL"))
+        game::log("mode requested: %dx%d%s\n", width, height, fullscreen ? " full screen" : "");
 }
 
 void mouse_motion(float dx, float dy, float dz) {
@@ -382,13 +410,13 @@ void count_frame(const std::function<bool(int*, int*, std::vector<uint8_t>*)>& r
     static auto last = std::chrono::steady_clock::now();  // progress line timing
     static const uint64_t exit_frame = std::getenv("SCIMITAR_EXIT_FRAME") ? std::strtoull(std::getenv("SCIMITAR_EXIT_FRAME"), nullptr, 0) : 0;
     if (exit_frame && frames >= exit_frame) {
-        std::fprintf(stderr, "ac2: exiting after %llu frames (SCIMITAR_EXIT_FRAME)\n", (unsigned long long)frames);
+        game::log("exiting after %llu frames (SCIMITAR_EXIT_FRAME)\n", (unsigned long long)frames);
         std::_Exit(0);
     }
     scimitar::gl_frame_presented(frames);
     if (frames % 600 == 0) {
         const auto now = std::chrono::steady_clock::now();
-        std::fprintf(stderr, "ac2: %llu frames (%.0f fps)\n", (unsigned long long)frames,
+        game::log("%llu frames (%.0f fps)\n", (unsigned long long)frames,
                      600 / std::chrono::duration<double>(now - last).count());
         last = now;
         if (g_metal) scimitar::metal::trace_frame();
@@ -462,28 +490,28 @@ void quit() {
     if (quitting) return;
     quitting = true;
     if (g_pump_context) {
-        scimitar::call_guest(*g_pump_context, kMacWriteInputBindings, {});
-        scimitar::call_guest(*g_pump_context, kMacWriteConfigFile, {});
+        scimitar::call_guest(*g_pump_context, game_functions().write_bindings, {});
+        scimitar::call_guest(*g_pump_context, game_functions().write_config, {});
     }
     std::fflush(stdout);
-    std::fprintf(stderr, "ac2: quit\n");
+    game::log("quit\n");
     std::_Exit(0);
 }
 
-}  // namespace ac2shell
+}  // namespace shell
 
-namespace generated {
+namespace scimitar::overrides {
 
 using scimitar::arg32;
 using scimitar::Context;
 using scimitar::shim_return;
-using namespace ac2shell;
+using namespace shell;
 
 // void MacGetMouseState(float* dx, float* dy, float* dz, unsigned short max,
 //                       unsigned* buttons, unsigned* pressed, unsigned short* count)
 // Motion since the last call, and up to `max` button events (button number,
 // and 1 for a press).
-void f_000fefb0(Context& c) {
+void ov_MacGetMouseState(Context& c) {
     std::lock_guard<std::mutex> l(g_mouse.lock);
     c.mem->write<float>(arg32(c, 0), g_mouse.dx);
     c.mem->write<float>(arg32(c, 1), g_mouse.dy);
@@ -501,15 +529,9 @@ void f_000fefb0(Context& c) {
 }
 
 // void MacScheduleSwitchMode(bool fullscreen, int width, int height, int)
-void f_000fe370(Context& c) {
-    g_mode.want_fullscreen = arg32(c, 0) & 0xff;
-    g_mode.want_w = (int)arg32(c, 1);
-    g_mode.want_h = (int)arg32(c, 2);
-    g_mode.pending = true;
-    if (std::getenv("SCIMITAR_TRACE_GL"))
-        std::fprintf(stderr, "ac2: mode requested: %dx%d%s\n", g_mode.want_w, g_mode.want_h,
-                     g_mode.want_fullscreen ? " full screen" : "");
+void ov_MacScheduleSwitchMode(Context& c) {
+    request_mode(arg32(c, 0) & 0xff, (int)arg32(c, 1), (int)arg32(c, 2));
     shim_return(c, 0);
 }
 
-}  // namespace generated
+}  // namespace scimitar::overrides

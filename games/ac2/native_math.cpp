@@ -64,7 +64,7 @@ inline float hsum(f4 m) {
 
 }  // namespace
 
-namespace generated {
+namespace scimitar::overrides {
 
 using scimitar::arg32;
 using scimitar::shim_return;
@@ -73,7 +73,7 @@ using scimitar::shim_return;
 // const Vector4& max) at 0x00210110: the box's nearest corner to the plane
 // (min where the normal is positive, max where negative), then its farthest.
 // 2 if the nearest corner is in front (d > 0), else 3 if the farthest is, else 1.
-void f_00210110(scimitar::Context& c) {
+void ov__ZN8scimitar18CullPlaneAABBoxResERKN4Gear7Vector4IfEES4_S4_(scimitar::Context& c) {
     const f4 p = ld(c, arg32(c, 0)), lo = ld(c, arg32(c, 1)), hi = ld(c, arg32(c, 2));
     const float one = ldf(c, 0x01f3fb44);
     const f4 near = {0.0f > p.x ? hi.x : lo.x, 0.0f > p.y ? hi.y : lo.y, 0.0f > p.z ? hi.z : lo.z, one};
@@ -86,7 +86,7 @@ void f_00210110(scimitar::Context& c) {
 // Gear::Matrix44<float>& Gear::Matrix44<float>::operator*=(const Matrix44& b) at
 // 0x009ca830: this = b * this, row i = ((b.x a0 + b.y a1) + b.z a2) + b.w a3,
 // all of both read before any store (safe when they alias).
-void f_009ca830(scimitar::Context& c) {
+void ov__ZN4Gear8Matrix44IfEmLERKS1_(scimitar::Context& c) {
     const uint32_t ta = arg32(c, 0), tb = arg32(c, 1);
     const f4 a0 = ld(c, ta), a1 = ld(c, ta + 16), a2 = ld(c, ta + 32), a3 = ld(c, ta + 48);
     f4 r[4];
@@ -103,7 +103,7 @@ void f_009ca830(scimitar::Context& c) {
 // the original's SSE sequence, instruction for instruction (registers named
 // as there). Masks come from the game's data through pointers at 0x0278faf8,
 // 0x02790040 and 0x02790030; constants at 0x01f4bae0 and 0x01f4bad0.
-void f_009cae50(scimitar::Context& c) {
+void ov__ZNK4Gear11Quaternion4IfE8ToMatrixERNS_8Matrix44IfEE(scimitar::Context& c) {
     const uint32_t m = arg32(c, 1);
     f4 xmm0 = ld(c, arg32(c, 0));
     f4 xmm6 = ld(c, 0x01f4bae0);
@@ -164,7 +164,7 @@ void f_009cae50(scimitar::Context& c) {
 
 // bool scimitar::IsConstantEqual<Gear::Vector4<float>>(const Vector4&, const
 // Vector4&) at 0x00aee880: the four floats compared as bits.
-void f_00aee880(scimitar::Context& c) {
+void ov__ZN8scimitar15IsConstantEqualIN4Gear7Vector4IfEEEEbRKT_S6_(scimitar::Context& c) {
     const bool same = std::memcmp(c.mem->ptr(arg32(c, 0)), c.mem->ptr(arg32(c, 1)), 16) == 0;
     c.edx = same ? 1 : 0;
     shim_return(c, same ? 1 : 0);
@@ -173,7 +173,7 @@ void f_00aee880(scimitar::Context& c) {
 // void scimitar::IColor::ConvertFromFloat(const Vector4& v) at 0x00c09de0: each
 // component clamped (above the constant at 0x020335b0 -> it, below 0 -> 0,
 // NaN kept), scaled by the float at 0x0202d828, truncated to its low byte.
-void f_00c09de0(scimitar::Context& c) {
+void ov__ZN8scimitar6IColor16ConvertFromFloatERKN4Gear7Vector4IfEE(scimitar::Context& c) {
     const uint32_t self = arg32(c, 0);
     const f4 v = ld(c, arg32(c, 1));
     const f4 hi = ld(c, 0x020335b0);
@@ -189,4 +189,4 @@ void f_00c09de0(scimitar::Context& c) {
     shim_return(c, (uint32_t)last);
 }
 
-}  // namespace generated
+}  // namespace scimitar::overrides

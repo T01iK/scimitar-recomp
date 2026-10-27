@@ -1,0 +1,34 @@
+// What differs between the games the common port code (games/common) serves:
+// each game's directory defines its Info (games/<id>/game.cpp). Game code the
+// port calls or replaces is found by symbol name in the loaded image
+// (scimitar::guest_symbol), so the shells and overrides are the same for every
+// game; what cannot be found by name (structure offsets) is here.
+#pragma once
+#include <cstdint>
+
+namespace game {
+
+struct Info {
+    const char* id;           // "ac2": the executable's name, and the prefix of log lines
+    const char* title;        // "Assassin's Creed II": window title and menus
+    const char* app_env;      // environment variable naming the game's .app ("AC2_APP")
+    const char* app_name;     // the .app's name ("Assassin's Creed 2.app"; on iOS in Documents)
+    const char* default_app;  // where a Mac build finds it, relative to the working directory
+    const char* saves;        // save folder under ~/Library/Application Support/scimitar-recomp
+    // PadProxyMac: the selected slot's index; slots of 0x420 bytes follow
+    // with each slot's Pad* at +8 and its type (2 for pads) at +12.
+    uint32_t pad_proxy_selected;
+};
+
+// The game this executable is built for (games/<id>/game.cpp).
+extern const Info kInfo;
+
+// A line on stderr prefixed with the game's id ("ac2: ...").
+[[gnu::format(printf, 1, 2)]] void log(const char* fmt, ...);
+
+// The game's main, run on the guest main thread: loads the image, runs its
+// static initializers and main (games/common/main.cpp). On the Mac this is
+// main(); the iOS shell runs it on a thread of its own.
+int game_main(int argc, char** argv);
+
+}  // namespace game

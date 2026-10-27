@@ -23,4 +23,13 @@ struct LoadedImage {
 
 LoadedImage load_image(GuestMemory& mem, const std::string& path);
 
+// The image load_image loaded last (the game's), for lookups by name: game code
+// the port calls or replaces is found by its symbol, not a fixed address, so
+// the same shell serves every game built on the engine.
+const recomp::Image* loaded_image();
+// Address of a symbol of the loaded image; fatal if it has none.
+uint32_t guest_symbol(const char* name);
+// The same, or 0 when the image has no such symbol.
+uint32_t guest_symbol_or_0(const char* name);
+
 }  // namespace scimitar

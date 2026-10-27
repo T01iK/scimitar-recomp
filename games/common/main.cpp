@@ -1,32 +1,36 @@
-// The AC2 port's entry point: what dyld and crt1's start would do for the
-// original executable, natively. Loads the game's segments into guest memory,
-// runs its static initializers in order, then calls its main(argc, argv, envp,
-// apple) on a guest stack, and exits with its result.
+// The port's entry point, the same for every game: what dyld and crt1's start
+// would do for the original executable, natively. Loads the game's segments
+// into guest memory, runs its static initializers in order, then calls its
+// main(argc, argv, envp, apple) on a guest stack, and exits with its result.
 //
-//   ac2 [GAME.app] [game options...]
+//   ac2 [GAME.app] [game options...]      (or acb, ...: games/<id>/game.cpp)
 //
-// GAME.app defaults to ../steam_depot/33362_5/Assassin's Creed 2.app (or
-// $AC2_APP); on iOS to "Assassin's Creed 2.app" in the app's Documents folder,
-// where the shell (shell_ios.mm) runs this on a thread of its own. Imports the platform layer does not implement yet stop the run
-// with their name, caller and a guest backtrace.
+// GAME.app defaults to the game's default_app (or $<app_env>, e.g. AC2_APP); on
+// iOS to the .app in the app's Documents folder, where the shell
+// (shell_ios.mm) runs this on a thread of its own. Imports the platform layer
+// does not implement yet stop the run with their name, caller and a guest
+// backtrace.
 //
 // Game options (-godmode, -world Firenze, ...; docs/AC2_DEV_OPTIONS.md) are
 // parsed with the engine's own InitializeCommandLineOptions, which the retail
-// Mac build has but never calls.
+// Mac builds have but never call.
 
 #include <TargetConditionals.h>
 #include <crt_externs.h>
 #include <unistd.h>
 
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <string>
 #include <vector>
 
+#include "game.h"
 #include "scimitar/guest_heap.h"
 #include "scimitar/image_loader.h"
 #include "scimitar/imports.h"
+#include "scimitar/orbit.h"
 #include "scimitar/runtime.h"
 
 using namespace scimitar;
@@ -50,21 +54,37 @@ uint32_t guest_vector(GuestMemory& m, const std::vector<std::string>& v) {
 
 }  // namespace
 
+void game::log(const char* fmt, ...) {
+    char line[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    std::fprintf(stderr, "%s: %s", kInfo.id, line);
+}
+
 #if TARGET_OS_IPHONE
-int ac2_main(int argc, char** argv) {
-    const std::string default_app = std::string(std::getenv("HOME")) + "/Documents/Assassin's Creed 2.app";
+int game::game_main(int argc, char** argv) {
+    const std::string default_app = std::string(std::getenv("HOME")) + "/Documents/" + kInfo.app_name;
 #else
-int main(int argc, char** argv) {
-    const std::string default_app = "../steam_depot/33362_5/Assassin's Creed 2.app";
+int main(int argc, char** argv) { return game::game_main(argc, argv); }
+
+int game::game_main(int argc, char** argv) {
+    const std::string default_app = kInfo.default_app;
 #endif
-    std::string app = std::getenv("AC2_APP") ? std::getenv("AC2_APP") : default_app;
+    using game::kInfo;
+    std::string app = std::getenv(kInfo.app_env) ? std::getenv(kInfo.app_env) : default_app;
     int first_option = 1;
     if (argc > 1 && std::string(argv[1]).find(".app") != std::string::npos) app = argv[1], first_option = 2;
     const std::string binary = app + "/Contents/MacOS/scimitar_sf";
     if (access(binary.c_str(), R_OK) != 0) {
-        std::fprintf(stderr, "ac2: cannot read %s (pass the game's .app or set AC2_APP)\n", binary.c_str());
+        game::log("cannot read %s (pass the game's .app or set %s)\n", binary.c_str(), kInfo.app_env);
         return 2;
     }
+    // Each game's saves in a folder of its own (SCIMITAR_SAVE_DIR wins).
+    if (!std::getenv("SCIMITAR_SAVE_DIR") && std::getenv("HOME"))
+        orbit::set_save_directory(std::string(std::getenv("HOME")) +
+                                  "/Library/Application Support/scimitar-recomp/" + kInfo.saves);
 
     GuestMemory mem;
     LoadedImage image = load_image(mem, binary);
@@ -95,20 +115,20 @@ int main(int argc, char** argv) {
                 call_guest(c, mem.read<uint32_t>(a), {(uint32_t)args.size(), g_argv, g_envp, g_apple});
                 inits++;
             }
-    std::fprintf(stderr, "ac2: %zu static initializers ran\n", inits);
+    game::log("%zu static initializers ran\n", inits);
 
     // The engine's option parser takes the options as one string.
-    constexpr uint32_t kInitializeCommandLineOptions = 0x000f32a0;  // void (char*)
     if (args.size() > 1) {
         std::string line;
         for (size_t k = 1; k < args.size(); k++) line += (k > 1 ? " " : "") + args[k];
-        call_guest(c, kInitializeCommandLineOptions, {guest_string(mem, line)});
-        std::fprintf(stderr, "ac2: game options: %s\n", line.c_str());
+        // void scimitar::InitializeCommandLineOptions(char*)
+        call_guest(c, guest_symbol("__ZN8scimitar28InitializeCommandLineOptionsEPc"), {guest_string(mem, line)});
+        game::log("game options: %s\n", line.c_str());
     }
 
     const uint32_t main_fn = img.symbol("_main");
     if (!main_fn) fatal("no _main in %s", binary.c_str());
     const uint32_t r = call_guest(c, main_fn, {(uint32_t)args.size(), g_argv, g_envp, g_apple});
-    std::fprintf(stderr, "ac2: main returned %d\n", (int)r);
+    game::log("main returned %d\n", (int)r);
     return (int)r;
 }

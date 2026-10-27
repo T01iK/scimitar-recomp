@@ -185,7 +185,7 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
     add_test(NAME forge COMMAND forge_test "${AC2_APP}")
 
     # Saves through the game's own OrbitClient code with the local Orbit
-    # replacement (games/ac2/overrides.cpp replaces the launcher library loader).
+    # replacement (games/common/overrides.cpp replaces the launcher library loader).
     set(SAVES_GEN ${CMAKE_BINARY_DIR}/gen/saves.cpp)
     add_custom_command(
         OUTPUT ${SAVES_GEN}
@@ -205,7 +205,7 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
         DEPENDS scimitar-recomp "${AC2_BINARY}"
         COMMENT "Recompiling the game's save code (OrbitClient)"
         VERBATIM)
-    add_executable(saves_test tests/saves/saves_test.cpp games/ac2/overrides.cpp ${SAVES_GEN})
+    add_executable(saves_test tests/saves/saves_test.cpp games/common/overrides.cpp ${SAVES_GEN})
     target_link_libraries(saves_test PRIVATE scimitar_platform)
     # Shims must win over the generated weak fallbacks.
     target_link_options(saves_test PRIVATE "LINKER:-force_load,$<TARGET_FILE:scimitar_platform>")
@@ -265,65 +265,97 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
         endif()
     endif()
 
-    # The whole image (opt in: about 1 GB of C++, ~2 minutes on 10 cores at -O1).
-    option(SCIMITAR_FULL_IMAGE "Translate and compile every function of AC2" OFF)
-    if(SCIMITAR_FULL_IMAGE)
-        set(FULL_PARTS 64)
-        # The Mac shell functions games/ac2/shell.mm replaces.
-        set(AC2_SHELL_OVERRIDES)
-        foreach(fn MacApplicationInit MacCreateWindow MacInitializeOpenGL MacSetContextOpenGL
-                   MacUpdateOpenGL MacVSyncOpenGL MacApplicationLoop MacGetMouseState
-                   MacScheduleSwitchMode MacSwitchModeIfNeeded MacGetDisplayID)
-            list(APPEND AC2_SHELL_OVERRIDES --override _${fn})
-        endforeach()
-        # io_kit::Device's vendor, product and name, for the virtual game pad, and
-        # the platform name the UI gets, for its button art (overrides.cpp).
-        list(APPEND AC2_SHELL_OVERRIDES --override __ZNK6io_kit6Device8vendorIdEv
-             --override __ZNK6io_kit6Device9productIdEv --override __ZNK6io_kit6Device7productEv
-             --override __ZN8scimitar15GetPlatformNameENS_8PlatformE)
-        # Hot math of the render thread, native (native_math.cpp, tested by native_test).
-        foreach(fn __ZN8scimitar18CullPlaneAABBoxResERKN4Gear7Vector4IfEES4_S4_
-                   __ZN4Gear8Matrix44IfEmLERKS1_ __ZNK4Gear11Quaternion4IfE8ToMatrixERNS_8Matrix44IfEE
-                   __ZN8scimitar15IsConstantEqualIN4Gear7Vector4IfEEEEbRKT_S6_
-                   __ZN8scimitar6IColor16ConvertFromFloatERKN4Gear7Vector4IfEE)
-            list(APPEND AC2_SHELL_OVERRIDES --override ${fn})
-        endforeach()
-        set(FULL_GEN)
-        math(EXPR FULL_LAST "${FULL_PARTS} - 1")
-        foreach(k RANGE ${FULL_LAST})
-            list(APPEND FULL_GEN ${CMAKE_BINARY_DIR}/gen/full/ac2_${k}.cpp)
-        endforeach()
-        add_custom_command(
-            OUTPUT ${FULL_GEN}
-            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen/full
-            COMMAND scimitar-recomp --image "${AC2_BINARY}" --all --parts ${FULL_PARTS}
-                    --weak-imports --override __ZN2mg11orbitclient13LibraryLoader15PrivLoadLibraryEv
-                    ${AC2_SHELL_OVERRIDES}
-                    --out ${CMAKE_BINARY_DIR}/gen/full/ac2.cpp
-            DEPENDS scimitar-recomp "${AC2_BINARY}"
-            COMMENT "Translating every function of the local AC2 binary"
-            VERBATIM)
-        add_library(ac2_full STATIC ${FULL_GEN})
-        target_link_libraries(ac2_full PUBLIC scimitar_runtime)
-        # Optimization of the generated game code: the render thread spends most
-        # of its time there, so it pays to optimize, at the cost of build time.
-        set(SCIMITAR_GEN_OPT "-O2" CACHE STRING "Optimization flags for the translated game code")
-        separate_arguments(SCIMITAR_GEN_OPT_LIST UNIX_COMMAND "${SCIMITAR_GEN_OPT}")
-        set_source_files_properties(${FULL_GEN} PROPERTIES COMPILE_OPTIONS "${SCIMITAR_GEN_OPT_LIST}")
-
-        # The port: the whole game, the platform layer and the entry point.
-        add_executable(ac2 games/ac2/main.cpp games/ac2/overrides.cpp games/ac2/native_math.cpp games/ac2/shell.mm
-                       games/ac2/shell_common.mm)
-        find_library(COCOA_FW Cocoa REQUIRED)
-        set_source_files_properties(games/ac2/shell.mm games/ac2/shell_common.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-        find_library(GAMECONTROLLER_FW GameController REQUIRED)
-        target_link_libraries(ac2 PRIVATE scimitar_platform ${COCOA_FW} ${GAMECONTROLLER_FW}
-            "LINKER:-force_load,$<TARGET_FILE:ac2_full>"
-            "LINKER:-force_load,$<TARGET_FILE:scimitar_platform>")
-        add_dependencies(ac2 ac2_full)
-    endif()
 else()
     message(STATUS "AC2 not found at ${AC2_APP}: game-dependent tests skipped")
+endif()
+
+# The ports (opt in): every function of a game translated (about 1 GB of C++
+# per game, ~2 minutes on 10 cores at -O1) and linked with the platform layer,
+# the common entry point and shell (games/common) and the game's own sources.
+option(SCIMITAR_FULL_IMAGE "Build the ports: translate and compile every function of each game" OFF)
+set(SCIMITAR_GAMES "ac2;acb" CACHE STRING "The games SCIMITAR_FULL_IMAGE builds (those installed)")
+set(ACB_APP "${CMAKE_SOURCE_DIR}/../steam_depot/48193_15/Assassin's Creed Brotherhood.app"
+    CACHE PATH "Local Assassin's Creed Brotherhood.app (Mac)")
+# Optimization of the generated game code: the render thread spends most of
+# its time there, so it pays to optimize, at the cost of build time.
+set(SCIMITAR_GEN_OPT "-O2" CACHE STRING "Optimization flags for the translated game code")
+
+# The Mac shell functions games/common/shell.mm replaces in every game, and
+# the other common overrides (games/common/overrides.cpp): io_kit::Device's
+# vendor, product and name, for the virtual game pad, and the platform name
+# the UI gets, for its button art.
+set(SCIMITAR_SHELL_OVERRIDES)
+foreach(fn _MacApplicationInit _MacCreateWindow _MacInitializeOpenGL _MacSetContextOpenGL
+           _MacUpdateOpenGL _MacVSyncOpenGL _MacApplicationLoop _MacGetMouseState _MacGetDisplayID
+           __ZNK6io_kit6Device8vendorIdEv __ZNK6io_kit6Device9productIdEv __ZNK6io_kit6Device7productEv
+           __ZN8scimitar15GetPlatformNameENS_8PlatformE)
+    list(APPEND SCIMITAR_SHELL_OVERRIDES ${fn})
+endforeach()
+
+# scimitar_add_game(ID BINARY OVERRIDES symbol... SOURCES file...): the port
+# `ID` of the game executable BINARY: ID_full (the translated image, in
+# gen/full/ID_N.cpp) and the executable ID.
+function(scimitar_add_game id binary)
+    cmake_parse_arguments(G "" "" "OVERRIDES;SOURCES" ${ARGN})
+    set(parts 64)
+    set(overrides)
+    foreach(fn ${SCIMITAR_SHELL_OVERRIDES} ${G_OVERRIDES})
+        list(APPEND overrides --override ${fn})
+    endforeach()
+    set(gen)
+    math(EXPR last "${parts} - 1")
+    foreach(k RANGE ${last})
+        list(APPEND gen ${CMAKE_BINARY_DIR}/gen/full/${id}_${k}.cpp)
+    endforeach()
+    add_custom_command(
+        OUTPUT ${gen}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen/full
+        COMMAND scimitar-recomp --image "${binary}" --all --parts ${parts} --weak-imports ${overrides}
+                --out ${CMAKE_BINARY_DIR}/gen/full/${id}.cpp
+        DEPENDS scimitar-recomp "${binary}"
+        COMMENT "Translating every function of the local ${id} binary"
+        VERBATIM)
+    add_library(${id}_full STATIC ${gen})
+    target_link_libraries(${id}_full PUBLIC scimitar_runtime)
+    separate_arguments(opt UNIX_COMMAND "${SCIMITAR_GEN_OPT}")
+    set_source_files_properties(${gen} PROPERTIES COMPILE_OPTIONS "${opt}")
+
+    set(objc games/common/shell.mm games/common/shell_common.mm)
+    add_executable(${id} games/common/main.cpp games/common/overrides.cpp ${objc} ${G_SOURCES})
+    target_include_directories(${id} PRIVATE games/common)
+    set_source_files_properties(${objc} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    find_library(COCOA_FW Cocoa REQUIRED)
+    find_library(GAMECONTROLLER_FW GameController REQUIRED)
+    target_link_libraries(${id} PRIVATE scimitar_platform ${COCOA_FW} ${GAMECONTROLLER_FW}
+        "LINKER:-force_load,$<TARGET_FILE:${id}_full>"
+        "LINKER:-force_load,$<TARGET_FILE:scimitar_platform>")
+    add_dependencies(${id} ${id}_full)
+endfunction()
+
+if(SCIMITAR_FULL_IMAGE AND APPLE)
+    if("ac2" IN_LIST SCIMITAR_GAMES AND EXISTS "${AC2_BINARY}")
+        # AC2 links the Orbit client statically: its library loader installs the
+        # local Orbit. Hot math of the render thread, native (native_math.cpp,
+        # tested by native_test).
+        scimitar_add_game(ac2 "${AC2_BINARY}"
+            OVERRIDES _MacScheduleSwitchMode _MacSwitchModeIfNeeded
+                      __ZN2mg11orbitclient13LibraryLoader15PrivLoadLibraryEv
+                      __ZN8scimitar18CullPlaneAABBoxResERKN4Gear7Vector4IfEES4_S4_
+                      __ZN4Gear8Matrix44IfEmLERKS1_ __ZNK4Gear11Quaternion4IfE8ToMatrixERNS_8Matrix44IfEE
+                      __ZN8scimitar15IsConstantEqualIN4Gear7Vector4IfEEEEbRKT_S6_
+                      __ZN8scimitar6IColor16ConvertFromFloatERKN4Gear7Vector4IfEE
+            SOURCES games/ac2/game.cpp games/ac2/native_math.cpp)
+    endif()
+    set(ACB_BINARY "${ACB_APP}/Contents/MacOS/scimitar_sf")
+    if("acb" IN_LIST SCIMITAR_GAMES AND EXISTS "${ACB_BINARY}")
+        # Brotherhood switches modes at once (MacSwitchModeOpenGL), locks the
+        # view's focus around drawing, and launches its multiplayer executable,
+        # the launcher's updater and other bundles (none are started here).
+        scimitar_add_game(acb "${ACB_BINARY}"
+            OVERRIDES _MacSwitchModeOpenGL _MacLockFocusIfCanDraw _MacUnlockFocus _MacLaunchExecutable
+                      _MacCheckUpdaterLaunch _MacLaunchBundle
+            SOURCES games/acb/game.cpp)
+    endif()
 endif()
 
 # Regenerates tests/lzo/vectors from liblzo2 (optional; vectors are committed).

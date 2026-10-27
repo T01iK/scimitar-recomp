@@ -1,10 +1,10 @@
 # AC2 on iOS (iPhone, iPad)
 
 The same port as on the Mac: the translated game, the platform layer and the
-Metal backend, built for iOS, with a UIKit shell (`games/ac2/shell_ios.mm`) in
+Metal backend, built for iOS, with a UIKit shell (`games/common/shell_ios.mm`) in
 place of the AppKit one. What the two shells share (game pads, scripted input,
 mouse state, frame bookkeeping, the F6 statistics) is in
-`games/ac2/shell_common.mm`.
+`games/common/shell_common.mm`.
 
 What differs from the Mac:
 

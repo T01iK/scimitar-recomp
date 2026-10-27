@@ -22,13 +22,13 @@
 #include "scimitar/image_loader.h"
 #include "scimitar/runtime.h"
 
-namespace generated {
-void f_00210110(scimitar::Context& c);  // CullPlaneAABBoxRes
-void f_009ca830(scimitar::Context& c);  // Matrix44::operator*=
-void f_009cae50(scimitar::Context& c);  // Quaternion4::ToMatrix
-void f_00aee880(scimitar::Context& c);  // IsConstantEqual<Vector4>
-void f_00c09de0(scimitar::Context& c);  // IColor::ConvertFromFloat
-}  // namespace generated
+namespace scimitar::overrides {
+void ov__ZN8scimitar18CullPlaneAABBoxResERKN4Gear7Vector4IfEES4_S4_(scimitar::Context& c);  // CullPlaneAABBoxRes
+void ov__ZN4Gear8Matrix44IfEmLERKS1_(scimitar::Context& c);  // Matrix44::operator*=
+void ov__ZNK4Gear11Quaternion4IfE8ToMatrixERNS_8Matrix44IfEE(scimitar::Context& c);  // Quaternion4::ToMatrix
+void ov__ZN8scimitar15IsConstantEqualIN4Gear7Vector4IfEEEEbRKT_S6_(scimitar::Context& c);  // IsConstantEqual<Vector4>
+void ov__ZN8scimitar6IColor16ConvertFromFloatERKN4Gear7Vector4IfEE(scimitar::Context& c);  // IColor::ConvertFromFloat
+}  // namespace scimitar::overrides
 
 using namespace scimitar;
 
@@ -143,7 +143,7 @@ void put_vec(Machine& m, uint32_t a, Rng& r) {
 std::vector<Case> cases() {
     const uint32_t A = kScratch, B = kScratch + 0x100, C = kScratch + 0x200;
     return {
-        {"CullPlaneAABBoxRes", 0x00210110, generated::f_00210110,
+        {"CullPlaneAABBoxRes", 0x00210110, scimitar::overrides::ov__ZN8scimitar18CullPlaneAABBoxResERKN4Gear7Vector4IfEES4_S4_,
          [=](Machine& m, Rng& r) {
              put_vec(m, A, r), put_vec(m, B, r), put_vec(m, C, r);
              if (r.below(2))  // an ordinary box and plane
@@ -154,12 +154,12 @@ std::vector<Case> cases() {
                  }
              return std::vector<uint32_t>{A, B, C};
          }},
-        {"Matrix44::operator*=", 0x009ca830, generated::f_009ca830,
+        {"Matrix44::operator*=", 0x009ca830, scimitar::overrides::ov__ZN4Gear8Matrix44IfEmLERKS1_,
          [=](Machine& m, Rng& r) {
              for (int k = 0; k < 4; k++) put_vec(m, A + 16 * k, r), put_vec(m, B + 16 * k, r);
              return std::vector<uint32_t>{A, r.below(4) == 0 ? A : B};  // sometimes m *= m
          }},
-        {"Quaternion4::ToMatrix", 0x009cae50, generated::f_009cae50,
+        {"Quaternion4::ToMatrix", 0x009cae50, scimitar::overrides::ov__ZNK4Gear11Quaternion4IfE8ToMatrixERNS_8Matrix44IfEE,
          [=](Machine& m, Rng& r) {
              put_vec(m, A, r);
              for (int k = 0; k < 4; k++) put_vec(m, B + 16 * k, r);
@@ -170,7 +170,7 @@ std::vector<Case> cases() {
              }
              return std::vector<uint32_t>{A, B};
          }},
-        {"IsConstantEqual<Vector4>", 0x00aee880, generated::f_00aee880,
+        {"IsConstantEqual<Vector4>", 0x00aee880, scimitar::overrides::ov__ZN8scimitar15IsConstantEqualIN4Gear7Vector4IfEEEEbRKT_S6_,
          [=](Machine& m, Rng& r) {
              put_vec(m, A, r), put_vec(m, B, r);
              if (r.below(2)) {
@@ -179,7 +179,7 @@ std::vector<Case> cases() {
              }
              return std::vector<uint32_t>{A, B};
          }},
-        {"IColor::ConvertFromFloat", 0x00c09de0, generated::f_00c09de0,
+        {"IColor::ConvertFromFloat", 0x00c09de0, scimitar::overrides::ov__ZN8scimitar6IColor16ConvertFromFloatERKN4Gear7Vector4IfEE,
          [=](Machine& m, Rng& r) {
              m.mem().write<uint32_t>(C, (uint32_t)r.next());
              put_vec(m, A, r);

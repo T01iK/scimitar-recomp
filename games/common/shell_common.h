@@ -1,4 +1,4 @@
-// What the AC2 port's two shells share (shell_common.mm): the game's input and
+// What the port's two shells share (shell_common.mm): the game's input and
 // shell functions, scripted input for unattended runs, game pads, the mouse
 // state the game asks for, mode requests, frame bookkeeping and quitting. The
 // Mac shell (shell.mm: AppKit, GL or Metal) and the iOS shell (shell_ios.mm:
@@ -12,18 +12,23 @@
 
 #include "scimitar/runtime.h"
 
-namespace ac2shell {
+namespace shell {
 
 using scimitar::Context;
 
-// The game's input and shell functions (AC2 1.0.1 addresses).
-constexpr uint32_t kMacHandleChar = 0x000ee540;              // void MacHandleChar(unsigned short)
-constexpr uint32_t kMacUpdateKeyModifiersState = 0x000ee4a0;  // void (bool ctrl, bool alt, bool shift)
-constexpr uint32_t kMacHandleKeyDown = 0x000ee530;           // void MacHandleKeyDown(unsigned short)
-constexpr uint32_t kMacHandleKeyUp = 0x000ee490;             // void MacHandleKeyUp(unsigned short)
-constexpr uint32_t kMacSetApplicationActive = 0x000eea50;    // void MacSetApplicationActive(bool)
-constexpr uint32_t kMacWriteInputBindings = 0x000f0800;      // void scimitar::MAC_WriteInputBindings()
-constexpr uint32_t kMacWriteConfigFile = 0x000ee460;         // void scimitar::MAC_WriteConfigFile()
+// The game's input and shell functions, found by symbol in the loaded image.
+struct GameFunctions {
+    uint32_t handle_char;       // void MacHandleChar(unsigned short)
+    uint32_t update_modifiers;  // void MacUpdateKeyModifiersState(bool ctrl, bool alt, bool shift)
+    uint32_t handle_key_down;   // void MacHandleKeyDown(unsigned short)
+    uint32_t handle_key_up;     // void MacHandleKeyUp(unsigned short)
+    uint32_t set_active;        // void MacSetApplicationActive(bool)
+    uint32_t write_bindings;    // void scimitar::MAC_WriteInputBindings()
+    uint32_t write_config;      // void scimitar::MAC_WriteConfigFile()
+    uint32_t select_pad;        // void scimitar::PadManagerNative::SelectPad(unsigned long)
+    uint32_t pad_manager;       // scimitar::PadManager::ms_PadManager (the PadManager*)
+};
+const GameFunctions& game_functions();
 
 constexpr uint16_t kKeyF6 = 97;    // the statistics overlay (not passed to the game)
 constexpr uint16_t kKeyF13 = 105;  // Metal: dump the next frame (platform/src/metal/dump.mm)
@@ -61,6 +66,9 @@ struct Mode {
     bool pending = false;
 };
 extern Mode g_mode;
+// A mode the game asked for (MacScheduleSwitchMode, MacSwitchModeOpenGL); the
+// shell applies it at its switch_mode_if_needed.
+void request_mode(bool fullscreen, int width, int height);
 
 // MacUpdateOpenGL's bookkeeping before presenting: the frame count,
 // SCIMITAR_BENCH, SCIMITAR_EXIT_FRAME, progress lines, and SCIMITAR_SCREENSHOT
@@ -81,4 +89,4 @@ void quit();
 void toggle_stats();
 void show_notice(const char* text, double seconds);
 
-}  // namespace ac2shell
+}  // namespace shell

@@ -1,4 +1,4 @@
-// The AC2 port's Mac shell, natively: replaces the game's Mac* functions
+// The port's Mac shell, natively: replaces the game's Mac* functions
 // (scimitar-recomp --override), which in the original drive AppKit through an
 // ACApplicationDelegate, a CustomOpenGLView and an NSTimer. Here the window,
 // the OpenGL context and the event loop are host Cocoa objects, and events go
@@ -52,6 +52,7 @@
 #include <pthread.h>
 #include <sys/resource.h>
 
+#include "game.h"
 #include "shell_common.h"
 #include "scimitar/guest_heap.h"
 #include "scimitar/metal_gl.h"
@@ -85,18 +86,18 @@ void scimitar_layout_gl_view();  // below
 @end
 @implementation ScimitarDelegate
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
-    ac2shell::quit();
+    shell::quit();
     return NSTerminateCancel;
 }
 - (BOOL)windowShouldClose:(NSWindow*)sender {
-    ac2shell::quit();
+    shell::quit();
     return NO;
 }
 @end
 
 namespace {
 
-using namespace ac2shell;
+using namespace shell;
 
 struct Shell {
     NSWindow* window = nil;
@@ -178,7 +179,7 @@ void update_stats(bool force = false) {
 }  // namespace
 
 // A message at the bottom left of the game picture for a few seconds (main thread).
-void ac2shell::show_notice(const char* text, double seconds) {
+void shell::show_notice(const char* text, double seconds) {
     if (!g.window || !g.view) return;
     if (!g.notice) {
         g.notice = [NSTextField labelWithString:@""];
@@ -208,7 +209,7 @@ void update_notice() {
 
 }  // namespace
 
-void ac2shell::toggle_stats() {
+void shell::toggle_stats() {
     if (!g.window) return;
     if (!g.stats) {
         g.stats = [NSTextField labelWithString:@""];
@@ -259,8 +260,8 @@ void track_activation(Context& c) {
     if (active == last) return;
     last = active;
     if (std::getenv("SCIMITAR_TRACE_INPUT"))
-        std::fprintf(stderr, "ac2: application %s\n", active ? "active" : "inactive");
-    scimitar::call_guest(c, kMacSetApplicationActive, {(uint32_t)active});
+        game::log("application %s\n", active ? "active" : "inactive");
+    scimitar::call_guest(c, game_functions().set_active, {(uint32_t)active});
 }
 
 void pump(Context& c) {
@@ -328,7 +329,7 @@ void pump(Context& c) {
                 case 55: case 54: flag = NSEventModifierFlagCommand; break;
                 }
                 if (flag) scimitar::hid_keyboard_event(hid_usage(e.keyCode), (e.modifierFlags & flag) != 0);
-                scimitar::call_guest(c, kMacUpdateKeyModifiersState, {ctrl(e) ? 1u : 0u, alt(e) ? 1u : 0u, shift(e) ? 1u : 0u});
+                scimitar::call_guest(c, game_functions().update_modifiers, {ctrl(e) ? 1u : 0u, alt(e) ? 1u : 0u, shift(e) ? 1u : 0u});
                 break;
             }
             case NSEventTypeMouseMoved:
@@ -386,14 +387,18 @@ void scimitar_layout_gl_view() {
     }
 }
 
-namespace generated {
+namespace {
+void switch_mode_if_needed();  // below
+}
+
+namespace scimitar::overrides {
 
 using scimitar::arg32;
 using scimitar::shim_return;
-using namespace ac2shell;
+using namespace shell;
 
 // void MacApplicationInit(void): the application, its menu, launching.
-void f_000fdd70(Context& c) {
+void ov_MacApplicationInit(Context& c) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:g_hidden ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
@@ -406,7 +411,8 @@ void f_000fdd70(Context& c) {
         NSMenuItem* app = [[NSMenuItem alloc] init];
         [bar addItem:app];
         NSMenu* menu = [[NSMenu alloc] init];
-        [menu addItemWithTitle:@"Quit Assassin's Creed II" action:@selector(terminate:) keyEquivalent:@"q"];
+        [menu addItemWithTitle:[@"Quit " stringByAppendingString:@(game::kInfo.title)] action:@selector(terminate:)
+                 keyEquivalent:@"q"];
         app.submenu = menu;
         NSMenuItem* view = [[NSMenuItem alloc] init];
         [bar addItem:view];
@@ -428,14 +434,14 @@ void f_000fdd70(Context& c) {
 }
 
 // NSWindow* MacCreateWindow(void): an 800x600 titled window, as the original.
-void f_000fe030(Context& c) {
+void ov_MacCreateWindow(Context& c) {
     @autoreleasepool {
         g.window = [[ScimitarWindow alloc] initWithContentRect:NSMakeRect(150, 100, 800, 600)
                                                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                                          NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
                                                  backing:NSBackingStoreBuffered
                                                    defer:NO];
-        g.window.title = @"Assassin's Creed II";
+        g.window.title = @(game::kInfo.title);
         g.window.acceptsMouseMovedEvents = YES;
         g.window.backgroundColor = NSColor.blackColor;
         g.window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
@@ -446,9 +452,9 @@ void f_000fe030(Context& c) {
         if (std::getenv("SCIMITAR_VERBOSE")) {
             NSNotificationCenter* nc = NSNotificationCenter.defaultCenter;
             [nc addObserverForName:NSWindowDidEnterFullScreenNotification object:g.window queue:nil
-                        usingBlock:^(NSNotification*) { std::fprintf(stderr, "ac2: entered full screen\n"); }];
+                        usingBlock:^(NSNotification*) { game::log("entered full screen\n"); }];
             [nc addObserverForName:NSWindowDidExitFullScreenNotification object:g.window queue:nil
-                        usingBlock:^(NSNotification*) { std::fprintf(stderr, "ac2: left full screen\n"); }];
+                        usingBlock:^(NSNotification*) { game::log("left full screen\n"); }];
         }
         [g.window center];
         if (g_hidden) {
@@ -467,7 +473,7 @@ void f_000fe030(Context& c) {
 // void MacInitializeOpenGL(NSWindow*): the game's pixel format (double
 // buffered, 32-bit colour, 24-bit depth, 8-bit stencil) on the legacy
 // profile, whose GL 2.1 runs the game's ARB programs.
-void f_000fe140(Context& c) {
+void ov_MacInitializeOpenGL(Context& c) {
     if (g_metal) {
         @autoreleasepool {
             CAMetalLayer* layer = [CAMetalLayer layer];
@@ -494,7 +500,7 @@ void f_000fe140(Context& c) {
 }
 
 // void MacSetContextOpenGL(void): makes the context current on this thread.
-void f_000fe310(Context& c) {
+void ov_MacSetContextOpenGL(Context& c) {
     if (g_metal) return shim_return(c, 0);
     if (!t_holds_gl && !NSThread.isMainThread) g_gl_frame.lock(), t_holds_gl = true;
     [g.gl makeCurrentContext];
@@ -502,7 +508,7 @@ void f_000fe310(Context& c) {
 }
 
 // void MacUpdateOpenGL(void): presents the frame (and counts it, shell_common.mm).
-void f_000fe590(Context& c) {
+void ov_MacUpdateOpenGL(Context& c) {
     count_frame([](int* w, int* h, std::vector<uint8_t>* px) {
         if (g_metal) return scimitar::metal::read_default(w, h, px);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -528,7 +534,7 @@ void f_000fe590(Context& c) {
 }
 
 // void MacVSyncOpenGL(NSWindow*, bool on)
-void f_000fe600(Context& c) {
+void ov_MacVSyncOpenGL(Context& c) {
     const GLint interval = (arg32(c, 1) & 0xff) ? 1 : 0;
     if (g_metal) {
         scimitar::metal::set_vsync(interval != 0);
@@ -540,14 +546,38 @@ void f_000fe600(Context& c) {
 
 // void MacApplicationLoop(void): handles pending events, as the original's
 // run loop pass with its heartbeat timer did.
-void f_000fdf80(Context& c) {
+void ov_MacApplicationLoop(Context& c) {
     pump(c);
     shim_return(c, 0);
 }
 
 // void MacSwitchModeIfNeeded(void), on the render thread: the GL surface takes
 // the mode's size at once, the window follows on the main thread.
-void f_000fe3a0(Context& c) {
+void ov_MacSwitchModeIfNeeded(Context& c) {
+    switch_mode_if_needed();
+    shim_return(c, 0);
+}
+
+// void MacSwitchModeOpenGL(bool fullscreen, int width, int height, int refresh)
+// (Brotherhood, in place of AC2's MacScheduleSwitchMode and
+// MacSwitchModeIfNeeded): requests and applies the mode at once.
+void ov_MacSwitchModeOpenGL(Context& c) {
+    request_mode(arg32(c, 0) & 0xff, (int)arg32(c, 1), (int)arg32(c, 2));
+    switch_mode_if_needed();
+    shim_return(c, 0);
+}
+
+// bool MacLockFocusIfCanDraw(void), void MacUnlockFocus(void) (Brotherhood):
+// the original locked the view's focus around drawing; the context or the
+// Metal layer is always ready here.
+void ov_MacLockFocusIfCanDraw(Context& c) { shim_return(c, 1); }
+void ov_MacUnlockFocus(Context& c) { shim_return(c, 0); }
+
+}  // namespace scimitar::overrides
+
+namespace {
+
+void switch_mode_if_needed() {
     Mode& m = g_mode;
     if (m.pending && m.want_w > 0 && m.want_h > 0) {
         static const bool windowed = std::getenv("SCIMITAR_WINDOWED") != nullptr;
@@ -569,10 +599,13 @@ void f_000fe3a0(Context& c) {
         m.have_w = m.want_w, m.have_h = m.want_h;
     }
     m.pending = false;
-    shim_return(c, 0);
 }
 
-// CGDirectDisplayID MacGetDisplayID(void)
-void f_000fd8e0(Context& c) { shim_return(c, CGMainDisplayID()); }
+}  // namespace
 
-}  // namespace generated
+namespace scimitar::overrides {
+
+// CGDirectDisplayID MacGetDisplayID(void)
+void ov_MacGetDisplayID(Context& c) { shim_return(c, CGMainDisplayID()); }
+
+}  // namespace scimitar::overrides

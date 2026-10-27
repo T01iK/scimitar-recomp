@@ -39,9 +39,10 @@ set(SCIMITAR_GEN_OPT "-O2" CACHE STRING "Optimization flags for the translated g
 separate_arguments(SCIMITAR_GEN_OPT_LIST UNIX_COMMAND "${SCIMITAR_GEN_OPT}")
 set_source_files_properties(${AC2_GEN_SOURCES} PROPERTIES COMPILE_OPTIONS "${SCIMITAR_GEN_OPT_LIST}")
 
-add_executable(ac2 MACOSX_BUNDLE games/ac2/main.cpp games/ac2/overrides.cpp games/ac2/native_math.cpp
-               games/ac2/shell_ios.mm games/ac2/shell_common.mm)
-set_source_files_properties(games/ac2/shell_ios.mm games/ac2/shell_common.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+add_executable(ac2 MACOSX_BUNDLE games/common/main.cpp games/common/overrides.cpp games/ac2/game.cpp
+               games/ac2/native_math.cpp games/common/shell_ios.mm games/common/shell_common.mm)
+target_include_directories(ac2 PRIVATE games/common)
+set_source_files_properties(games/common/shell_ios.mm games/common/shell_common.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
     set(AC2_PLATFORM iPhoneSimulator)
 else()
