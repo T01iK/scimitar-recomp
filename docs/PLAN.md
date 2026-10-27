@@ -254,6 +254,12 @@ GL stays the default until the Metal path has been checked further.
 
 ## Open questions
 
+- Which AC2 executable to target: ours (`afcbbbf8…`) is not the one Steam's current
+  manifest ships (`f7177dd82e…`, 13 MB smaller, not yet examined). See
+  [MAC_RELEASES.md](MAC_RELEASES.md).
+- Uplay reward unlocks: whether AC2 asks for them through the Orbit calls the port
+  already answers.
+
 - AC2 file data starts with a 0 word; `DecompressBuffer` treats it as "nothing to
   decompress", yet `CreateBigFileBinStream` and `BigFileBinStream::SwitchStream` call it
   with such data. Find the path the shipped game actually uses (streaming, prefetch, or

@@ -18,7 +18,9 @@
 ## Target binaries (reference facts)
 - AC2 `scimitar_sf`: i386 Mach-O, SHA-1 `afcbbbf8046c47561b2a5a0574a11703071f15e5`,
   308,449 symbols, `__text` 0x1f3cb40 bytes, 593 imports, fixed load address (not PIE).
-- ACB `scimitar_sf`: i386 Mach-O, 407,423 symbols, `__text` 0x2204358 bytes.
+  Not the executable Steam ships today (see docs/MAC_RELEASES.md); the data files are.
+- ACB `scimitar_sf`: i386 Mach-O, SHA-1 `380d23b7d0bea1e71ed9d65a1ff230e0894bb310`,
+  407,423 symbols, `__text` 0x2204358 bytes. Matches Steam's only ACB Mac manifest.
 - Compiler: Apple GCC 4.0/4.2 era, frame pointers kept, mostly SSE floating point.
 
 ## Conventions

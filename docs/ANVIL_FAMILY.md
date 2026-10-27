@@ -29,9 +29,10 @@ Outside the repository, next to it:
 | Game | Platform | Executable | Notes |
 |---|---|---|---|
 | AC1 | Windows (Ubisoft Connect) | `AssassinsCreed_Dx9.exe`, `AssassinsCreed_Dx10.exe` | Scimitar; D3D9 and D3D10 builds |
-| AC2 | Mac (Steam 33362) | `scimitar_sf` | this project's target |
+| AC2 | Mac (Steam 33362) | `scimitar_sf` | this project's target (an older executable than Steam's current one, see [MAC_RELEASES.md](MAC_RELEASES.md)) |
 | AC2 | Windows (Ubisoft Connect) | `AssassinsCreedIIGame.exe` | `AssassinsCreedII.exe` is a small launcher |
 | ACB | Mac (Steam 48193) | `scimitar_sf`, `acbmp_sf` (multiplayer) | newer Anvil revision; closest relative of ACR |
+| ACB | Windows (Ubisoft Connect) | `ACBSP.exe` | single player only; `AssassinsCreedBrotherhood.exe` is a small launcher |
 | ACR | Windows (Steam 201870) | `ACRSP.exe` | single player |
 | Prince of Persia (2008) | Windows (GOG) | `Prince of Persia.exe` | Scimitar; includes the Russian audio |
 
@@ -50,6 +51,12 @@ Outside the repository, next to it:
   (2,899 `CTAB` constant tables in `DataPC.forge`, none on Mac).
 - **Mac archives are 30–120% larger** (`DataMAC.forge` 372 MB against 171 MB). The
   weaker LZO1X_1 compression is the likely main cause; not measured.
+- **ACB is the same story.** Mac and PC ship the same 28 archives (the Mac build adds
+  a 1.8 MB `_Ext` companion for each, plus `multi/` for multiplayer), container
+  version 25 on both. Mac has ARB programs (23k markers in `DataMAC.forge`), PC D3D9
+  bytecode (7,432 `CTAB`). ACB Mac blocks use type 1 (LZO1X_999) where AC2 Mac used
+  type 0, and PC uses type 2 (LZO2A) for both games. `DataMAC.forge` is 525 MB
+  against 429 MB on PC.
 - **Locales differ**: AC2 Mac has Russian (text, subtitles and a `sounds_rus.pck`
   voice pack, as ACB Mac does); this AC2 PC copy has no Russian, but Chinese, Korean
   and Polish text instead.
@@ -60,20 +67,20 @@ already have their own data.
 
 ## Executables compared
 
-| | AC2 Mac | ACB Mac | AC2 PC | ACR PC | AC1 PC (Dx9) | PoP 2008 PC |
-|---|---|---|---|---|---|---|
-| Compiler | Apple GCC 4.x | Apple GCC 4.x | MSVC | MSVC | MSVC | MSVC |
-| Symbols | 308k | 407k | none (PDB not shipped) | none | none | none |
-| RTTI type names | n/a (symbols) | n/a (symbols) | ~700, mostly libraries | ~300 | 4,323, of which 2,582 `scimitar` | 383, none `scimitar` |
-| Base relocations | n/a (not PIE) | n/a (not PIE) | yes (1.4 MB) | yes (1.8 MB) | none | none |
-| Instructions (linear sweep) | 8.9M | 9.8M | 10.7M | 13.4M | 9.9M | 3.4M |
-| x87 | 0.1% | 0.2% | 1.6% | 1.2% | 1.6% | 2.4% |
-| `fs:` accesses (SEH frames, TLS) | 7 | 12 | 82,512 | 106,409 | 46,844 | 2,632 |
-| `ret imm` (stdcall/thiscall) | 1,883 | 2,081 | 132,303 | 175,362 | 76,904 | 32,425 |
-| Graphics | OpenGL + ARB | OpenGL + ARB | D3D9 (`d3dx9_42`) | D3D9 (`d3dx9_43`) | D3D9 or D3D10 | D3D9 (`d3dx9_39`) |
-| Input | IOKit HID | IOKit HID | DirectInput 8, XInput 1.3 | same | same | same |
-| Saves / launcher | Orbit, 22 `MgOrbitdll*` C exports | Orbit, 21 `OrbitClient` C++ methods from a linked `libubiorbitapi_r2_loader.dylib` | — | Orbit, 22 `OrbitClient` C++ methods; `upc_r1_loader` (8) | `uplay32` (1) | — |
-| Packing / DRM | — | — (code-signed) | none found | none found | none found (an extra `.nidata` section) | none found in the game |
+| | AC2 Mac | ACB Mac | AC2 PC | ACB PC | ACR PC | AC1 PC (Dx9) | PoP 2008 PC |
+|---|---|---|---|---|---|---|---|
+| Compiler | Apple GCC 4.x | Apple GCC 4.x | MSVC | MSVC | MSVC | MSVC | MSVC |
+| Symbols | 308k | 407k | none (PDB not shipped) | none | none | none | none |
+| RTTI type names | n/a (symbols) | n/a (symbols) | ~700, mostly libraries | 615, none `scimitar` | ~300 | 4,323, of which 2,582 `scimitar` | 383, none `scimitar` |
+| Base relocations | n/a (not PIE) | n/a (not PIE) | yes (1.4 MB) | yes (1.8 MB) | yes (1.8 MB) | none | none |
+| Instructions (linear sweep) | 8.9M | 9.8M | 10.7M | 13.6M | 13.4M | 9.9M | 3.4M |
+| x87 | 0.1% | 0.2% | 1.6% | 1.1% | 1.2% | 1.6% | 2.4% |
+| `fs:` accesses (SEH frames, TLS) | 7 | 12 | 82,512 | 108,850 | 106,409 | 46,844 | 2,632 |
+| `ret imm` (stdcall/thiscall) | 1,883 | 2,081 | 132,303 | 167,822 | 175,362 | 76,904 | 32,425 |
+| Graphics | OpenGL + ARB | OpenGL + ARB | D3D9 (`d3dx9_42`) | D3D9 (`d3dx9_42`) | D3D9 (`d3dx9_43`) | D3D9 or D3D10 | D3D9 (`d3dx9_39`) |
+| Input | IOKit HID | IOKit HID | DirectInput 8, XInput 1.3 | same | same | same | same |
+| Saves / launcher | Orbit, 22 `MgOrbitdll*` C exports | Orbit, 21 `OrbitClient` C++ methods from a linked `libubiorbitapi_r2_loader.dylib` | — | no Orbit; Uplay R1 (`upc_r1_loader`, 8 `UPLAY_*`: start, events, product list) | Orbit, 22 `OrbitClient` C++ methods; `upc_r1_loader` (8) | `uplay32` (1) | — |
+| Packing / DRM | — | — (code-signed) | none found | none found | none found | none found (an extra `.nidata` section) | none found in the game |
 
 Census counts are approximate: a linear sweep also decodes data embedded in `.text`.
 
@@ -85,6 +92,14 @@ a direct link to `libubiorbitapi_r2_loader.dylib` in `Contents/Frameworks`. Wher
 methods: the same API ACR imports on Windows (22 there, 21 here). A replacement
 written for ACB's Orbit therefore covers ACR's too, apart from the calling
 convention.
+
+ACB PC is the Ubisoft Connect re-release: `ACBSP.exe` (PDB path
+`F:\Projects\ACB\assassin\pc-rome\main\…\scimitar_f.pdb`) imports no Orbit at all.
+Its only Ubisoft link is Uplay R1 (`UPLAY_Start`, `UPLAY_Update`, `UPLAY_Quit`,
+`UPLAY_GetNextEvent`, two overlapped-operation calls and
+`UPLAY_PRODUCT_GetProductList`/`ReleaseProductList`, i.e. ownership and DLC). There is
+no multiplayer executable or `multi/` data. The Mac build's Orbit save calls have
+no counterpart here, so saves are presumably plain files.
 
 Main imports: AC2 PC has KERNEL32 184, WS2_32 41, USER32 35, `binkw32` 16, plus a few
 each from ADVAPI32, SHELL32, dbghelp, WININET, WINMM, ole32 and iphlpapi. AC2 and ACR
@@ -129,6 +144,7 @@ a path to iOS.
 1. **AC2 PC** first, although AC2 already runs: same game, data and behaviour, with
    the Mac port as the oracle. The Windows pieces get tested without new-game
    unknowns.
+   ACB PC pairs with ACB Mac the same way, and is the closer step towards ACR.
 2. **ACR**, with ACB Mac as the source of names.
 3. **AC1**: the older Scimitar revision and no relocations, though its RTTI helps.
 4. **Prince of Persia (2008)**: the smallest executable, but no relocations, no
