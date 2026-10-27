@@ -35,6 +35,12 @@ the game and implementing what the stubs report is how this layer grows.
 | `src/stdio.cpp` | `fopen` & co. (guest `FILE*` handles for host `FILE*`s), `fprintf` |
 | `src/posix_fs.cpp` | `open`, `close`, `write`, `writev`, `stat` family in both i386 layouts (legacy and `$INODE64`), directories in both `dirent` layouts, `mkdir`, `unlink`, `getcwd`, `copyfile`... |
 | `src/data_imports.cpp` | binds the pointer slots of imported symbols: functions passed by address get host functions for their shims; `stdin`/`stdout`/`stderr`, `_DefaultRuneLocale` (the ctype tables, i386 layout), `__mb_cur_max`, `mach_task_self_`, the stack guard and the CF/Cocoa constants get values |
+| `src/opengl.cpp` | OpenGL, CGL and GLU (103 imports) passed to the host's legacy OpenGL 2.1: buffer offsets instead of pointers when a VBO/IBO/PBO is bound, mapped buffers through a guest copy, ARB vertex programs cleaned of `vertex.attrib[N].secondary`; `SCIMITAR_TRACE_GL` counts draws and checks programs, `SCIMITAR_TRACE_GL_FRAME=N` logs every call of frame N |
+| `src/audio.cpp` | AUGraph, AudioUnit and AudioObject: Wwise's output graph as a host AUGraph whose render callback calls the guest's on a per-thread guest context |
+| `src/iokit.cpp` | IOKit HID: one virtual keyboard fed by the shell (`hid_keyboard_event`, HID usages) and a silent virtual mouse; the game needs both to read the keyboard. Service lookups find nothing |
+| `src/coregraphics.cpp` | the pre-10.6 display mode dictionaries (with the safe-for-hardware flag the engine filters on); mode switches are reported by the shell (`set_display_mode`) instead of changing the display |
+| `src/carbon_fork.cpp` | Carbon `FSOpenFork`, `PBReadForkSync/Async`, `FSCloseFork`: async reads on a worker thread that calls the guest completion routine |
+| `src/bink.cpp` | Bink stub: `BinkOpen` fails, so videos are skipped (FFmpeg-based playback is planned) |
 | `src/orbit.cpp` | not an import: the 22 `MgOrbitdll*` functions of `ubiorbitapi_r2.dylib` (`scimitar/orbit.h`), an offline session and saves as local files; installed by the AC2 override of `LibraryLoader::PrivLoadLibrary` in `games/ac2/overrides.cpp` |
 
 Native functions the game calls through pointers (vtables, callbacks, the Orbit
@@ -46,5 +52,6 @@ code with `call_guest` and `call_virtual`.
 `-DSCIMITAR_FULL_IMAGE=ON`): it loads the image, binds the imports, runs the 3,652
 static initializers and calls the game's `main`.
 
-Still to come: the Cocoa shell (application, window, OpenGL view, events), OpenGL,
-IOKit HID, CoreAudio/AudioToolbox, Bink (via FFmpeg), the Carbon fork reads.
+The Cocoa shell itself (application, window, OpenGL context, event pump, display
+modes) is game code in `games/ac2/shell.mm`, which replaces the game's `Mac*`
+functions. Still to come: Bink via FFmpeg, game pads, mouse capture.

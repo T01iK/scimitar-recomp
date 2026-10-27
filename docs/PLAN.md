@@ -89,7 +89,9 @@ Highest first, by how much each blocks the path to the main menu:
    `cmov`, `mul`/`imul` and `div`/`idiv` are done.
 2. ~~Local saves in place of Orbit (risk 6)~~: done, the game's own save code works
    offline against local files.
-3. Memory ordering (risk 5): unknown until the game runs threaded.
+3. Memory ordering (risk 5): the game now runs threaded into gameplay (Wwise, task
+   threads, loaders) with OSAtomic as sequentially consistent host atomics and no
+   ordering failure seen yet; longer play will tell.
 4. ~~Shaders from `.forge` data (rest of risk 1)~~: all 24,911 compile.
 5. Exceptions (risk 2) and build size (risk 4): low.
 
@@ -131,16 +133,36 @@ game.
 **Tooling note**: REA's Ghidra provider needs Ghidra 12.1.x via `GHIDRA_INSTALL_DIR`
 (Homebrew has 12.2); everything above was done without a decompiler.
 
-## Startup progress (2026-10-28)
+## Runtime progress (2026-10-27)
 
 `build/ac2` (`cmake -DSCIMITAR_FULL_IMAGE=ON`, target `ac2`) is the whole game
-recompiled and linked with the platform layer. Run from the repo root, it loads the
-original image, binds imported data, runs all 3,652 static initializers and enters
-`scimitar::main`, which gets through command-line and language setup, the Orbit layer
-(offline) and `MainCommon::Initialize` to `MainMac::Initialize_AfterInitSystem`, where it
-asks for `+[NSApplication sharedApplication]`: the Cocoa shell (application, window,
-OpenGL view, event loop) is the next platform piece. Imports without a shim stop the run
-with their name, caller and a guest backtrace (`--weak-imports`).
+recompiled and linked with the platform layer and a native Cocoa shell
+(`games/ac2/shell.mm`). Run from the repo root, it loads the original image, binds
+imported data, runs all 3,652 static initializers and the game's `main`, and reaches
+**gameplay**: the title screen, Story Mode, name entry (a local save is written), then
+the opening sequence in the Abstergo lab, rendered through the host's legacy OpenGL 2.1
+with the game's ARB programs, at about 100 fps at 800x600 from an `-O1` build on an
+M1 Pro, steady past 15,000 frames. Keyboard input works (virtual HID keyboard); audio
+runs through Wwise into a host AUGraph.
+
+What it took, beyond the translator: the Intel 1/1 Mach timebase (Apple Silicon's
+125/3 made the engine's clock 0); guest thread stacks freed on exit (Wwise starts a
+thread per read); display mode dictionaries with `kCGDisplayModeIsSafeForHardware`
+(without it the view surface is 0x0 and frames are black); `MacSetApplicationActive`
+from the shell (the pad manager is off until then); keyboard through IOKit HID, not the
+Cocoa key handlers (`MacHandleKeyDown` only feeds the debug console); rwlocks that
+another thread may unlock.
+
+Not done yet: Bink videos (stubbed, so FMVs are skipped), game pads, mouse capture
+(motion comes from `NSEvent` deltas), the video language resolves to "ko", one
+texture unit samples a colour texture as depth (Apple's GL warns once; shadows may be
+missing).
+
+Unattended runs: `SCIMITAR_KEYS="2000:36,2600:36,3200:36,3800:36"` (frame:keycode[:hold])
+presses Return through the menus, `SCIMITAR_EXIT_FRAME`, `SCIMITAR_SCREENSHOT=dir`
+(+`SCIMITAR_SCREENSHOT_EVERY`), `SCIMITAR_SAVE_DIR`; traces: `SCIMITAR_TRACE_GL`,
+`SCIMITAR_TRACE_GL_FRAME=N`, `SCIMITAR_TRACE_INPUT`, `SCIMITAR_TRACE_THREADS`,
+`SCIMITAR_TRACE_ALLOCS`, `SCIMITAR_TRACE_OBJC`.
 
 ## Open questions
 

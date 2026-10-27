@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
@@ -97,11 +98,13 @@ uint32_t hid_usage(uint16_t key) {
     return key < 128 ? kMap[key] : 0;
 }  // presented frames
 
-// SCIMITAR_KEYS="frame:keycode,frame:keycode,...": scripted key presses (Mac
-// virtual key codes, e.g. 36 Return, 53 Escape, 49 Space) for unattended runs.
+// SCIMITAR_KEYS="frame:keycode[:hold],...": scripted key presses (Mac virtual
+// key codes, e.g. 36 Return, 53 Escape, 49 Space, 13 W), held for `hold`
+// frames (default 10), for unattended runs.
 struct ScriptedKey {
     uint64_t frame;
     uint16_t code;
+    uint32_t hold = 10;
 };
 std::vector<ScriptedKey> scripted_keys() {
     std::vector<ScriptedKey> out;
@@ -112,6 +115,8 @@ std::vector<ScriptedKey> scripted_keys() {
         while (std::sscanf(s, "%llu:%u%n", &f, &k, &n) == 2) {
             out.push_back({f, (uint16_t)k});
             s += n;
+            unsigned hold;
+            if (std::sscanf(s, ":%u%n", &hold, &n) == 1) out.back().hold = hold, s += n;
             if (*s == ',') s++;
         }
     }
@@ -167,7 +172,7 @@ void apply_window_mode() {
     CGLUnlockContext(g.gl.CGLContextObj);
 }
 
-// Each scripted key is held for 10 frames, as a person would.
+// Each scripted key is held for its frames, as a person would.
 void press_scripted_keys(Context& c) {
     static std::vector<ScriptedKey> keys = scripted_keys();
     static size_t next = 0;
@@ -180,7 +185,7 @@ void press_scripted_keys(Context& c) {
         scimitar::call_guest(c, kMacUpdateKeyModifiersState, {0u, 0u, 0u});
         scimitar::call_guest(c, kMacHandleKeyDown, {(uint32_t)k});
         scimitar::hid_keyboard_event(hid_usage(k), true);
-        held.push_back({now + 10, k});
+        held.push_back({now + keys[next].hold, k});
     }
     for (size_t i = 0; i < held.size();)
         if (held[i].frame <= now) {
@@ -363,7 +368,11 @@ void f_000fe590(Context& c) {
     }
     scimitar::gl_frame_presented(frames);
     if (frames % 600 == 0) {
-        std::fprintf(stderr, "ac2: %llu frames\n", (unsigned long long)frames);
+        static auto last = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now();
+        std::fprintf(stderr, "ac2: %llu frames (%.0f fps)\n", (unsigned long long)frames,
+                     600 / std::chrono::duration<double>(now - last).count());
+        last = now;
         scimitar::gl_trace_frame();
     }
     static const uint64_t every = std::getenv("SCIMITAR_SCREENSHOT_EVERY") ? std::strtoull(std::getenv("SCIMITAR_SCREENSHOT_EVERY"), nullptr, 0) : 1800;

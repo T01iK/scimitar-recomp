@@ -3,3 +3,13 @@
 Per-game configuration for the recompiler: switch-table hints, extra indirect-call
 targets, and the list of functions replaced by overrides. Machine-specific paths
 (e.g. where the game is installed) go in `games/ac2/local/`, which git ignores.
+
+`shell.mm` replaces the game's Cocoa layer (the `Mac*` functions listed in
+`AC2_SHELL_OVERRIDES` in the top-level `CMakeLists.txt`): the application and its
+menu, the window (full screen is a borderless screen-sized window with the GL view
+letterboxed; `SCIMITAR_WINDOWED=1` keeps a window), the OpenGL context and its
+surface size per display mode, the event pump (keys to the virtual HID keyboard and
+to the game's text handlers, mouse deltas and buttons for `MacGetMouseState`),
+activation (`MacSetApplicationActive`) and presenting. It also carries the switches
+for unattended runs (`SCIMITAR_KEYS`, `SCIMITAR_EXIT_FRAME`, `SCIMITAR_SCREENSHOT`),
+see docs/PLAN.md.
