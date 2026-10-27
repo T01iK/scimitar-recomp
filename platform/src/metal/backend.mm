@@ -497,12 +497,13 @@ void Backend::buffer_sub_data(GLenum target, uint32_t offset, uint32_t size, con
 }
 
 // The storage itself is mapped: its guest address. A map of storage the GPU may
-// still read gets new storage (with the old contents unless write-only).
+// still read gets new storage with the old contents: GL keeps the bytes a
+// write-only map does not write (only glBufferData(NULL) discards them).
 uint32_t Backend::map_buffer(GLenum target, GLenum access) {
     Buffer* b = bound_buffer(target);
     if (!b) return 0;
     if (!b->block) b->block = arena_.alloc(std::max<uint32_t>(b->size, 1));
-    if (access != GL_READ_ONLY && in_flight(b->last_use)) rename(*b, access != GL_WRITE_ONLY);
+    if (access != GL_READ_ONLY && in_flight(b->last_use)) rename(*b, true);
     else if (access == GL_READ_ONLY && in_flight(b->last_use)) wait_seg(b->last_use);
     b->mapped = true;
     return b->block.guest;

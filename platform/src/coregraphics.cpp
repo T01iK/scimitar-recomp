@@ -18,6 +18,21 @@ namespace scimitar::imports {
 
 namespace {
 
+// The main display's refresh rate (60 when it reports none). The game saves
+// the rate with the resolution in Assassin2.ini and matches it, so a saved
+// mode from another rate falls back to 800x600 until it is chosen again.
+double refresh_rate() {
+    static const double r = [] {
+        double hz = 0;
+        if (CGDisplayModeRef m = CGDisplayCopyDisplayMode(CGMainDisplayID())) {
+            hz = CGDisplayModeGetRefreshRate(m);
+            CGDisplayModeRelease(m);
+        }
+        return hz > 0 ? std::round(hz) : 60.0;
+    }();
+    return r;
+}
+
 uint32_t mode_dict(Context& c, int w, int h) {
     bridge::Object d;
     auto key = [&](const char* k) { return bridge::make_string(c, k); };
@@ -26,7 +41,7 @@ uint32_t mode_dict(Context& c, int w, int h) {
     d.pairs.emplace_back(key("BitsPerPixel"), bridge::make_number(c, 32, true));
     d.pairs.emplace_back(key("BitsPerSample"), bridge::make_number(c, 8, true));
     d.pairs.emplace_back(key("SamplesPerPixel"), bridge::make_number(c, 3, true));
-    d.pairs.emplace_back(key("RefreshRate"), bridge::make_number(c, 60, false));
+    d.pairs.emplace_back(key("RefreshRate"), bridge::make_number(c, refresh_rate(), false));
     d.pairs.emplace_back(key("Mode"), bridge::make_number(c, w * 10000 + h, true));
     // The engine offers only modes that are safe for the hardware and not stretched.
     d.pairs.emplace_back(key("kCGDisplayModeIsSafeForHardware"), bridge::make_boolean(c, true));

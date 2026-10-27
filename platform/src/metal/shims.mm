@@ -550,6 +550,8 @@ bool read_default(int* width, int* height, std::vector<uint8_t>* rgb) {
     @autoreleasepool { return B().read_default(width, height, rgb); }
 }
 void trace_frame() {
+    static const bool on = std::getenv("SCIMITAR_TRACE_GL") != nullptr;
+    if (!on) return;
     Backend& b = B();
     std::fprintf(stderr, "metal: %llu draws (%llu skipped), %llu passes, %llu clears, %llu pipelines, %llu renames, "
                          "%llu command buffer splits\n",
