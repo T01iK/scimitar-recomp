@@ -22,7 +22,7 @@ set(SCIMITAR_PLATFORM_SOURCES platform/src/posix_io.cpp platform/src/libc_mem.cp
     platform/src/libc_conv.cpp platform/src/libc_process.cpp platform/src/stdio.cpp
     platform/src/posix_fs.cpp platform/src/data_imports.cpp platform/src/bridge.cpp
     platform/src/cf.cpp platform/src/audio.cpp platform/src/iokit.cpp platform/src/carbon_fork.cpp
-    platform/src/coregraphics.cpp platform/src/bink.cpp)
+    platform/src/coregraphics.cpp platform/src/bink.cpp platform/src/d3d9_arb.cpp)
 set(SCIMITAR_METAL_SOURCES platform/src/metal/backend.mm platform/src/metal/shims.mm platform/src/metal/dump.mm)
 set(SCIMITAR_RUNTIME_SOURCES runtime/src/guest_memory.cpp runtime/src/runtime.cpp
     runtime/src/image_loader.cpp runtime/src/x87.cpp runtime/src/sse.cpp)
@@ -146,6 +146,17 @@ if(APPLE)
     set_source_files_properties(tests/metal/arb_msl_test.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(arb_msl_test PRIVATE scimitar_arb_msl ${METAL_FW} ${FOUNDATION_FW})
     add_test(NAME arb_msl COMMAND arb_msl_test)
+
+    # D3D9 bytecode -> ARB (the Windows release's shaders, docs/PC_DATA.md):
+    # compiles translated programs with OpenGL and the ARB -> MSL translator.
+    add_library(scimitar_d3d9_arb STATIC platform/src/d3d9_arb.cpp)
+    target_include_directories(scimitar_d3d9_arb PUBLIC platform/include)
+    add_executable(d3d9_arb_check tools/d3d9_arb_check.mm)
+    set_source_files_properties(tools/d3d9_arb_check.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(d3d9_arb_check PRIVATE scimitar_d3d9_arb scimitar_arb_msl ${OPENGL_FRAMEWORK} ${METAL_FW} ${FOUNDATION_FW})
+    add_executable(d3d9_arb_test tests/d3d9/d3d9_arb_test.cpp)
+    target_link_libraries(d3d9_arb_test PRIVATE scimitar_d3d9_arb scimitar_arb_msl ${OPENGL_FRAMEWORK})
+    add_test(NAME d3d9_arb COMMAND d3d9_arb_test)
 endif()
 
 # liblzo2 (optional): regenerates LZO vectors and independently checks forge data.
