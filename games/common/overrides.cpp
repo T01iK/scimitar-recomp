@@ -30,19 +30,24 @@ void ov__ZN2mg11orbitclient13LibraryLoader15PrivLoadLibraryEv(scimitar::Context&
     scimitar::shim_return(c, 0);
 }
 
-// io_kit::Device (a joystick's): +0x18 its opened devices (12-byte entries,
-// the IOHIDDeviceRef first), +0x1c their count, +0x20 vendor ID, +0x24 product
-// ID, +0x28 product name (260 wchar_t). The Mac build never fills in the last
-// three (the constructor leaves -1, -1 and whatever memory held), so every pad
-// would get the generic type, whose bindings no shipped profile provides. For
-// the virtual pad (scimitar/gamepad.h) these report the Xbox 360 controller,
+// io_kit::Device (a joystick's): +0x20 vendor ID, +0x24 product ID, +0x28
+// product name (260 wchar_t). The Mac builds never fill in those three (the
+// constructor leaves -1, -1 and whatever memory held), so every pad would get
+// the generic type, whose bindings no shipped profile provides. For the
+// virtual pad (scimitar/gamepad.h) these report the Xbox 360 controller,
 // which PadIoKit's constructor turns into its built-in layout (pad type 6),
-// and the pad's name, which the options menu lists.
+// and the pad's name, which the options menu lists. Where the device is:
+// AC2 opens every matching device (Device::initDevices; +0x18 an array of
+// 12-byte entries, the IOHIDDeviceRef first, +0x1c their count), Brotherhood
+// the first one (Device::initDevice; +0x14 the IOHIDDeviceRef).
 namespace {
 bool is_virtual_pad(scimitar::Context& c, uint32_t device) {
+    static const bool single = scimitar::guest_symbol_or_0("__ZN6io_kit6Device10initDeviceEv") != 0;
     const uint32_t pad = scimitar::hid_gamepad_device();
+    if (!pad) return false;
+    if (single) return c.mem->read<uint32_t>(device + 0x14) == pad;
     const uint32_t devices = c.mem->read<uint32_t>(device + 0x18);
-    return pad && devices && c.mem->read<uint16_t>(device + 0x1c) && c.mem->read<uint32_t>(devices) == pad;
+    return devices && c.mem->read<uint16_t>(device + 0x1c) && c.mem->read<uint32_t>(devices) == pad;
 }
 }  // namespace
 

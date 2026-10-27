@@ -1016,11 +1016,12 @@ id<MTLTexture> Backend::sample_texture(Texture& t, bool shadow) {
     return t.sample_view ?: t.tex;
 }
 
+// Bindings keep the deleted name, as Apple's GL behaves: Brotherhood deletes a
+// bound render target, generates the same name again and specifies it without
+// binding it (glDeleteTextures, glGenTextures, glTexImage2D), which on Apple's
+// GL lands in the new texture.
 void Backend::delete_textures(int n, const GLuint* ids) {
     for (int k = 0; k < n; k++) {
-        for (TexUnit& u : st.units)
-            for (GLuint* s : {&u.t1d, &u.t2d, &u.t3d, &u.cube, &u.rect})
-                if (*s == ids[k]) *s = 0;
         textures.erase(ids[k]);  // Metal keeps it alive while command buffers use it
     }
 }
