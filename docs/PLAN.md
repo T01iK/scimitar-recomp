@@ -26,7 +26,12 @@ Rough estimates assume one experienced developer; they are guesses, not measurem
 6. **iOS**: UIKit shell, data delivery, memory limits, extended-virtual-addressing
    entitlement for the 4 GB guest reservation. Under way: build, shell and status in
    [games/ac2/ios/README.md](../games/ac2/ios/README.md).
-7. **Brotherhood**: rerun the pipeline; 83% of AC2's function names also exist in ACB.
+7. **Brotherhood** (under way, [games/acb/README.md](../games/acb/README.md)):
+   `build/acb` plays from the logo video through Story Mode into the first memory and
+   loads saves, on GL and Metal, with keyboard, mouse and game pad. The port's entry
+   point, shells and overrides are shared with AC2 (`games/common`, overrides and game
+   functions found by symbol); Brotherhood added external relocations, new jump-table
+   forms, the Orbit C++ client as imports, VAOs and draw buffers.
 8. **Other Anvil games (Windows builds)**: a PE front end, MSVC support in the
    translator and a Win32/Direct3D 9 platform layer; AC2 PC first, then Revelations,
    AC1 and Prince of Persia (2008). Assessment in [ANVIL_FAMILY.md](ANVIL_FAMILY.md).
@@ -142,7 +147,7 @@ game.
 
 `build/ac2` (`cmake -DSCIMITAR_FULL_IMAGE=ON`, target `ac2`) is the whole game
 recompiled and linked with the platform layer and a native Cocoa shell
-(`games/ac2/shell.mm`). Run from the repo root, it loads the original image, binds
+(`games/common/shell.mm`). Run from the repo root, it loads the original image, binds
 imported data, runs all 3,652 static initializers and the game's `main`, and reaches
 **gameplay**: the title screen, Story Mode, name entry (a local save is written), then
 the opening sequence in the Abstergo lab, rendered through the host's legacy OpenGL 2.1
@@ -189,7 +194,7 @@ that no shipped file provides. But the Mac `io_kit::Device` never reads vendor, 
 or name (no registry property call), so on a real Mac every pad was type 8 with
 nothing bound. The port's virtual pad (`platform/src/iokit.cpp`) answers the service
 lookup when a controller is connected, and overrides of `Device::vendorId`/`productId`/
-`product` (`games/ac2/overrides.cpp`) make it the Xbox 360 controller with the
+`product` (`games/common/overrides.cpp`) make it the Xbox 360 controller with the
 controller's name. Type 6 reads the 360Controller driver's layout (buttons 1 A, 2 B,
 3 X, 4 Y, 5 LB, 6 RB, 7/8 stick clicks, 9 Start, 10 Back, 11 Guide, 12-15 d-pad up,
 down, left, right; sticks on X/Y and Rx/Ry, +-32768; triggers on Z/Rz, pressed when

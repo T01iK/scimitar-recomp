@@ -1,5 +1,99 @@
 # games/acb
 
-Per-game configuration for the recompiler: switch-table hints, extra indirect-call
-targets, and the list of functions replaced by overrides. Machine-specific paths
-(e.g. where the game is installed) go in `games/acb/local/`, which git ignores.
+Assassin's Creed Brotherhood (Mac, the executable of Steam depot 48193). The
+port shares its entry point, shells and overrides with AC2 (`games/common`);
+what is Brotherhood's own is `game.cpp` (its `game::Info`) and the overrides
+listed in its `scimitar_add_game(acb ...)` in the top-level CMakeLists.
+Machine-specific paths go in `games/acb/local/`, which git ignores.
+
+## Building and running
+
+```bash
+cmake -S . -B build -DSCIMITAR_FULL_IMAGE=ON
+cmake --build build --target acb
+build/acb                                     # GL
+SCIMITAR_RENDERER=metal build/acb             # Metal
+```
+
+The game is found at `../steam_depot/48193_15/Assassin's Creed Brotherhood.app`
+(or `$ACB_APP`, or a `.app` passed as the first argument). The switches for
+unattended runs are AC2's (`SCIMITAR_KEYS`, `SCIMITAR_PAD`, `SCIMITAR_EXIT_FRAME`,
+`SCIMITAR_SCREENSHOT`, `SCIMITAR_HIDDEN`, `SCIMITAR_MUTE`; docs/PLAN.md), and
+`SCIMITAR_HITCH_MS=N` logs every frame slower than N ms (with Metal's shader
+compile time in it).
+
+## Where it stands
+
+Checked by scripted runs and by the owner: the Ubisoft logo video, the
+disclaimer, the title, the main menu, the Uplay dialog (dismissed offline),
+Story Mode, name entry, the "Previously on" recap, the first memory
+(Monteriggioni and the fight with Cesare), loading the owner's saves into the
+Animus room, keyboard and mouse, an Xbox controller with its name and layout in
+the options and Xbox buttons in the HUD; on GL and on Metal. Open: occasional
+stutter at camera cuts in cutscenes (under investigation with
+`SCIMITAR_HITCH_MS`), the multiplayer menu entry (should report that the
+multiplayer executable could not start), the developer options.
+
+## What differs from AC2
+
+- **The executable.** 246,517 functions (AC2 208,782). Its linker emits external
+  relocations for every reference to a weak definition (52,024; its vtables are
+  zeros in the file), which the loader applies. A few more instructions and jump
+  table forms (unoptimized PIC code in curl and Quazal, Havok tables kept in a
+  callee-saved register) are in `recomp/`.
+- **Settings and saves.** The game keeps both itself, as files:
+  `~/Library/Application Support/Ubisoft/Assassin's Creed Brotherhood/`
+  (`ACBrotherhood.ini`, `SAVES/ACBROTHERHOODSAVEGAMEn.SAV`, `SAVES/OPTIONS`);
+  saves do not go through Orbit.
+- **Orbit.** The C++ client (`mg::orbitclient`) is not linked in but comes from
+  `Contents/Frameworks/libubiorbitapi_r2_loader.dylib`, so its 21 methods are
+  imports; `platform/src/orbit.cpp` implements them over the same 22 functions
+  AC2's statically linked client calls. The game starts offline; the Uplay
+  dialog says the rewards need a login.
+- **The shell.** `MacSwitchModeOpenGL` switches the mode at once (AC2 schedules
+  it); `MacLockFocusIfCanDraw`/`MacUnlockFocus` wrap drawing.
+  `MacLaunchExecutable` (the multiplayer executable `acbmp_sf`, whose servers
+  are gone), `MacCheckUpdaterLaunch` (the launcher's updater) and
+  `MacLaunchBundle` start nothing and report so.
+- **Input.** `io_kit::Device` opens one device (`initDevice`, the device at
+  +0x14) instead of AC2's array; PadProxyMac's selected slot is at +0x580.
+- **Hardware detection.** `HardwareDetection::GetGraphicsInformation` runs
+  `system_profiler SPDisplaysDataType -xml` through `popen` and matches the card
+  against a table of 2010 Mac GPUs, or else picks the settings profile by video
+  memory. `popen` answers that command with this Mac's name and 2 GB, the high
+  profile; without it the game warns of an unsupported card and uses the lowest
+  settings.
+- **Rendering.** APPLE vertex array objects and `glDrawBuffers` (colour
+  attachments 1-3: the Metal backend draws them as extra attachments of the
+  pass). The engine deletes a bound render target, generates the same texture
+  name again and specifies it without binding it; Apple's GL lands that in the
+  new texture, and the Metal backend now does too (otherwise the floor's planar
+  reflection and the eyes sample an empty texture).
+- **Not done for Brotherhood:** AC2's native math replacements
+  (`games/ac2/native_math.cpp`). The same functions exist but are compiled
+  differently (other instruction order and constants), so each would need its
+  own check against the original.
+
+## `Contents/Resources/scimitar.ini`
+
+A file the retail game never reads: neither its name nor its keys
+(`COMMANDLINE`, `BFLOCATION`) occur in `scimitar_sf`, and a traced start opens
+only `ACBrotherhood.ini`. It is Ubisoft's development configuration, shipped by
+accident: default command lines per platform (`[XENON]`, `[PS3]`, `[PC]`,
+`[TOOL]`; no `[MAC]`), a debug server share path, and an online test account.
+Its interest is the list of the engine's developer options for Brotherhood,
+which the port passes to the engine's own parser the same way as for AC2
+(`build/acb /name:value ...`, docs/AC2_DEV_OPTIONS.md); whether each still works
+in the retail Mac build is untested:
+
+| Option | What its name says |
+|---|---|
+| `/debugmenu:on` | the developer menu |
+| `/unlockall` | everything unlocked |
+| `/dlclocal` | downloadable content from local files |
+| `/world:NAME`, `/mapmenu` | load a world directly (`ACR_Rome_Multi`, `Map_Menu_AC2MP`...) |
+| `/fast`, `/fardist:1200`, `/shadows:on`, `/postfx:on`, `/msaa:none`, `/skipmips:1` | rendering |
+| `/pausetimeofday`, `/initialtimeofday:15`, `/lightmode:Normal` | time of day |
+| `/VersionInfo`, `/showonlineinfo`, `/scimitaroutput`, `/memdebug`, `/heartbeat` | diagnostics |
+| `/localbigfile`, `/keepobjectnames`, `/localgamemodes` | data and game modes |
+| `/lanmode`, `/gamemode:Wanted`, `/lanWorld:...`, `/privatecode:N`, `/autojoin`, `/onlineconfig:...` | multiplayer (no servers) |
