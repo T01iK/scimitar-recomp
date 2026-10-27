@@ -31,6 +31,7 @@ constexpr uint32_t kSmallMax = 4096, kCommitStep = 4u << 20;
 struct State {
     std::mutex mutex;
     uint32_t top = kHeapBase, committed = kHeapBase;
+    uint64_t in_use = 0;  // bytes of live blocks, headers included
     std::vector<std::vector<uint32_t>> small = std::vector<std::vector<uint32_t>>(kSmallMax / 16 + 1);
     std::multimap<uint32_t, uint32_t> large_by_size;  // block size -> header address
     std::map<uint32_t, uint32_t> large_by_addr;       // header address -> block size
@@ -147,6 +148,7 @@ uint32_t alloc(GuestMemory& m, uint32_t size, uint32_t align) {
     m.write<uint32_t>(h, got);
     m.write<uint32_t>(h + 4, kMagic);
     m.write<uint32_t>(h + 8, 0);
+    s.in_use += kHeader + got;
     uint32_t p = h + kHeader;
     if (align > 16 && (p & (align - 1))) {
         // Aligned payload: a second header right before it points back.
@@ -157,6 +159,12 @@ uint32_t alloc(GuestMemory& m, uint32_t size, uint32_t align) {
         p = q;
     }
     return p;
+}
+
+Usage usage() {
+    State& s = state();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    return {s.in_use, (uint64_t)(s.top - kHeapBase), (uint64_t)kHeapSize};
 }
 
 uint32_t size_of(GuestMemory& m, uint32_t p) {
@@ -174,6 +182,7 @@ void release(GuestMemory& m, uint32_t p) {
     const uint32_t size = m.read<uint32_t>(h);
     if (m.read<uint32_t>(h + 4) != kMagic) fatal("free(%08x): corrupt header", p);
     m.write<uint32_t>(h + 4, kFreeMagic);
+    s.in_use -= kHeader + size;
     if (size <= kSmallMax) s.small[size / 16].push_back(h);
     else add_large(m, s, h, size);
 }

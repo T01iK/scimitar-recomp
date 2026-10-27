@@ -16,6 +16,9 @@
 // and MacGetMouseState hands both out exactly as the original did. All of this
 // runs on the guest main thread, which is the host main thread.
 //
+// F6 shows or hides a statistics overlay (frame rate, CPU, memory, guest heap);
+// SCIMITAR_STATS=1 starts with it shown. F6 is not passed to the game.
+//
 // Display modes are not really switched. The game renders into a GL surface of
 // the mode's size (CGLSetParameter kCGLCPSurfaceBackingSize), which the system
 // scales to the view, letterboxed to the mode's aspect inside the window. Full
@@ -36,6 +39,10 @@
 #include <mutex>
 #include <vector>
 
+#include <mach/mach.h>
+#include <sys/resource.h>
+
+#include "scimitar/guest_heap.h"
 #include "scimitar/runtime.h"
 
 namespace scimitar {
@@ -77,6 +84,7 @@ struct Shell {
     NSWindow* window = nil;
     NSView* view = nil;  // the GL view, a subview of the window's content view
     NSOpenGLContext* gl = nil;
+    NSTextField* stats = nil;  // the F6 overlay, above the GL view
     std::mutex lock;  // mouse state: written by the event loop, read by MacGetMouseState
     float dx = 0, dy = 0, dz = 0;
     struct Button {
@@ -170,6 +178,74 @@ void apply_window_mode() {
     scimitar_layout_gl_view();
 }
 
+// ---- the F6 statistics overlay ----
+
+constexpr uint16_t kKeyF6 = 97;
+
+// Top left of the game picture.
+void place_stats() {
+    if (!g.stats || !g.view) return;
+    const NSRect v = g.view.frame;
+    const NSSize s = g.stats.frame.size;
+    [g.stats setFrameOrigin:NSMakePoint(v.origin.x + 8, v.origin.y + v.size.height - s.height - 8)];
+}
+
+// Refreshed twice a second from the event pump: frame rate from presented
+// frames, CPU from the process's user and system time (100% = one core),
+// memory from the task (footprint as Activity Monitor shows it, and resident),
+// and the guest heap (live blocks, high-water mark, size).
+void update_stats(bool force = false) {
+    if (!g.stats || g.stats.hidden) return;
+    using Clock = std::chrono::steady_clock;
+    static Clock::time_point last = Clock::now();
+    static uint64_t last_frames = g_frames;
+    static double last_cpu = 0;
+    const auto now = Clock::now();
+    const double dt = std::chrono::duration<double>(now - last).count();
+    if (!force && dt < 0.5) return;
+    rusage ru{};
+    getrusage(RUSAGE_SELF, &ru);
+    const double cpu = ru.ru_utime.tv_sec + ru.ru_utime.tv_usec / 1e6 + ru.ru_stime.tv_sec + ru.ru_stime.tv_usec / 1e6;
+    const uint64_t frames = g_frames;
+    const double fps = dt > 0 ? (frames - last_frames) / dt : 0;
+    const double cpu_pct = dt > 0 && last_cpu > 0 ? (cpu - last_cpu) / dt * 100 : 0;
+    last = now, last_frames = frames, last_cpu = cpu;
+
+    task_vm_info_data_t vm{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count);
+    const scimitar::heap::Usage h = scimitar::heap::usage();
+    const double MB = 1024.0 * 1024.0;
+    char text[512];
+    std::snprintf(text, sizeof text,
+                  "FPS  %5.1f   %5.2f ms\n"
+                  "CPU  %5.0f%%   (%d cores)\n"
+                  "RAM  %5.0f MB footprint, %.0f MB resident\n"
+                  "Heap %5.0f MB in use, %.0f MB peak, %.0f MB max",
+                  fps, fps > 0 ? 1000 / fps : 0.0, cpu_pct, (int)NSProcessInfo.processInfo.activeProcessorCount,
+                  vm.phys_footprint / MB, vm.resident_size / MB, h.in_use / MB, h.carved / MB, h.size / MB);
+    g.stats.stringValue = [NSString stringWithUTF8String:text];
+    [g.stats sizeToFit];
+    place_stats();
+}
+
+void toggle_stats() {
+    if (!g.window) return;
+    if (!g.stats) {
+        g.stats = [NSTextField labelWithString:@""];
+        g.stats.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightMedium];
+        g.stats.textColor = NSColor.whiteColor;
+        g.stats.drawsBackground = YES;
+        g.stats.backgroundColor = [NSColor colorWithWhite:0 alpha:0.55];
+        g.stats.usesSingleLineMode = NO;
+        g.stats.maximumNumberOfLines = 0;
+        g.stats.hidden = YES;
+        [g.window.contentView addSubview:g.stats positioned:NSWindowAbove relativeTo:g.view];
+    }
+    g.stats.hidden = !g.stats.hidden;
+    update_stats(true);
+}
+
 void press_scripted_keys(Context& c) {
     static std::vector<ScriptedKey> keys = scripted_keys();
     static size_t next = 0;
@@ -178,6 +254,10 @@ void press_scripted_keys(Context& c) {
     for (; next < keys.size() && keys[next].frame <= now; next++) {
         const uint16_t k = keys[next].code;
         std::fprintf(stderr, "ac2: frame %llu: key %u\n", (unsigned long long)now, k);
+        if (k == kKeyF6) {
+            toggle_stats();
+            continue;
+        }
         if (k == 36) scimitar::call_guest(c, kMacHandleChar, {13u});
         scimitar::call_guest(c, kMacUpdateKeyModifiersState, {0u, 0u, 0u});
         scimitar::call_guest(c, kMacHandleKeyDown, {(uint32_t)k});
@@ -230,6 +310,9 @@ void track_activation(Context& c) {
 }
 
 void pump(Context& c) {
+    static bool stats_at_start = std::getenv("SCIMITAR_STATS") != nullptr;
+    if (stats_at_start && g.window) stats_at_start = false, toggle_stats();
+    update_stats();
     track_activation(c);
     press_scripted_keys(c);
     @autoreleasepool {
@@ -245,6 +328,11 @@ void pump(Context& c) {
             switch (t) {
             case NSEventTypeKeyDown:
                 if (e.modifierFlags & NSEventModifierFlagCommand) break;  // menu shortcuts (Cmd-Q)
+                if (e.keyCode == kKeyF6) {
+                    if (!e.ARepeat) toggle_stats();
+                    to_app = false;
+                    break;
+                }
                 if (e.characters.length)
                     scimitar::call_guest(c, kMacHandleChar, {(uint32_t)[e.characters characterAtIndex:0]});
                 modifiers(c, e);
@@ -255,6 +343,10 @@ void pump(Context& c) {
                 break;
             case NSEventTypeKeyUp:
                 if (e.modifierFlags & NSEventModifierFlagCommand) break;
+                if (e.keyCode == kKeyF6) {
+                    to_app = false;
+                    break;
+                }
                 modifiers(c, e);
                 scimitar::call_guest(c, kMacHandleKeyUp, {(uint32_t)e.keyCode});
                 scimitar::hid_keyboard_event(hid_usage(e.keyCode), false);
@@ -313,6 +405,7 @@ void scimitar_layout_gl_view() {
     const double scale = std::min(s.width / g.aspect_w, s.height / g.aspect_h);
     const double vw = std::floor(g.aspect_w * scale), vh = std::floor(g.aspect_h * scale);
     g.view.frame = NSMakeRect(std::floor((s.width - vw) / 2), std::floor((s.height - vh) / 2), vw, vh);
+    place_stats();
     if (g.gl) {
         CGLLockContext(g.gl.CGLContextObj);
         [g.gl update];

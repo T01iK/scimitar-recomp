@@ -12,6 +12,9 @@ mode's aspect; `SCIMITAR_WINDOWED=1` starts in a window), the OpenGL context and
 surface size per display mode, the event pump (keys to the virtual HID keyboard and
 to the game's text handlers, mouse deltas and buttons for `MacGetMouseState`),
 activation (`MacSetApplicationActive`), mouse capture while active
-(`SCIMITAR_NO_MOUSE_CAPTURE=1` turns it off) and presenting. It also carries the switches
+(`SCIMITAR_NO_MOUSE_CAPTURE=1` turns it off), presenting, and the F6 statistics
+overlay (frame rate and frame time, process CPU with 100% = one core, memory
+footprint and resident size, guest heap in use, peak and maximum;
+`SCIMITAR_STATS=1` starts with it shown). It also carries the switches
 for unattended runs (`SCIMITAR_KEYS`, `SCIMITAR_EXIT_FRAME`, `SCIMITAR_SCREENSHOT`),
 see docs/PLAN.md.

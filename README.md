@@ -62,7 +62,8 @@ Run it from the repository root. The game starts full screen at the desktop
 resolution (change it in Options → Graphics). Full screen is macOS's own, so Cmd-Tab
 and Mission Control work; Cmd-Return (or Ctrl-Cmd-F) switches to a resizable window
 and back (`SCIMITAR_WINDOWED=1` starts in a window). The mouse is captured while the
-game window has focus; it plays with keyboard and mouse, and Cmd-Q quits.
+game window has focus; it plays with keyboard and mouse, and Cmd-Q quits. F6 shows
+a statistics overlay: frame rate, CPU, memory and the game's heap.
 Saves go to `~/Library/Application Support/scimitar-recomp/saves` (or
 `$SCIMITAR_SAVE_DIR`), settings to the game's own `Assassin2.ini`. Game pads are not
 supported yet. Switches for testing and tracing are listed in docs/PLAN.md; the

@@ -15,4 +15,11 @@ void release(GuestMemory& m, uint32_t p);  // ignores 0 and pointers outside the
 uint32_t size_of(GuestMemory& m, uint32_t p);  // usable size of a live block
 bool contains(uint32_t p);
 
+// Bytes in live blocks (headers included), bytes ever carved from the heap
+// (the high-water mark; freed blocks are reused, not returned), and the size.
+struct Usage {
+    uint64_t in_use, carved, size;
+};
+Usage usage();
+
 }  // namespace scimitar::heap
