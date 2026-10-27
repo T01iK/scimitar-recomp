@@ -26,7 +26,7 @@ where noted, none of these has been tried in play yet.
 | `-initialtimeofdaytransition`, `-pausetimeofdaytransition` | | time of day | |
 | `-world 0x<ID> [...]` | `+0x370` (count), entries of 0x208 bytes | `LoadCommandLineWorld` (`0xfb660`) | loads up to 10 worlds through `EngineContext::LoadWorldAsync`, and turns the save system off (`System::SetUseSaveSystem(false)`) |
 | `-worldarea <name>` | per world entry | `LoadCommandLineWorld` | area within the last `-world` |
-| `-mapmenu` | `+0x2048` | `LoadCommandLineWorld` | goes down the command-line world path even without `-world` |
+| `-mapmenu` | `+0x2048` | `LoadCommandLineWorld` | goes down the command-line world path even without `-world` (also needs `+0x2031`, see below) |
 | `-E3`, `-E3onstage`, `-gamescom` | `+0x2075`, `+0x2077` | about 19 reads for `E3` | trade-show demo modes |
 | `-fullscreen` | `+0x2073` | | |
 | `-shadows`, `-postfx`, `-msaa`, `-lightmode`, `-fardist`, `-loadingrange`, `-layersDepthBias`, `-brightness` | | renderer | rendering parameters |
@@ -39,14 +39,52 @@ where noted, none of these has been tried in play yet.
 | `-logfastloadobjects`, `-exportfastload`, `-exportchanges`, `-import` | | data tools | |
 | `-orbit_*`, `-uplay_*` | | Orbit / Uplay | unused by the port (Orbit is replaced) |
 
-Tried so far:
-- `-mapmenu` alone: the normal title and main menu, no map menu.
-- `-world Firenze`: the normal start. The world argument must be a **hex object
-  ID**. `LoadCommandLineWorld` takes an entry only when it contains `0x` and
-  converts it with `StringBuilder::StringToID`; names are ignored. The IDs of the
-  World objects (Firenze, Venezia, Monteriggioni, ...) still have to be read from
-  the `.forge` data; the readers in `tests/forge` are a starting point. With them,
-  `-world` could jump straight into a city to test open-world loading.
+How `-world` works (`LoadCommandLineWorld`, `0xfb660`, called from
+`scimitar::main`):
+- `main` runs the command-line world block only when options field `+0x2031`
+  is set. That field is off by default and set by `-nobink`, `-walkthrough` and
+  `-memstatdatalayers`. Without one of them, `-world` is parsed and ignored, and
+  the normal title and menu flow runs (as `-world Firenze` alone and `-mapmenu`
+  alone did).
+- An entry containing `0x` is a hex object ID (`StringBuilder::StringToID`).
+  Anything else is looked up by name with `GameBootstrap::GetObjectId`.
+- Each world loads through `EngineContext::LoadWorldAsync`, and
+  `LoadWorldCallback` makes it the current game world. With no `-world`, the same
+  path loads `GameBootstrap`'s default world.
+
+So: `build/ac2 -nobink -world Firenze` or `build/ac2 -nobink -world 0x5b29460a`
+(not yet confirmed in play).
+
+World objects: each `.forge` archive has a root entry named after it, read from the
+archive's file table (`FILEDATA` records, 16-byte FAT entries: 64-bit offset,
+32-bit id, 32-bit size):
+
+| World | ID | Archive |
+|---|---|---|
+| Firenze | `0x5b29460a` | `DataMAC_Firenze.forge` |
+| Venezia | `0x48b659dc` | `DataMAC_Venezia.forge` |
+| Toscana | `0x7c82d813` | `DataMAC_Toscana.forge` |
+| Wetlands (Romagna) | `0x701bc87d` | `DataMAC_Wetlands.forge` |
+| Mountains (Apennine) | `0x6ad1d250` | `DataMAC_Mountains.forge` |
+| Villa (Monteriggioni) | `0x83ac7022` | `DataMAC_Villa.forge` |
+| Roma | `0x652bbd7a` | `DataMAC_Roma.forge` |
+| Altair_Memory | `0x3b71eebb` | `DataMAC_Altair_Memory.forge` |
+| Abstergo | `0x27ee8b8a` | `DataMAC_Abstergo.forge` |
+| Hideout | `0x2baf105b` | `DataMAC_Hideout.forge` |
+| WhiteRoom, WhiteRoom_E3 | `0x32e21e58`, `0xa90f051e` | `DataMAC_WhiteRoom.forge` |
+| TitleScreen | `0x1333e0f7` | `DataMAC_TitleScreen.forge` |
+| LGS01_Duomo | `0x28996aad` | |
+| LGS02_Palazzo_Medici | `0x37c799b9` | |
+| LGS03_Gimignano | `0x3f13009e` | |
+| LGS04_Novella | `0x3ce27b15` | |
+| LGS05_Forli_Citadel | `0x3be6cbf7` | |
+| LGS06_Frari | `0x289eafb5` | |
+| LGS07_San_Marco | `0x567e9b8c` | |
+| LGS08_ArsenalShipyard | `0x3fb8181a` | |
+| LGS09_Monteregionni | `0x43606cdd` | |
+| LGS10_Visitazione | `0x579779d4` | |
+
+The LGS worlds are the assassin tombs, each in `DataMAC_<name>.forge`.
 
 ## Stripped options
 
