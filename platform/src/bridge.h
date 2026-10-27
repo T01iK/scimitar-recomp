@@ -17,7 +17,7 @@ namespace scimitar::bridge {
 enum class Kind {
     String, Array, Dictionary, Number, Boolean, Data, URL, Bundle, Locale, Date,
     Enumerator, ProcessInfo, FileManager, AutoreleasePool, Lock, NotificationCenter,
-    Task, Other
+    Task, HIDDevice, Other
 };
 
 struct Object {

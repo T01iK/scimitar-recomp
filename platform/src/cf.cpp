@@ -37,6 +37,7 @@ uint32_t type_id(Kind k) {
     case Kind::Bundle: return 31;
     case Kind::Date: return 42;
     case Kind::Locale: return 43;
+    case Kind::HIDDevice: return 60;
     default: return 1;
     }
 }

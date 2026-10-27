@@ -7,6 +7,9 @@
 //   key down:  MacHandleChar(first UTF-16 unit), MacUpdateKeyModifiersState(ctrl,
 //              alt, shift), MacHandleKeyDown(keyCode)
 //   key up:    MacUpdateKeyModifiersState(...), MacHandleKeyUp(keyCode)
+//   key down/up also go to the virtual HID keyboard (platform/src/iokit.cpp),
+//              as HID usages: gameplay reads keys there, the calls above only
+//              feed text entry and the debug console
 //   mouse moved/dragged: deltaX/deltaY/deltaZ accumulate (floats)
 //   mouse button down/up: queued as (buttonNumber, type) events
 //
@@ -36,6 +39,7 @@ namespace scimitar {
 void gl_trace_frame();  // platform/src/opengl.cpp
 void gl_frame_presented(uint64_t frame);
 void set_display_mode(int width, int height);  // platform/src/coregraphics.cpp
+void hid_keyboard_event(uint32_t usage, bool down);  // platform/src/iokit.cpp
 }
 
 // A borderless (full-screen) window must still take the keyboard.
@@ -55,6 +59,7 @@ constexpr uint32_t kMacHandleChar = 0x000ee540;              // void MacHandleCh
 constexpr uint32_t kMacUpdateKeyModifiersState = 0x000ee4a0;  // void (bool ctrl, bool alt, bool shift)
 constexpr uint32_t kMacHandleKeyDown = 0x000ee530;           // void MacHandleKeyDown(unsigned short)
 constexpr uint32_t kMacHandleKeyUp = 0x000ee490;             // void MacHandleKeyUp(unsigned short)
+constexpr uint32_t kMacSetApplicationActive = 0x000eea50;    // void MacSetApplicationActive(bool)
 
 struct Shell {
     NSWindow* window = nil;
@@ -75,6 +80,43 @@ struct Shell {
     int window_w = 800, window_h = 600;
 };
 Shell g;
+std::atomic<uint64_t> g_frames{0};
+
+// Mac virtual key code -> HID keyboard usage (page 7), 0 for none.
+uint32_t hid_usage(uint16_t key) {
+    static const uint8_t kMap[128] = {
+        0x04, 0x16, 0x07, 0x09, 0x0b, 0x0a, 0x1d, 0x1b, 0x06, 0x19, 0x64, 0x05, 0x14, 0x1a, 0x08, 0x15,  // 0x00
+        0x1c, 0x17, 0x1e, 0x1f, 0x20, 0x21, 0x23, 0x22, 0x2e, 0x26, 0x24, 0x2d, 0x25, 0x27, 0x30, 0x12,  // 0x10
+        0x18, 0x2f, 0x0c, 0x13, 0x28, 0x0f, 0x0d, 0x34, 0x0e, 0x33, 0x31, 0x36, 0x38, 0x11, 0x10, 0x37,  // 0x20
+        0x2b, 0x2c, 0x35, 0x2a, 0x00, 0x29, 0xe7, 0xe3, 0xe1, 0x39, 0xe2, 0xe0, 0xe5, 0xe6, 0xe4, 0x00,  // 0x30
+        0x6c, 0x63, 0x00, 0x55, 0x00, 0x57, 0x00, 0x53, 0x00, 0x00, 0x00, 0x54, 0x58, 0x00, 0x56, 0x6d,  // 0x40
+        0x6e, 0x67, 0x62, 0x59, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f, 0x6f, 0x60, 0x61, 0x00, 0x00, 0x00,  // 0x50
+        0x3e, 0x3f, 0x40, 0x3c, 0x41, 0x42, 0x00, 0x44, 0x00, 0x68, 0x00, 0x69, 0x00, 0x43, 0x00, 0x45,  // 0x60
+        0x00, 0x6a, 0x49, 0x4a, 0x4b, 0x4c, 0x3d, 0x4d, 0x3b, 0x4e, 0x3a, 0x50, 0x4f, 0x51, 0x52, 0x00,  // 0x70
+    };
+    return key < 128 ? kMap[key] : 0;
+}  // presented frames
+
+// SCIMITAR_KEYS="frame:keycode,frame:keycode,...": scripted key presses (Mac
+// virtual key codes, e.g. 36 Return, 53 Escape, 49 Space) for unattended runs.
+struct ScriptedKey {
+    uint64_t frame;
+    uint16_t code;
+};
+std::vector<ScriptedKey> scripted_keys() {
+    std::vector<ScriptedKey> out;
+    if (const char* s = std::getenv("SCIMITAR_KEYS")) {
+        unsigned long long f;
+        unsigned k;
+        int n;
+        while (std::sscanf(s, "%llu:%u%n", &f, &k, &n) == 2) {
+            out.push_back({f, (uint16_t)k});
+            s += n;
+            if (*s == ',') s++;
+        }
+    }
+    return out;
+}
 
 constexpr uint32_t kWindowHandle = 0x0a2c0001;  // what the game holds as its NSWindow*
 
@@ -125,7 +167,47 @@ void apply_window_mode() {
     CGLUnlockContext(g.gl.CGLContextObj);
 }
 
+// Each scripted key is held for 10 frames, as a person would.
+void press_scripted_keys(Context& c) {
+    static std::vector<ScriptedKey> keys = scripted_keys();
+    static size_t next = 0;
+    static std::vector<ScriptedKey> held;
+    const uint64_t now = g_frames.load();
+    for (; next < keys.size() && keys[next].frame <= now; next++) {
+        const uint16_t k = keys[next].code;
+        std::fprintf(stderr, "ac2: frame %llu: key %u\n", (unsigned long long)now, k);
+        if (k == 36) scimitar::call_guest(c, kMacHandleChar, {13u});
+        scimitar::call_guest(c, kMacUpdateKeyModifiersState, {0u, 0u, 0u});
+        scimitar::call_guest(c, kMacHandleKeyDown, {(uint32_t)k});
+        scimitar::hid_keyboard_event(hid_usage(k), true);
+        held.push_back({now + 10, k});
+    }
+    for (size_t i = 0; i < held.size();)
+        if (held[i].frame <= now) {
+            scimitar::call_guest(c, kMacHandleKeyUp, {(uint32_t)held[i].code});
+            scimitar::hid_keyboard_event(hid_usage(held[i].code), false);
+            held.erase(held.begin() + i);
+        } else {
+            i++;
+        }
+}
+
+// The original delegate told the game when the application became active or
+// inactive (applicationDidFinishLaunching/DidBecomeActive/WillResignActive):
+// the pad manager, keyboard and mouse included, only runs while active. With
+// scripted keys (SCIMITAR_KEYS) the game is always active, focus or not.
+void track_activation(Context& c) {
+    static int last = -1;
+    static const bool always = std::getenv("SCIMITAR_KEYS") != nullptr;
+    const int active = always || NSApp.isActive ? 1 : 0;
+    if (active == last) return;
+    last = active;
+    scimitar::call_guest(c, kMacSetApplicationActive, {(uint32_t)active});
+}
+
 void pump(Context& c) {
+    track_activation(c);
+    press_scripted_keys(c);
     @autoreleasepool {
         apply_window_mode();
         for (;;) {
@@ -143,14 +225,29 @@ void pump(Context& c) {
                     scimitar::call_guest(c, kMacHandleChar, {(uint32_t)[e.characters characterAtIndex:0]});
                 modifiers(c, e);
                 scimitar::call_guest(c, kMacHandleKeyDown, {(uint32_t)e.keyCode});
+                if (!e.ARepeat) scimitar::hid_keyboard_event(hid_usage(e.keyCode), true);
                 to_app = false;  // no system beep for keys the window does not take
                 break;
             case NSEventTypeKeyUp:
                 if (e.modifierFlags & NSEventModifierFlagCommand) break;
                 modifiers(c, e);
                 scimitar::call_guest(c, kMacHandleKeyUp, {(uint32_t)e.keyCode});
+                scimitar::hid_keyboard_event(hid_usage(e.keyCode), false);
                 to_app = false;
                 break;
+            case NSEventTypeFlagsChanged: {
+                // A modifier key went down or up: down if its flag is now set.
+                NSEventModifierFlags flag = 0;
+                switch (e.keyCode) {
+                case 56: case 60: flag = NSEventModifierFlagShift; break;
+                case 59: case 62: flag = NSEventModifierFlagControl; break;
+                case 58: case 61: flag = NSEventModifierFlagOption; break;
+                case 55: case 54: flag = NSEventModifierFlagCommand; break;
+                }
+                if (flag) scimitar::hid_keyboard_event(hid_usage(e.keyCode), (e.modifierFlags & flag) != 0);
+                modifiers(c, e);
+                break;
+            }
             case NSEventTypeMouseMoved:
             case NSEventTypeLeftMouseDragged:
             case NSEventTypeRightMouseDragged:
@@ -257,6 +354,12 @@ void f_000fe590(Context& c) {
     static uint64_t frames = 0;
     static const char* shots = std::getenv("SCIMITAR_SCREENSHOT");
     frames++;
+    g_frames = frames;
+    static const uint64_t exit_frame = std::getenv("SCIMITAR_EXIT_FRAME") ? std::strtoull(std::getenv("SCIMITAR_EXIT_FRAME"), nullptr, 0) : 0;
+    if (exit_frame && frames >= exit_frame) {
+        std::fprintf(stderr, "ac2: exiting after %llu frames (SCIMITAR_EXIT_FRAME)\n", (unsigned long long)frames);
+        std::_Exit(0);
+    }
     scimitar::gl_frame_presented(frames);
     if (frames % 600 == 0) {
         std::fprintf(stderr, "ac2: %llu frames\n", (unsigned long long)frames);
