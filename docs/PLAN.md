@@ -164,7 +164,11 @@ Checked by scripted runs: the Ubisoft logo video, title, main menu (arrow keys),
 Exit to Desktop (clean exit), new session with name entry, the whole opening (security
 camera, Abstergo, Altaïr's memory, Lucy, the Animus) into the lab escape with Desmond
 walking, a save written at the first checkpoint, and loading it from a second run: the
-Story Mode list shows the session with its thumbnail and resumes there.
+Story Mode list shows the session with its thumbnail and resumes there. Options →
+Graphics lists the display's modes (the game keeps its settings in
+`~/Library/Application Support/Ubisoft/Assassin's Creed 2/Assassin2.ini`, as the
+original, and defaults to the desktop mode); switching resolution at runtime goes
+through the game's "keep these settings?" prompt and resizes the GL surface.
 
 The startup videos' "ko" directory is the original Mac build's own behaviour, not a
 port bug: `StartupVideoManager::DetectStartupVideosForLanguage` checks
