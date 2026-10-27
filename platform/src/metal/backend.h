@@ -411,6 +411,11 @@ private:
 
     // Caches.
     std::unordered_map<std::string, id<MTLLibrary>> libraries_;
+    // Functions by MSL and alpha function (-1 for vertex), kept like the
+    // libraries: pipelines_ keys on function addresses, so a function freed
+    // when its program is deleted or reloaded must never have its address
+    // reused by another shader (a stale pipeline after a world switch).
+    std::unordered_map<std::string, id<MTLFunction>> functions_;
     std::unordered_map<std::string, id<MTLRenderPipelineState>> pipelines_;
     std::unordered_map<uint64_t, id<MTLDepthStencilState>> depth_stencil_;
     std::unordered_map<uint64_t, id<MTLSamplerState>> samplers_;
@@ -455,6 +460,7 @@ private:
 
     // Programs and pipelines.
     id<MTLLibrary> library(const std::string& msl);
+    id<MTLFunction> function(const std::string& msl, int alpha);
     const arb::Program* vertex_variant(Program& p, uint32_t extra, uint32_t uint_mask, uint32_t int_mask,
                                        id<MTLFunction>* fn);
     id<MTLFunction> fragment_function(Program& p, int alpha);

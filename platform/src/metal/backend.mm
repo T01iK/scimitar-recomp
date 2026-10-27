@@ -1382,30 +1382,43 @@ const arb::Program* Backend::vertex_variant(Program& p, uint32_t extra, uint32_t
         arb::Options o;
         o.extra_varyings = extra, o.uint_attribs = uint_mask, o.int_attribs = int_mask;
         arb::Program v = arb::translate(p.text, o);
-        id<MTLFunction> f = nil;
-        if (v.ok)
-            if (id<MTLLibrary> lib = library(v.msl)) f = [lib newFunctionWithName:@"arb_main"];
+        id<MTLFunction> f = v.ok ? function(v.msl, -1) : nil;
         it = p.vertex_fns.emplace(key, std::make_pair(f, std::move(v))).first;
     }
     *fn = it->second.first;
     return &it->second.second;
 }
 
+id<MTLFunction> Backend::function(const std::string& msl, int alpha) {
+    std::string key = msl;
+    key += '\0';
+    key += (char)alpha;
+    auto it = functions_.find(key);
+    if (it != functions_.end()) return it->second;
+    id<MTLFunction> f = nil;
+    if (id<MTLLibrary> lib = library(msl)) {
+        if (alpha < 0) {
+            f = [lib newFunctionWithName:@"arb_main"];
+        } else {
+            MTLFunctionConstantValues* fc = [MTLFunctionConstantValues new];
+            if (alpha < 8) {
+                const uint32_t a = (uint32_t)alpha;
+                [fc setConstantValue:&a type:MTLDataTypeUInt atIndex:arb::kFcAlphaFunc];
+            }
+            NSError* err = nil;
+            const auto t0 = std::chrono::steady_clock::now();
+            f = [lib newFunctionWithName:@"arb_main" constantValues:fc error:&err];
+            compile_ms = compile_ms + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (!f) std::fprintf(stderr, "metal: fragment function: %s\n", err.localizedDescription.UTF8String);
+        }
+    }
+    functions_[key] = f;
+    return f;
+}
+
 id<MTLFunction> Backend::fragment_function(Program& p, int alpha) {
     __strong id<MTLFunction>& f = p.fragment_fns[alpha];
-    if (f) return f;
-    id<MTLLibrary> lib = library(p.base.msl);
-    if (!lib) return nil;
-    MTLFunctionConstantValues* fc = [MTLFunctionConstantValues new];
-    if (alpha < 8) {
-        const uint32_t a = (uint32_t)alpha;
-        [fc setConstantValue:&a type:MTLDataTypeUInt atIndex:arb::kFcAlphaFunc];
-    }
-    NSError* err = nil;
-    const auto t0 = std::chrono::steady_clock::now();
-    f = [lib newFunctionWithName:@"arb_main" constantValues:fc error:&err];
-    compile_ms = compile_ms + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    if (!f) std::fprintf(stderr, "metal: fragment function: %s\n", err.localizedDescription.UTF8String);
+    if (!f) f = function(p.base.msl, alpha);
     return f;
 }
 
