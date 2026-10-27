@@ -117,11 +117,14 @@ a random sample of 300.
 matrices, flattened bool and comparison blocks with an infinity in the side not
 taken, unrolled loops, `cmp`, `lrp`).
 
-## What is missing, and what it would take
+## Backlog
 
-| Piece | Effect | Cost |
+What is missing, and what it would take. Sound uses the Mac packs for now
+(`tools/pc_bundle.sh` links them unless `--pc-sound`).
+
+| Item | Effect | Cost |
 |---|---|---|
-| Wwise banks version 44 → 48 | the PC sound packs are silent (the Mac packs work: same project, same event IDs). `CAkBankMgr::ProcessBankHeader` accepts version 48 only (`AK_WrongBankVersion` otherwise); with the version rewritten to 48 as the packs were read (an experiment, not kept) the engine crashed parsing the first bus in the HIRC section (`CAkBus::SetInitialFxParams`), so the object layouts differ, not just the number | high: a bank converter for the HIRC object changes between the two Wwise versions (several days, with the community's bank documentation); or keep the Mac packs |
+| Wwise banks version 44 → 48 | the PC sound packs are silent (the Mac packs work: same project, same event IDs). `CAkBankMgr::ProcessBankHeader` accepts version 48 only (`AK_WrongBankVersion` otherwise); with the version rewritten to 48 as the packs were read (an experiment, not kept) the engine crashed parsing the first bus in the HIRC section (`CAkBus::SetInitialFxParams`), so the object layouts differ, not just the number | high: a bank converter for the HIRC object changes between the two Wwise versions (several days, with the community's bank documentation). Workaround in place: the Mac packs |
 | Trees (`RealTree`) | 24 tree vertex shaders read texture coordinates 9-10, which ARB cannot address; they fall back to drawing nothing. The Mac's tree shaders use other inputs, and `CompiledRealTreeMesh` records differ by a few bytes each | medium (about a day): find which attributes the Mac engine binds for tree vertex formats, map 9-10 there, check the record differences |
 | `texldl` with an explicit LOD | sampled with the implicit LOD | small for Metal (`TXL` in the ARB → MSL translator, about two hours); not possible in ARB for GL |
 | `vFace` | back faces of two-sided materials lit as front faces | small for Metal; not possible in ARB |
