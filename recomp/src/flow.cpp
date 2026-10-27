@@ -66,7 +66,7 @@ bool is_sse(ZydisMnemonic m) {
     S(PSLLD) S(PSRLD) S(PSRAD) S(PSLLQ) S(PSRLQ) S(PSLLW) S(PSRLW) S(PSRAW) S(PSLLDQ) S(PSRLDQ)
     S(PUNPCKLBW) S(PUNPCKHBW) S(PUNPCKLWD) S(PUNPCKHWD) S(PUNPCKLDQ) S(PUNPCKHDQ)
     S(PUNPCKLQDQ) S(PUNPCKHQDQ)
-    S(LDMXCSR) S(STMXCSR)
+    S(LDMXCSR) S(STMXCSR) S(CVTPI2PS)
 #undef S
         return true;
     default:
@@ -151,21 +151,49 @@ uint32_t pic_base(const DecodedFunction& fn, ZydisRegister r) {
     return v;
 }
 
-// Number of table entries implied by a bounds check shortly before the jump:
-// `cmp x, imm` followed by `ja default` (imm + 1 entries) or `jae` (imm). 0 if
-// none is found.
+// Number of table entries implied by the bounds check that guards the jump:
+// `cmp x, imm` then `ja default` (imm + 1 entries; or `jae`, imm) on the path
+// that falls through to the table, or `jbe table` (`jb`) on the path that
+// branches to it. The check may sit in another block that jumps to the
+// table's block, so predecessors through branches are searched as well as the
+// straight-line ones. 0 if none is found within a few instructions.
 uint32_t table_bound(const DecodedFunction& fn, uint32_t jmp_addr) {
-    const Insn* i = previous(fn, jmp_addr);
-    for (int k = 0; i && k < 10; k++, i = previous(fn, i->addr)) {
-        const auto m = i->in.mnemonic;
-        if (m != ZYDIS_MNEMONIC_JNBE && m != ZYDIS_MNEMONIC_JNB) continue;
-        const Insn* c = previous(fn, i->addr);
+    struct Item { uint32_t addr; int depth; };
+    std::vector<Item> work{{jmp_addr, 0}};
+    std::set<uint32_t> seen;
+    auto check = [&](const Insn& jcc, bool taken) -> uint32_t {
+        const auto m = jcc.in.mnemonic;
+        const bool falls_ok = !taken && (m == ZYDIS_MNEMONIC_JNBE || m == ZYDIS_MNEMONIC_JNB);
+        const bool taken_ok = taken && (m == ZYDIS_MNEMONIC_JBE || m == ZYDIS_MNEMONIC_JB);
+        if (!falls_ok && !taken_ok) return 0;
+        const Insn* c = previous(fn, jcc.addr);
         if (!c || c->in.mnemonic != ZYDIS_MNEMONIC_CMP ||
             c->ops[1].type != ZYDIS_OPERAND_TYPE_IMMEDIATE)
             return 0;
         const uint64_t imm = c->ops[1].imm.value.u & 0xffffffffu;
         if (imm > 4096) return 0;
-        return (uint32_t)imm + (m == ZYDIS_MNEMONIC_JNBE ? 1 : 0);
+        const bool inclusive = m == ZYDIS_MNEMONIC_JNBE || m == ZYDIS_MNEMONIC_JBE;
+        return (uint32_t)imm + (inclusive ? 1 : 0);
+    };
+    while (!work.empty()) {
+        const Item it = work.back();
+        work.pop_back();
+        if (it.depth > 10 || !seen.insert(it.addr).second) continue;
+        // Straight-line predecessor.
+        if (const Insn* p = previous(fn, it.addr); p && p->falls_through) {
+            if (p->xfer == Xfer::CondJump) {
+                if (uint32_t n = check(*p, false)) return n;
+            }
+            work.push_back({p->addr, it.depth + 1});
+        }
+        // Branches to this address.
+        if (fn.labels.count(it.addr))
+            for (const auto& [a, j] : fn.insns)
+                if ((j.xfer == Xfer::CondJump || j.xfer == Xfer::Jump) && j.target == it.addr) {
+                    if (j.xfer == Xfer::CondJump)
+                        if (uint32_t n = check(j, true)) return n;
+                    work.push_back({a, it.depth + 1});
+                }
     }
     return 0;
 }

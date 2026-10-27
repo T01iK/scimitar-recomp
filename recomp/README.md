@@ -39,8 +39,8 @@ Image-mode output contains translated game code: it goes to `build/gen/`, never 
   tables are recognised in the compiler's three forms (`jmp *T(,%i,4)`,
   `lea (,%i,4),%r; jmp *T(%r)`, and PIC-relative `mov K(%pic,%i,4),%r; add %pic,%r;
   jmp *%r` with `%pic` set by `call next; pop`); the entry count comes from the
-  `cmp imm; ja` bounds check, or the table ends at the first entry outside the
-  function. Their targets are decoded like any branch target. The compiler emits nothing
+  `cmp imm; ja`/`jbe` bounds check (found through straight-line and branch
+  predecessors), or else the table ends at the first entry outside the function. Their targets are decoded like any branch target. The compiler emits nothing
   after calls that never return (or only `nop` padding), so falling into the next
   function right after a call ends the function quietly; the generated code calls
   `fatal` if execution ever gets there.
@@ -89,7 +89,9 @@ any host: invalid operations give the negative default NaN and NaN operands
 propagate as on x86 (ARM's default NaN is positive), float-to-int conversions give
 `0x80000000` instead of saturating, min/max follow x86's operand rule. rcp/rsqrt are
 exact (as in Unicorn); real CPUs return 12-bit approximations. `ldmxcsr` applies the
-rounding mode and flush-to-zero to the host FPU. MMX registers are not supported.
+rounding mode and flush-to-zero to the host FPU. MMX (only Wwise's sample converters
+use it) aliases the x87 registers as on hardware: `mmN` is the significand of physical
+register N, MMX instructions set TOP to 0 and every tag valid, `emms` empties them.
 
 Also: string instructions (`movs`/`stos`/`lods`/`cmps`/`scas` with `rep`/`repe`/`repne`
 and the direction flag), `lock` forms of `add`/`sub`/`and`/`or`/`xor`/`inc`/`dec`/`xadd`
@@ -104,10 +106,9 @@ and `xchg` with memory as host atomics (sequentially consistent), rotates, `shld
 |---|---|---|
 | `lzo1x_decompress_safe` fixture | 1 / 431 | 286/286 vectors identical to the original x86 |
 | AC2 forge tables, file read and decompression (`tests/forge`) | 93 / 4142, 5 imports | identical to the original x86 on the real `DataMAC.forge`; decompressed data identical to `liblzo2` |
-| AC2 differential test (`tests/difftest`): 1500 game functions chosen by `--difftest-candidates` to cover every instruction kind (about 80 SSE mnemonics, x87 arithmetic, jump tables, string, locked and bit instructions), generated inputs, 8 cases each; registers, x87 state and writable memory compared | 2276 / 72169 | 8916 of 8916 cases run identical to Unicorn (1296 functions; 204 had no case that ran: inputs faulted or left the closure) |
+| AC2 differential test (`tests/difftest`): 1500 game functions chosen by `--difftest-candidates` to cover every instruction kind (about 80 SSE mnemonics, x87 arithmetic, jump tables, string, locked and bit instructions), generated inputs, 8 cases each; registers, x87 state and writable memory compared | 2276 / 72169 | 8889 of 8889 cases run identical to Unicorn (1294 functions; 206 had no case that ran: inputs faulted or left the closure); the 4 MMX converters identical in every case that ran |
 
-Whole image (`--coverage`): 208,762 of 208,769 functions translate on their own
-(7,893,699 of the 7,894,901 instructions control flow reaches). Left: `start` (the
-process entry, replaced by the port), 4 Wwise sample converters using MMX
-(`cvtpi2ps`), 2 `CAkResampler` functions with overlapping instructions. 799 jump
-tables resolve; 5,413 other indirect jumps are tail calls through a pointer.
+Whole image (`--coverage`): 208,768 of 208,769 functions translate on their own
+(7,894,818 of the 7,894,841 instructions control flow reaches); the one left is
+`start`, the process entry, which the port replaces. 799 jump tables resolve; 5,413
+other indirect jumps are tail calls through a pointer.

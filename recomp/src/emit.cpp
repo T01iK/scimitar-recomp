@@ -565,6 +565,80 @@ public:
         }
     }
 
+
+    static bool is_mmx(const ZydisDecodedOperand& op) {
+        return op.type == ZYDIS_OPERAND_TYPE_REGISTER &&
+               ZydisRegisterGetClass(op.reg.value) == ZYDIS_REGCLASS_MMX;
+    }
+    static int mmn(const ZydisDecodedOperand& op) { return op.reg.value - ZYDIS_REGISTER_MM0; }
+
+    // A 64-bit MMX source: register or m64.
+    std::string msrc(const ZydisDecodedOperand& op) {
+        if (is_mmx(op)) return fmt("x87::mm(c.fpu, %d)", mmn(op));
+        if (op.type == ZYDIS_OPERAND_TYPE_MEMORY) return fmt("rd64(M, %s)", ea(op).c_str());
+        die("unexpected MMX source operand");
+    }
+
+    // MMX instructions (the game has a few, in Wwise's sample converters).
+    void mmx(const Insn& i) {
+        const auto m = i.in.mnemonic;
+        const auto* o = i.ops;
+        auto set = [&](const std::string& v) {
+            line(fmt("x87::set_mm(c.fpu, %d, %s);", mmn(o[0]), v.c_str()));
+        };
+        auto bin = [&](const char* fn) {
+            set(fmt("sse::mmx(sse::%s, x87::mm(c.fpu, %d), %s)", fn, mmn(o[0]), msrc(o[1]).c_str()));
+        };
+        auto shift = [&](const char* fn) {
+            const std::string n = o[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE
+                                      ? fmt("%uu", (unsigned)(o[1].imm.value.u & 0xff))
+                                      : msrc(o[1]);
+            set(fmt("sse::mmx_shift(sse::%s, x87::mm(c.fpu, %d), %s)", fn, mmn(o[0]), n.c_str()));
+        };
+        auto unpack = [&](const char* kind, const char* low) {
+            set(fmt("sse::mmx_%s(sse::%s, x87::mm(c.fpu, %d), %s)", kind, low, mmn(o[0]),
+                    msrc(o[1]).c_str()));
+        };
+        switch (m) {
+        case ZYDIS_MNEMONIC_MOVQ:
+            if (is_mmx(o[0])) set(msrc(o[1]));
+            else line(fmt("wr64(M, %s, x87::mm(c.fpu, %d));", ea(o[0]).c_str(), mmn(o[1])));
+            return;
+        case ZYDIS_MNEMONIC_MOVD:
+            if (is_mmx(o[0])) set(fmt("(uint64_t)%s", read(o[1], 32).c_str()));
+            else line(write(o[0], fmt("(uint32_t)x87::mm(c.fpu, %d)", mmn(o[1]))));
+            return;
+        case ZYDIS_MNEMONIC_CVTPI2PS:
+            line(fmt("%s = sse::cvtpi2ps(%s, %s);", xmm(o[0]).c_str(), xmm(o[0]).c_str(),
+                     msrc(o[1]).c_str()));
+            return;
+        case ZYDIS_MNEMONIC_PAND: bin("pand"); return;
+        case ZYDIS_MNEMONIC_PANDN: bin("pandn"); return;
+        case ZYDIS_MNEMONIC_POR: bin("por"); return;
+        case ZYDIS_MNEMONIC_PXOR: bin("pxor"); return;
+        case ZYDIS_MNEMONIC_PADDD: bin("paddd"); return;
+        case ZYDIS_MNEMONIC_PADDW: bin("paddw"); return;
+        case ZYDIS_MNEMONIC_PCMPGTW: bin("pcmpgtw"); return;
+        case ZYDIS_MNEMONIC_PCMPGTD: bin("pcmpgtd"); return;
+        case ZYDIS_MNEMONIC_PSLLD: shift("pslld"); return;
+        case ZYDIS_MNEMONIC_PSRLD: shift("psrld"); return;
+        case ZYDIS_MNEMONIC_PSRAD: shift("psrad"); return;
+        case ZYDIS_MNEMONIC_PSLLW: shift("psllw"); return;
+        case ZYDIS_MNEMONIC_PSRLW: shift("psrlw"); return;
+        case ZYDIS_MNEMONIC_PSRAW: shift("psraw"); return;
+        case ZYDIS_MNEMONIC_PSLLQ: shift("psllq"); return;
+        case ZYDIS_MNEMONIC_PSRLQ: shift("psrlq"); return;
+        case ZYDIS_MNEMONIC_PUNPCKLBW: unpack("punpckl", "punpcklbw"); return;
+        case ZYDIS_MNEMONIC_PUNPCKLWD: unpack("punpckl", "punpcklwd"); return;
+        case ZYDIS_MNEMONIC_PUNPCKLDQ: unpack("punpckl", "punpckldq"); return;
+        case ZYDIS_MNEMONIC_PUNPCKHBW: unpack("punpckh", "punpcklbw"); return;
+        case ZYDIS_MNEMONIC_PUNPCKHWD: unpack("punpckh", "punpcklwd"); return;
+        case ZYDIS_MNEMONIC_PUNPCKHDQ: unpack("punpckh", "punpckldq"); return;
+        default:
+            die("unsupported MMX instruction at %08x: %s", i.addr, i.text.c_str());
+        }
+    }
+
     // Returns false if this is not an SSE form (string movsd/cmpsd).
     bool sse(const Insn& i, uint8_t want) {
         const auto m = i.in.mnemonic;
@@ -579,13 +653,11 @@ public:
             return true;
         }
         bool any_xmm = false;
-        for (unsigned k = 0; k < n; k++) any_xmm |= is_xmm(o[k]);
+        for (unsigned k = 0; k < n; k++) any_xmm |= is_xmm(o[k]) || is_mmx(o[k]);
         if (!any_xmm && (m == ZYDIS_MNEMONIC_MOVSD || m == ZYDIS_MNEMONIC_CMPSD))
             return false;  // the string instructions of the same name
         for (unsigned k = 0; k < n; k++)
-            if (o[k].type == ZYDIS_OPERAND_TYPE_REGISTER &&
-                ZydisRegisterGetClass(o[k].reg.value) == ZYDIS_REGCLASS_MMX)
-                die("MMX operand at %08x: %s", i.addr, i.text.c_str());
+            if (is_mmx(o[k])) return mmx(i), true;
         auto binary = [&](const char* fn, unsigned bits) {
             line(fmt("%s = sse::%s(%s, %s);", xmm(o[0]).c_str(), fn, xmm(o[0]).c_str(),
                      xsrc(o[1], bits).c_str()));
@@ -1152,7 +1224,8 @@ public:
             line("c.df = 1;");
             return;
         case ZYDIS_MNEMONIC_EMMS:
-            return;  // no MMX state is modelled
+            line("x87::emms(c.fpu);");
+            return;
         case ZYDIS_MNEMONIC_INT3:
             line(fmt("fatal(\"int3 (breakpoint) at %08x\");", i.addr));
             return;

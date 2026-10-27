@@ -282,6 +282,27 @@ inline X pshufd(const X&, const X& s, int imm) {
     return r;
 }
 
+// ---- MMX (64-bit) forms, through the SSE helpers on the low half ----
+inline uint64_t mmx(X (*op)(X, const X&), uint64_t d, uint64_t s) {
+    return u64(op(from64(d), from64(s)), 0);
+}
+inline uint64_t mmx_shift(X (*op)(X, uint64_t), uint64_t d, uint64_t n) {
+    return u64(op(from64(d), n), 0);
+}
+// The "high" unpacks interleave the upper halves of the 64-bit operands.
+inline uint64_t mmx_punpckh(X (*low)(const X&, const X&), uint64_t d, uint64_t s) {
+    return u64(low(from64(d >> 32), from64(s >> 32)), 0);
+}
+inline uint64_t mmx_punpckl(X (*low)(const X&, const X&), uint64_t d, uint64_t s) {
+    return u64(low(from64(d), from64(s)), 0);
+}
+// cvtpi2ps: two int32 to the low two floats; the upper two are kept.
+inline X cvtpi2ps(X d, uint64_t s) {
+    set(d, 0, (float)(int32_t)(uint32_t)s);
+    set(d, 1, (float)(int32_t)(uint32_t)(s >> 32));
+    return d;
+}
+
 // ---- MXCSR ----
 // Applies MXCSR's rounding control and flush-to-zero to the host FPU.
 void ldmxcsr(Context& c, uint32_t v);

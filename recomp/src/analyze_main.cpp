@@ -55,6 +55,7 @@ std::string feature_of(const Insn& i) {
             const auto cls = ZydisRegisterGetClass(op.reg.value);
             if (cls == ZYDIS_REGCLASS_XMM) return std::string("sse:") + ZydisMnemonicGetString(m);
             if (cls == ZYDIS_REGCLASS_X87) return std::string("x87:") + ZydisMnemonicGetString(m);
+            if (cls == ZYDIS_REGCLASS_MMX) return std::string("mmx:") + ZydisMnemonicGetString(m);
         }
     }
     if (i.in.meta.isa_set == ZYDIS_ISA_SET_X87 || i.in.meta.category == ZYDIS_CATEGORY_X87_ALU)

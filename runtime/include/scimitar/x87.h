@@ -79,5 +79,20 @@ inline void pop(X87& s) {
     s.top = (s.top + 1) & 7;
 }
 
+// MMX registers alias the x87 registers: mmN is the significand of physical
+// register N. Writing one sets its exponent field to all ones, and every MMX
+// instruction sets TOP to 0 and marks all registers in use; emms empties them.
+inline uint64_t mm(X87& s, int n) {
+    s.top = 0;
+    s.valid = 0xff;
+    return s.r[n].mant;
+}
+inline void set_mm(X87& s, int n, uint64_t v) {
+    s.top = 0;
+    s.valid = 0xff;
+    s.r[n] = {v, 0xffff};
+}
+inline void emms(X87& s) { s.valid = 0; }
+
 }  // namespace x87
 }  // namespace scimitar
