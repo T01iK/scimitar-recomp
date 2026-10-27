@@ -97,6 +97,14 @@ if(APPLE)
                           ${AUDIOTOOLBOX_FW} ${AUDIOUNIT_FW} ${COREAUDIO_FW} ${APPSERVICES_FW})
 endif()
 target_link_libraries(scimitar_platform PUBLIC scimitar_runtime)
+# Bink videos through FFmpeg (optional: without it the game skips its videos).
+if(PkgConfig_FOUND)
+    pkg_check_modules(FFMPEG IMPORTED_TARGET libavformat libavcodec libavutil libswscale libswresample)
+endif()
+if(FFMPEG_FOUND)
+    target_link_libraries(scimitar_platform PUBLIC PkgConfig::FFMPEG)
+    target_compile_definitions(scimitar_platform PRIVATE SCIMITAR_HAVE_FFMPEG)
+endif()
 
 # The local replacement for the Orbit launcher library (saves), as the game drives it.
 add_executable(orbit_test tests/orbit/orbit_test.cpp)

@@ -153,7 +153,8 @@ from the shell (the pad manager is off until then); keyboard through IOKit HID, 
 Cocoa key handlers (`MacHandleKeyDown` only feeds the debug console); rwlocks that
 another thread may unlock.
 
-Not done yet: Bink videos (stubbed, so FMVs are skipped), game pads, mouse capture
+Bink videos play through FFmpeg (`platform/src/bink.cpp`: the Ubisoft logo at startup,
+with its audio track on a host output unit). Not done yet: game pads, mouse capture
 (motion comes from `NSEvent` deltas), one
 texture unit samples a colour texture as depth (Apple's GL warns once; shadows may be
 missing).

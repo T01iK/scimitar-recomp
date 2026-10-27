@@ -40,7 +40,7 @@ the game and implementing what the stubs report is how this layer grows.
 | `src/iokit.cpp` | IOKit HID: one virtual keyboard fed by the shell (`hid_keyboard_event`, HID usages) and a silent virtual mouse; the game needs both to read the keyboard. Service lookups find nothing |
 | `src/coregraphics.cpp` | the pre-10.6 display mode dictionaries (with the safe-for-hardware flag the engine filters on); mode switches are reported by the shell (`set_display_mode`) instead of changing the display |
 | `src/carbon_fork.cpp` | Carbon `FSOpenFork`, `PBReadForkSync/Async`, `FSCloseFork`: async reads on a worker thread that calls the guest completion routine |
-| `src/bink.cpp` | Bink stub: `BinkOpen` fails, so videos are skipped (FFmpeg-based playback is planned) |
+| `src/bink.cpp` | the 14 Bink functions on FFmpeg (bink demuxer, binkvideo/binkaudio decoders, swscale to the 32-bit BGRA the game copies into its texture, swresample to a host output unit per video); the BINK structure the game reads lives in guest memory; frames are paced by the wall clock. Without FFmpeg (found by pkg-config) `BinkOpen` fails and videos are skipped |
 | `src/orbit.cpp` | not an import: the 22 `MgOrbitdll*` functions of `ubiorbitapi_r2.dylib` (`scimitar/orbit.h`), an offline session and saves as local files; installed by the AC2 override of `LibraryLoader::PrivLoadLibrary` in `games/ac2/overrides.cpp` |
 
 Native functions the game calls through pointers (vtables, callbacks, the Orbit
@@ -54,4 +54,4 @@ static initializers and calls the game's `main`.
 
 The Cocoa shell itself (application, window, OpenGL context, event pump, display
 modes) is game code in `games/ac2/shell.mm`, which replaces the game's `Mac*`
-functions. Still to come: Bink via FFmpeg, game pads, mouse capture.
+functions. Still to come: game pads, mouse capture.

@@ -361,6 +361,7 @@ void f_000fe590(Context& c) {
     static const char* shots = std::getenv("SCIMITAR_SCREENSHOT");
     frames++;
     g_frames = frames;
+    static auto last = std::chrono::steady_clock::now();  // progress line timing
     static const uint64_t exit_frame = std::getenv("SCIMITAR_EXIT_FRAME") ? std::strtoull(std::getenv("SCIMITAR_EXIT_FRAME"), nullptr, 0) : 0;
     if (exit_frame && frames >= exit_frame) {
         std::fprintf(stderr, "ac2: exiting after %llu frames (SCIMITAR_EXIT_FRAME)\n", (unsigned long long)frames);
@@ -368,7 +369,6 @@ void f_000fe590(Context& c) {
     }
     scimitar::gl_frame_presented(frames);
     if (frames % 600 == 0) {
-        static auto last = std::chrono::steady_clock::now();
         const auto now = std::chrono::steady_clock::now();
         std::fprintf(stderr, "ac2: %llu frames (%.0f fps)\n", (unsigned long long)frames,
                      600 / std::chrono::duration<double>(now - last).count());
