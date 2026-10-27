@@ -28,7 +28,8 @@ What differs from the Mac:
   and the level the game renders.
 - **Display.** The screen's pixels and refresh rate are the one display mode
   set the game sees (`set_host_display`); the picture is letterboxed to the
-  mode's aspect. 120 Hz is allowed on iPhone (`CADisableMinimumFrameDurationOnPhone`).
+  mode's aspect, and the game fills that mode whatever its shape, with the HUD
+  at the screen's edges (`games/ac2/view.cpp`, `hud.cpp`). 120 Hz is allowed on iPhone (`CADisableMinimumFrameDurationOnPhone`).
 - **Background.** The game is told it is inactive, its settings are written,
   and the render thread waits at a frame boundary until the app is in front.
 - **Videos.** None yet: FFmpeg is not built for iOS, so the game skips them.

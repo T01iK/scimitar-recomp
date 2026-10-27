@@ -1,8 +1,8 @@
 # games/ac2
 
 Assassin's Creed II (Mac 1.0.1). What only AC2 has is here: `game.cpp` (its
-`game::Info`: names, paths, the PadProxyMac offset), `native_math.cpp`, and the
-iOS build (`ios/`). The port's entry point, shells and overrides are shared
+`game::Info`: names, paths, the PadProxyMac offset), `native_math.cpp`,
+`view.cpp`, `hud.cpp`, and the iOS build (`ios/`). The port's entry point, shells and overrides are shared
 with Brotherhood in `games/common` (below), and the top-level CMakeLists builds
 it with `scimitar_add_game(ac2 ...)`, which lists the functions AC2 overrides.
 Machine-specific paths (e.g. where the game is installed) go in
@@ -51,6 +51,27 @@ computes the same bits:
 
 `tests/difftest/native_test.cpp` (`ctest -R native_math`, needs the game) runs each
 against the original x86 in Unicorn.
+
+`view.cpp` replaces `View::UpdateViewportSize` so the game fills screens that are
+not 16:9. Every view is created with the aspect type `Aspect_16x9`, which fits a
+16:9 viewport inside the render target and leaves the rest black (bars on 16:10
+Macs, the iPad and the iPhone); nothing in the options changes it. With the
+replacement, `Aspect_16x9` behaves as the engine's unused `Aspect_Full`: the
+viewport is the whole target, and the projection follows its shape (the
+vertical field of view is kept, so wider screens see more to the sides).
+`SCIMITAR_ASPECT=16:9` keeps the original bars. The UI, Flash movies laid out on a
+1280x720 stage, is then scaled to fit the screen from its top left; `view.cpp`
+sets the two constants the UI's scale and the icons over people are computed from.
+
+`hud.cpp` (a replacement of `FireItem::Render`) puts the HUD at the screen's edges
+on screens of other shapes: each movie, or each component of the HUD's master
+movie (`HUD_Money`, `HUD_Controls`, ...), moves to its anchor, by its player's
+viewport origin, by its clip's `_x`/`_y` (set as ActionScript's `setProperty` sets
+them), or, for the minimap, whose map picture the game draws itself, by shifting
+its draws on the screen (Metal; on GL the minimap keeps the fitted place). Menus
+are centred. `SCIMITAR_TRACE_UI=1` prints the movies and their anchors;
+`SCIMITAR_EXTRA_MODE=WxH` offers one more display mode, to try other shapes on a
+Mac.
 
 Playing with a controller: connect it (USB or Bluetooth) before starting `build/ac2`;
 the game looks for pads once, at startup. The shell then makes it the selected input

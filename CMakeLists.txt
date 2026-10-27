@@ -347,15 +347,18 @@ if(SCIMITAR_FULL_IMAGE AND APPLE)
     if("ac2" IN_LIST SCIMITAR_GAMES AND EXISTS "${AC2_BINARY}")
         # AC2 links the Orbit client statically: its library loader installs the
         # local Orbit. Hot math of the render thread, native (native_math.cpp,
-        # tested by native_test).
+        # tested by native_test). The view's aspect fills any screen (view.cpp),
+        # and the HUD's movies keep to its edges (hud.cpp).
         scimitar_add_game(ac2 "${AC2_BINARY}"
             OVERRIDES _MacScheduleSwitchMode _MacSwitchModeIfNeeded
                       __ZN2mg11orbitclient13LibraryLoader15PrivLoadLibraryEv
+                      __ZN8scimitar4View18UpdateViewportSizeEv __ZN8scimitar8FireItem6RenderEv
                       __ZN8scimitar18CullPlaneAABBoxResERKN4Gear7Vector4IfEES4_S4_
                       __ZN4Gear8Matrix44IfEmLERKS1_ __ZNK4Gear11Quaternion4IfE8ToMatrixERNS_8Matrix44IfEE
                       __ZN8scimitar15IsConstantEqualIN4Gear7Vector4IfEEEEbRKT_S6_
                       __ZN8scimitar6IColor16ConvertFromFloatERKN4Gear7Vector4IfEE
-            SOURCES games/ac2/game.cpp games/ac2/native_math.cpp)
+            SOURCES games/ac2/game.cpp games/ac2/native_math.cpp games/ac2/view.cpp
+                    games/ac2/hud.cpp)
     endif()
     set(ACB_BINARY "${ACB_APP}/Contents/MacOS/scimitar_sf")
     if("acb" IN_LIST SCIMITAR_GAMES AND EXISTS "${ACB_BINARY}")

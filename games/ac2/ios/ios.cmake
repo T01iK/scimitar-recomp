@@ -40,7 +40,8 @@ separate_arguments(SCIMITAR_GEN_OPT_LIST UNIX_COMMAND "${SCIMITAR_GEN_OPT}")
 set_source_files_properties(${AC2_GEN_SOURCES} PROPERTIES COMPILE_OPTIONS "${SCIMITAR_GEN_OPT_LIST}")
 
 add_executable(ac2 MACOSX_BUNDLE games/common/main.cpp games/common/overrides.cpp games/ac2/game.cpp
-               games/ac2/native_math.cpp games/ac2/pc_data.cpp
+               games/ac2/native_math.cpp games/ac2/view.cpp games/ac2/hud.cpp
+               games/ac2/pc_data.cpp
                games/common/shell_ios.mm games/common/shell_common.mm)
 target_include_directories(ac2 PRIVATE games/common)
 set_source_files_properties(games/common/shell_ios.mm games/common/shell_common.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")

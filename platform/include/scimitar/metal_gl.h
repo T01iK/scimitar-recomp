@@ -34,6 +34,10 @@ void request_dump();
 std::string take_dump_result();
 // Counts of the frame for SCIMITAR_TRACE_GL (stderr).
 void trace_frame();
+// Moves what is drawn from now on by (dx, dy) pixels of the target (x right,
+// y down), viewport and scissor alike; (0, 0) stops. For the UI: one movie of
+// the HUD placed at another edge of the screen (games/ac2/hud.cpp).
+void set_draw_shift(int dx, int dy);
 // Total time spent compiling MSL and building pipelines so far (ms).
 double compile_ms();
 

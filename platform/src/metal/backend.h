@@ -347,6 +347,7 @@ public:
     bool read_default(int* w, int* h, std::vector<uint8_t>* rgb);
     std::atomic<int> drawable_w{0}, drawable_h{0};
     std::atomic<bool> vsync{true};
+    int shift_x = 0, shift_y = 0;  // set_draw_shift: GL's x, and y counted up from the bottom
 
     // Frame dumps (F13, dump.mm): the next frame's passes as images, its draws as text.
     std::atomic<bool> dump_requested{false};

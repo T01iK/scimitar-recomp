@@ -634,6 +634,9 @@ bool read_default(int* width, int* height, std::vector<uint8_t>* rgb) {
 }
 double compile_ms() { return B().compile_ms.load(); }
 
+void set_draw_shift(int dx, int dy) {
+    B().shift_x = dx, B().shift_y = -dy;
+}
 void trace_frame() {
     static const bool on = std::getenv("SCIMITAR_TRACE_GL") != nullptr;
     if (!on) return;

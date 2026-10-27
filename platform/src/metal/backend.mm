@@ -1487,13 +1487,14 @@ void Backend::set_dynamic_state(int tw, int th) {
     }
     // GL's viewport and scissor rectangles count rows from the bottom, which
     // is row 0 of our images: they are used as they are.
-    const MTLViewport vp = {(double)st.viewport[0], (double)st.viewport[1], (double)st.viewport[2], (double)st.viewport[3],
-                            std::clamp(st.depth_near, 0.0, 1.0), std::clamp(st.depth_far, 0.0, 1.0)};
+    const MTLViewport vp = {(double)(st.viewport[0] + shift_x), (double)(st.viewport[1] + shift_y), (double)st.viewport[2],
+                            (double)st.viewport[3], std::clamp(st.depth_near, 0.0, 1.0), std::clamp(st.depth_far, 0.0, 1.0)};
     if (std::memcmp(&vp, &ec_.viewport, sizeof vp) != 0) [enc_ setViewport:vp], ec_.viewport = vp;
     MTLScissorRect sc = {0, 0, (NSUInteger)tw, (NSUInteger)th};
     if (st.scissor_test) {
-        const int x0 = std::clamp(st.scissor[0], 0, tw), y0 = std::clamp(st.scissor[1], 0, th);
-        const int x1 = std::clamp(st.scissor[0] + st.scissor[2], 0, tw), y1 = std::clamp(st.scissor[1] + st.scissor[3], 0, th);
+        const int sx = st.scissor[0] + shift_x, sy = st.scissor[1] + shift_y;
+        const int x0 = std::clamp(sx, 0, tw), y0 = std::clamp(sy, 0, th);
+        const int x1 = std::clamp(sx + st.scissor[2], 0, tw), y1 = std::clamp(sy + st.scissor[3], 0, th);
         sc = {(NSUInteger)x0, (NSUInteger)y0, (NSUInteger)std::max(0, x1 - x0), (NSUInteger)std::max(0, y1 - y0)};
     }
     if (std::memcmp(&sc, &ec_.scissor, sizeof sc) != 0) [enc_ setScissorRect:sc], ec_.scissor = sc;

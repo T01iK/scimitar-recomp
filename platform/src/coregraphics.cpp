@@ -12,8 +12,11 @@
 #include <ApplicationServices/ApplicationServices.h>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <vector>
 
@@ -81,6 +84,15 @@ std::vector<std::pair<int, int>> modes() {
     for (const auto& m : kModes)
         if (m[0] <= W && m[1] <= H) out.emplace_back(m[0], m[1]);
     if (out.empty() || out.back() != std::make_pair(W, H)) out.emplace_back(W, H);
+    // SCIMITAR_EXTRA_MODE=WxH: one more mode (tests of other screen shapes, such
+    // as a phone's 2560x1178), before the display's own, which stays the last.
+    static const std::pair<int, int> extra = [] {
+        int w = 0, h = 0;
+        if (const char* e = std::getenv("SCIMITAR_EXTRA_MODE")) std::sscanf(e, "%dx%d", &w, &h);
+        return std::make_pair(w, h);
+    }();
+    if (extra.first > 0 && extra.second > 0 && std::find(out.begin(), out.end(), extra) == out.end())
+        out.insert(out.end() - 1, extra);
     return out;
 }
 
