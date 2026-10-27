@@ -271,7 +271,9 @@ Guest memory is host memory, and Metal can wrap host memory:
 ## Textures
 
 - **Formats** (to confirm with a census of the `glTexImage*` formats at load):
-  - DXT1/3/5 → BC1/2/3 (Apple silicon Macs support BC). RGB DXT1 gets an
+  - DXT1/3/5 → BC1/2/3 (Apple silicon Macs support BC; so do iPhones and iPads
+    from the A17 Pro and M1 on). Where the GPU has no BC formats the blocks are
+    decoded to RGBA8 on upload (`decode_bc`; `SCIMITAR_NO_BC=1` forces it). RGB DXT1 gets an
     alpha-one swizzle, because Metal's BC1 decodes the 3-colour block's black as
     transparent.
   - BGRA8 and RGBA8 → `BGRA8Unorm`/`RGBA8Unorm`.

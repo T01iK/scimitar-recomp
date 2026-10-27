@@ -24,7 +24,8 @@ Rough estimates assume one experienced developer; they are guesses, not measurem
 5. **Metal renderer**: ~100 GL calls on Metal; ARB assembly → Metal Shading Language
    (design and status in [METAL.md](METAL.md); the translator is done).
 6. **iOS**: UIKit shell, data delivery, memory limits, extended-virtual-addressing
-   entitlement for the 4 GB guest reservation.
+   entitlement for the 4 GB guest reservation. Under way: build, shell and status in
+   [games/ac2/ios/README.md](../games/ac2/ios/README.md).
 7. **Brotherhood**: rerun the pipeline; 83% of AC2's function names also exist in ACB.
 8. **Other Anvil games (Windows builds)**: a PE front end, MSVC support in the
    translator and a Win32/Direct3D 9 platform layer; AC2 PC first, then Revelations,

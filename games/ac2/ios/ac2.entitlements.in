@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>application-identifier</key>
+    <string>@AC2_TEAM_ID@.@AC2_BUNDLE_ID@</string>
+    <key>com.apple.developer.team-identifier</key>
+    <string>@AC2_TEAM_ID@</string>
+    <key>get-task-allow</key>
+    <true/>
+    <!-- The guest's 4 GB address space (runtime/src/guest_memory.cpp). -->
+    <key>com.apple.developer.kernel.extended-virtual-addressing</key>
+    <true/>
+    <!-- The game's heap (1.5 GB of guest memory) and the Metal backend's. -->
+    <key>com.apple.developer.kernel.increased-memory-limit</key>
+    <true/>
+</dict>
+</plist>

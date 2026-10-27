@@ -2,7 +2,7 @@
 
 Static recompilation of the Mac versions of *Assassin's Creed II* (1.0.1) and
 *Assassin's Creed Brotherhood* (1.0.0) — 32-bit Intel (i386) Mach-O executables
-built on Ubisoft's "Scimitar" engine — to native arm64 for macOS and, later, iOS.
+built on Ubisoft's "Scimitar" engine — to native arm64 for macOS and iOS (in progress: [games/ac2/ios](games/ac2/ios/README.md)).
 
 The repository contains **only our own code**, plus tiny test fixtures cut from
 open-source libraries the game links statically. No game files are stored here:

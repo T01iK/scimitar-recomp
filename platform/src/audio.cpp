@@ -6,10 +6,18 @@
 // a guest copy, written back to the host buffers after the call. Property data
 // is passed through: the formats Wwise sets and reads (stream descriptions,
 // frame counts, device IDs) contain no pointers.
+//
+// iOS has no CoreAudio HAL (AudioObject*): there the device Wwise asks about is
+// a fixed one (48 kHz, stereo float), and the Mac output units become RemoteIO.
+#include <TargetConditionals.h>
 #include <AudioToolbox/AudioToolbox.h>
 #include <AudioUnit/AudioUnit.h>
+#if !TARGET_OS_IPHONE
 #include <CoreAudio/CoreAudio.h>
+#endif
 
+#include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -132,7 +140,14 @@ void imp_NewAUGraph(Context& c) {
 // OSStatus AUGraphAddNode(AUGraph, const AudioComponentDescription*, AUNode* out)
 void imp_AUGraphAddNode(Context& c) {
     AUNode n = 0;
-    const OSStatus r = AUGraphAddNode(graph(arg32(c, 0)), (const AudioComponentDescription*)c.mem->ptr(arg32(c, 1)), &n);
+    AudioComponentDescription d = *(const AudioComponentDescription*)c.mem->ptr(arg32(c, 1));
+#if TARGET_OS_IPHONE
+    constexpr OSType kHALOutput = 'ahal', kDefaultOutput = 'def ', kSystemOutput = 'sys ';
+    if (d.componentType == kAudioUnitType_Output &&
+        (d.componentSubType == kHALOutput || d.componentSubType == kDefaultOutput || d.componentSubType == kSystemOutput))
+        d.componentSubType = kAudioUnitSubType_RemoteIO;
+#endif
+    const OSStatus r = AUGraphAddNode(graph(arg32(c, 0)), &d, &n);
     c.mem->write<uint32_t>(arg32(c, 2), (uint32_t)n);
     shim_return(c, (uint32_t)r);
 }
@@ -176,6 +191,10 @@ void imp_AUGraphSetNodeInputCallback(Context& c) {
 void imp_AudioUnitSetProperty(Context& c) {
     const AudioUnitPropertyID id = arg32(c, 1);
     if (id == kAudioUnitProperty_SetRenderCallback) fatal("AudioUnitSetProperty: render callback property");
+#if TARGET_OS_IPHONE
+    constexpr AudioUnitPropertyID kCurrentDevice = 2000;  // kAudioOutputUnitProperty_CurrentDevice (HAL units)
+    if (id == kCurrentDevice) return shim_return(c, 0);
+#endif
     shim_return(c, (uint32_t)AudioUnitSetProperty(unit(arg32(c, 0)), id, arg32(c, 2), arg32(c, 3),
                                                   arg32(c, 4) ? c.mem->ptr(arg32(c, 4)) : nullptr, arg32(c, 5)));
 }
@@ -190,6 +209,68 @@ void imp_AudioUnitGetProperty(Context& c) {
 void imp_AudioUnitUninitialize(Context& c) { shim_return(c, (uint32_t)AudioUnitUninitialize(unit(arg32(c, 0)))); }
 void imp_AudioOutputUnitStop(Context& c) { shim_return(c, (uint32_t)AudioOutputUnitStop(unit(arg32(c, 0)))); }
 
+#if TARGET_OS_IPHONE
+// OSStatus AudioObjectGetPropertyDataSize(AudioObjectID, const AudioObjectPropertyAddress*,
+//                                         UInt32 qualifierSize, const void* qualifier, UInt32* outSize)
+// OSStatus AudioObjectGetPropertyData(AudioObjectID, const AudioObjectPropertyAddress*,
+//                                     UInt32 qualifierSize, const void* qualifier, UInt32* ioSize, void* out)
+// The one output device (1) and its properties; other properties are unknown.
+namespace {
+constexpr uint32_t kDevice = 1;
+constexpr OSStatus kUnknownProperty = 'who?';
+// The value of a property as bytes, or false for one the device does not have.
+bool device_property(uint32_t object, uint32_t selector, std::vector<uint8_t>* out) {
+    auto put = [&](const auto& v) {
+        out->assign((const uint8_t*)&v, (const uint8_t*)&v + sizeof v);
+        return true;
+    };
+    switch (selector) {
+    case 'dOut': case 'sOut': return put(kDevice);    // default (system) output device
+    case 'dev#': return put(kDevice);                 // the device list
+    case 'nsrt': return put(48000.0);                 // nominal sample rate (Float64)
+    case 'fsiz': return put((uint32_t)512);           // buffer frame size
+    case 'fsz#': {                                    // buffer frame size range
+        const double r[2] = {64, 4096};
+        out->assign((const uint8_t*)r, (const uint8_t*)r + sizeof r);
+        return true;
+    }
+    case 'ltnc': case 'saft': return put((uint32_t)0);  // latency, safety offset
+    case 'alv?': case 'goin': return put((uint32_t)1);   // alive, running somewhere
+    }
+    (void)object;
+    return false;
+}
+void unknown_property(Context& c, const char* fn) {
+    const uint32_t sel = c.mem->read<uint32_t>(arg32(c, 1));
+    static const bool verbose = std::getenv("SCIMITAR_VERBOSE") != nullptr;
+    if (verbose)
+        std::fprintf(stderr, "audio: %s(%u, '%c%c%c%c'): unknown property\n", fn, arg32(c, 0), (char)(sel >> 24),
+                     (char)(sel >> 16), (char)(sel >> 8), (char)sel);
+}
+}  // namespace
+
+void imp_AudioObjectGetPropertyDataSize(Context& c) {
+    std::vector<uint8_t> v;
+    if (!device_property(arg32(c, 0), c.mem->read<uint32_t>(arg32(c, 1)), &v)) {
+        unknown_property(c, "AudioObjectGetPropertyDataSize");
+        return shim_return(c, (uint32_t)kUnknownProperty);
+    }
+    c.mem->write<uint32_t>(arg32(c, 4), (uint32_t)v.size());
+    shim_return(c, 0);
+}
+void imp_AudioObjectGetPropertyData(Context& c) {
+    std::vector<uint8_t> v;
+    if (!device_property(arg32(c, 0), c.mem->read<uint32_t>(arg32(c, 1)), &v)) {
+        unknown_property(c, "AudioObjectGetPropertyData");
+        return shim_return(c, (uint32_t)kUnknownProperty);
+    }
+    const uint32_t size = std::min<uint32_t>((uint32_t)v.size(), c.mem->read<uint32_t>(arg32(c, 4)));
+    std::memcpy(c.mem->ptr(arg32(c, 5)), v.data(), size);
+    c.mem->write<uint32_t>(arg32(c, 4), size);
+    shim_return(c, 0);
+}
+
+#else
 // OSStatus AudioObjectGetPropertyDataSize(AudioObjectID, const AudioObjectPropertyAddress*,
 //                                         UInt32 qualifierSize, const void* qualifier, UInt32* outSize)
 void imp_AudioObjectGetPropertyDataSize(Context& c) {
@@ -211,6 +292,8 @@ void imp_AudioObjectGetPropertyData(Context& c) {
     c.mem->write<uint32_t>(arg32(c, 4), size);
     shim_return(c, (uint32_t)r);
 }
+
+#endif
 
 }  // namespace scimitar::imports
 

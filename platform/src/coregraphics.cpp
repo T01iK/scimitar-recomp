@@ -3,9 +3,16 @@
 // modes up to its own size, as dictionaries with "Width", "Height",
 // "BitsPerPixel", "RefreshRate" and the safe/stretched flags. The display mode
 // is never really changed: the shell reports the game's switches
-// (set_display_mode) and scales its GL surface instead.
+// (set_display_mode) and scales its GL surface instead. On iOS, where there is
+// no CGDisplay API, the shell describes the screen (set_host_display).
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include <CoreGraphics/CoreGraphics.h>
+#else
 #include <ApplicationServices/ApplicationServices.h>
+#endif
 
+#include <atomic>
 #include <cmath>
 #include <mutex>
 #include <vector>
@@ -17,6 +24,20 @@
 namespace scimitar::imports {
 
 namespace {
+
+#if TARGET_OS_IPHONE
+constexpr uint32_t kMainDisplay = 1;
+std::atomic<int> g_host_w{1920}, g_host_h{1080};
+std::atomic<double> g_host_hz{60};
+uint32_t main_display() { return kMainDisplay; }
+std::pair<int, int> display_size() { return {g_host_w.load(), g_host_h.load()}; }
+double refresh_rate() { return g_host_hz.load(); }
+#else
+uint32_t main_display() { return CGMainDisplayID(); }
+std::pair<int, int> display_size() {
+    const CGDirectDisplayID d = CGMainDisplayID();
+    return {(int)CGDisplayPixelsWide(d), (int)CGDisplayPixelsHigh(d)};
+}
 
 // The main display's refresh rate (60 when it reports none). The game saves
 // the rate with the resolution in Assassin2.ini and matches it, so a saved
@@ -32,6 +53,7 @@ double refresh_rate() {
     }();
     return r;
 }
+#endif
 
 uint32_t mode_dict(Context& c, int w, int h) {
     bridge::Object d;
@@ -51,8 +73,7 @@ uint32_t mode_dict(Context& c, int w, int h) {
 }
 
 std::vector<std::pair<int, int>> modes() {
-    const CGDirectDisplayID d = CGMainDisplayID();
-    const int W = (int)CGDisplayPixelsWide(d), H = (int)CGDisplayPixelsHigh(d);
+    const auto [W, H] = display_size();
     static const int kModes[][2] = {{800, 600}, {1024, 768}, {1280, 720}, {1280, 800}, {1280, 1024},
                                     {1440, 900}, {1600, 900}, {1680, 1050}, {1920, 1080}, {1920, 1200},
                                     {2560, 1440}, {2560, 1600}};
@@ -72,11 +93,11 @@ uint32_t g_current = 0, g_current_w = 0, g_current_h = 0;
 
 // CGError CGGetActiveDisplayList(uint32_t max, CGDirectDisplayID* ids, uint32_t* count)
 void imp_CGGetActiveDisplayList(Context& c) {
-    if (arg32(c, 1) && arg32(c, 0)) c.mem->write<uint32_t>(arg32(c, 1), CGMainDisplayID());
+    if (arg32(c, 1) && arg32(c, 0)) c.mem->write<uint32_t>(arg32(c, 1), main_display());
     if (arg32(c, 2)) c.mem->write<uint32_t>(arg32(c, 2), 1);
     shim_return(c, 0);
 }
-void imp_CGMainDisplayID(Context& c) { shim_return(c, CGMainDisplayID()); }
+void imp_CGMainDisplayID(Context& c) { shim_return(c, main_display()); }
 // CFDictionaryRef CGDisplayCurrentMode(CGDirectDisplayID): the mode the game
 // switched to, initially the largest (the desktop's).
 void imp_CGDisplayCurrentMode(Context& c) {
@@ -112,8 +133,13 @@ void imp_CGDisplaySwitchToMode(Context& c) { shim_return(c, 0); }
 void imp_CGCaptureAllDisplays(Context& c) { shim_return(c, 0); }
 void imp_CGReleaseAllDisplays(Context& c) { shim_return(c, 0); }
 void imp_CGDisplayIsCaptured(Context& c) { shim_return(c, 0); }
+#if TARGET_OS_IPHONE
+void imp_CGDisplayHideCursor(Context& c) { shim_return(c, 0); }
+void imp_CGDisplayShowCursor(Context& c) { shim_return(c, 0); }
+#else
 void imp_CGDisplayHideCursor(Context& c) { shim_return(c, (uint32_t)CGDisplayHideCursor(arg32(c, 0))); }
 void imp_CGDisplayShowCursor(Context& c) { shim_return(c, (uint32_t)CGDisplayShowCursor(arg32(c, 0))); }
+#endif
 // CGFloat CGRectGetMidX(CGRect): CGRect by value (four 32-bit floats); result in ST0
 void imp_CGRectGetMidX(Context& c) { shim_return_f32(c, arg_f32(c, 0) + arg_f32(c, 2) / 2); }
 void imp_CGRectGetMidY(Context& c) { shim_return_f32(c, arg_f32(c, 1) + arg_f32(c, 3) / 2); }
@@ -125,6 +151,13 @@ void imp_CGEventPost(Context& c) { shim_return(c, 0); }
 }  // namespace scimitar::imports
 
 namespace scimitar {
+
+#if TARGET_OS_IPHONE
+void set_host_display(int width, int height, double refresh_hz) {
+    imports::g_host_w = width, imports::g_host_h = height;
+    imports::g_host_hz = refresh_hz > 0 ? std::round(refresh_hz) : 60.0;
+}
+#endif
 
 void set_display_mode(int width, int height) {
     std::lock_guard<std::mutex> l(imports::g_mode_lock);

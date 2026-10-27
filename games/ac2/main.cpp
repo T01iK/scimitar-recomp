@@ -6,13 +6,15 @@
 //   ac2 [GAME.app] [game options...]
 //
 // GAME.app defaults to ../steam_depot/33362_5/Assassin's Creed 2.app (or
-// $AC2_APP). Imports the platform layer does not implement yet stop the run
+// $AC2_APP); on iOS to "Assassin's Creed 2.app" in the app's Documents folder,
+// where the shell (shell_ios.mm) runs this on a thread of its own. Imports the platform layer does not implement yet stop the run
 // with their name, caller and a guest backtrace.
 //
 // Game options (-godmode, -world Firenze, ...; docs/AC2_DEV_OPTIONS.md) are
 // parsed with the engine's own InitializeCommandLineOptions, which the retail
 // Mac build has but never calls.
 
+#include <TargetConditionals.h>
 #include <crt_externs.h>
 #include <unistd.h>
 
@@ -48,9 +50,14 @@ uint32_t guest_vector(GuestMemory& m, const std::vector<std::string>& v) {
 
 }  // namespace
 
+#if TARGET_OS_IPHONE
+int ac2_main(int argc, char** argv) {
+    const std::string default_app = std::string(std::getenv("HOME")) + "/Documents/Assassin's Creed 2.app";
+#else
 int main(int argc, char** argv) {
-    std::string app = std::getenv("AC2_APP") ? std::getenv("AC2_APP")
-                                             : "../steam_depot/33362_5/Assassin's Creed 2.app";
+    const std::string default_app = "../steam_depot/33362_5/Assassin's Creed 2.app";
+#endif
+    std::string app = std::getenv("AC2_APP") ? std::getenv("AC2_APP") : default_app;
     int first_option = 1;
     if (argc > 1 && std::string(argv[1]).find(".app") != std::string::npos) app = argv[1], first_option = 2;
     const std::string binary = app + "/Contents/MacOS/scimitar_sf";

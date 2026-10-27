@@ -4,7 +4,10 @@ Per-game configuration for the recompiler: switch-table hints, extra indirect-ca
 targets, and the list of functions replaced by overrides. Machine-specific paths
 (e.g. where the game is installed) go in `games/ac2/local/`, which git ignores.
 
-`shell.mm` replaces the game's Cocoa layer (the `Mac*` functions listed in
+`shell.mm` replaces the game's Cocoa layer on the Mac, and `shell_ios.mm` on iOS
+(UIKit and Metal, see [ios/README.md](ios/README.md)); what both share (game pads,
+scripted input, mouse state, frame bookkeeping, statistics, quitting) is in
+`shell_common.mm`. The Mac shell replaces (the `Mac*` functions listed in
 `AC2_SHELL_OVERRIDES` in the top-level `CMakeLists.txt`): the application and its
 menu, the window (macOS's native full screen in a Space of its own, toggled with
 Cmd-Return or Ctrl-Cmd-F; the window is resizable and the GL view letterboxed to the

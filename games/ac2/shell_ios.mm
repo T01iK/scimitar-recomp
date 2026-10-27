@@ -1,0 +1,460 @@
+// The AC2 port's iOS shell (iPhone, iPad), natively: replaces the game's Mac*
+// functions as shell.mm does on the Mac (scimitar-recomp --override), with
+// UIKit and Metal (the only renderer there, platform/src/metal).
+//
+// UIKit owns the main thread, so the game's own main (games/ac2/main.cpp,
+// ac2_main) runs on a thread of its own, started once the scene has its view.
+// That thread is the game's main thread: its event pump (MacApplicationLoop)
+// takes the input UIKit queued for it, as the Mac shell takes AppKit's events:
+//
+//   hardware keyboard: UIKey presses, whose HID usages become the Mac virtual
+//                      key codes the game's key functions take
+//   mouse (iPad, GCMouse): deltas and buttons for MacGetMouseState, the
+//                      pointer locked to the game while it is active
+//   game pads: shell_common.mm, through the GameController framework
+//
+// The view fills the screen; the game's picture is letterboxed in it at the
+// mode's aspect. The modes offered are the screen's own size and the common
+// ones below it (platform/src/coregraphics.cpp, set_host_display).
+//
+// In the background (iOS allows no GPU work there) the game is told it is
+// inactive, and its render thread waits at the next frame boundary until the
+// app is in front again.
+//
+// The game's files: "Assassin's Creed 2.app" (the Mac game, as installed) in
+// the app's Documents folder, or AC2_APP. The Simulator can read the Mac's own
+// copy: xcrun simctl launch with SIMCTL_CHILD_AC2_APP=<path>.
+#import <AVFAudio/AVFAudio.h>
+#import <GameController/GameController.h>
+#import <QuartzCore/CAMetalLayer.h>
+#import <UIKit/UIKit.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include <pthread.h>
+
+#include "shell_common.h"
+#include "scimitar/metal_gl.h"
+#include "scimitar/runtime.h"
+
+int ac2_main(int argc, char** argv);  // main.cpp
+
+namespace scimitar {
+void set_display_mode(int width, int height);                       // platform/src/coregraphics.cpp
+void set_host_display(int width, int height, double refresh_hz);
+}
+
+namespace {
+
+using namespace ac2shell;
+
+// What UIKit's main thread hands the game's event pump.
+struct InputEvent {
+    enum Kind { KeyDown, KeyUp, Special } kind;
+    uint16_t key = 0, ch = 0;
+    bool ctrl = false, alt = false, shift = false;
+};
+
+struct Shell {
+    UIWindow* window = nil;
+    UIView* view = nil;           // the game's picture, a CAMetalLayer
+    CAMetalLayer* layer = nil;
+    UILabel* stats = nil;         // the F6 overlay
+    UILabel* notice = nil;        // a short message, bottom left
+    std::chrono::steady_clock::time_point notice_until;
+    int aspect_w = 800, aspect_h = 600;  // main thread
+
+    std::mutex lock;  // the queue and the activity, between UIKit and the game
+    std::condition_variable wake;
+    std::deque<InputEvent> events;
+    bool foreground = true;
+    std::condition_variable foreground_cv;
+};
+Shell g;
+
+int g_argc = 0;
+char** g_argv = nullptr;
+
+void post(InputEvent e) {
+    {
+        std::lock_guard<std::mutex> l(g.lock);
+        g.events.push_back(e);
+    }
+    g.wake.notify_one();
+}
+
+void on_main(dispatch_block_t b) {
+    if (pthread_main_np()) b();
+    else dispatch_async(dispatch_get_main_queue(), b);
+}
+
+// Letterboxes the game's view to the mode's aspect in the window, and gives the
+// backend the drawable's pixel size (main thread).
+void layout() {
+    if (!g.window || !g.view) return;
+    const CGSize s = g.window.bounds.size;
+    const double scale = std::min(s.width / g.aspect_w, s.height / g.aspect_h);
+    const double vw = std::floor(g.aspect_w * scale), vh = std::floor(g.aspect_h * scale);
+    g.view.frame = CGRectMake(std::floor((s.width - vw) / 2), std::floor((s.height - vh) / 2), vw, vh);
+    const CGFloat px = g.view.window.screen.nativeScale ?: UIScreen.mainScreen.nativeScale;
+    g.view.contentScaleFactor = px;
+    scimitar::metal::set_drawable_size((int)std::lround(vw * px), (int)std::lround(vh * px));
+    if (g.stats) g.stats.frame = CGRectMake(g.view.frame.origin.x + 8, g.view.frame.origin.y + 8,
+                                            g.stats.frame.size.width, g.stats.frame.size.height);
+}
+
+UILabel* make_label(CGFloat size) {
+    UILabel* l = [UILabel new];
+    l.font = [UIFont monospacedSystemFontOfSize:size weight:UIFontWeightMedium];
+    l.textColor = UIColor.whiteColor;
+    l.backgroundColor = [UIColor colorWithWhite:0 alpha:0.6];
+    l.numberOfLines = 0;
+    l.hidden = YES;
+    [g.window addSubview:l];
+    return l;
+}
+
+void update_overlays() {
+    on_main(^{
+        if (g.stats && !g.stats.hidden) {
+            const std::string text = stats_text(false);
+            if (!text.empty()) {
+                g.stats.text = [NSString stringWithUTF8String:text.c_str()];
+                [g.stats sizeToFit];
+                layout();
+            }
+        }
+        if (g.notice && !g.notice.hidden && std::chrono::steady_clock::now() > g.notice_until) g.notice.hidden = YES;
+    });
+    const std::string dumped = scimitar::metal::take_dump_result();
+    if (!dumped.empty()) show_notice(("Frame saved to " + dumped).c_str(), 5);
+}
+
+// The game is active while the app is in front, as the Mac delegate's
+// DidBecomeActive/WillResignActive told it; scripted input keeps it active.
+void track_activation(Context& c) {
+    static int last = -1;
+    static const bool always = std::getenv("SCIMITAR_KEYS") != nullptr || std::getenv("SCIMITAR_PAD") != nullptr;
+    bool fg;
+    {
+        std::lock_guard<std::mutex> l(g.lock);
+        fg = g.foreground;
+    }
+    const int active = always || fg ? 1 : 0;
+    if (active == last) return;
+    const bool was_active = last == 1;
+    last = active;
+    if (std::getenv("SCIMITAR_TRACE_INPUT")) std::fprintf(stderr, "ac2: application %s\n", active ? "active" : "inactive");
+    scimitar::call_guest(c, kMacSetApplicationActive, {(uint32_t)active});
+    // iOS may end an app in the background without notice: keep its settings.
+    if (was_active) {
+        scimitar::call_guest(c, kMacWriteInputBindings, {});
+        scimitar::call_guest(c, kMacWriteConfigFile, {});
+    }
+}
+
+void pump(Context& c) {
+    g_pump_context = &c;
+    static bool stats_at_start = std::getenv("SCIMITAR_STATS") != nullptr;
+    if (stats_at_start) stats_at_start = false, toggle_stats();
+    update_overlays();
+    track_activation(c);
+    pump_input(c);
+    // As on the Mac, wait up to 2 ms for the first event instead of spinning
+    // (SCIMITAR_PUMP_WAIT_US; 0 polls).
+    static const auto wait = std::chrono::microseconds([] {
+        const char* v = std::getenv("SCIMITAR_PUMP_WAIT_US");
+        return v ? std::atoll(v) : 2000;
+    }());
+    std::deque<InputEvent> events;
+    {
+        std::unique_lock<std::mutex> l(g.lock);
+        if (g.events.empty() && wait.count() > 0) g.wake.wait_for(l, wait);
+        events.swap(g.events);
+    }
+    for (const InputEvent& e : events) switch (e.kind) {
+        case InputEvent::KeyDown: key_down(c, e.key, e.ch, e.ctrl, e.alt, e.shift, false); break;
+        case InputEvent::KeyUp: key_up(c, e.key, e.ctrl, e.alt, e.shift); break;
+        case InputEvent::Special:
+            if (e.key == kKeyF6) toggle_stats();
+            else if (e.key == kKeyF13) request_frame_dump();
+            break;
+        }
+}
+
+// The render thread, at a frame boundary: no GPU work while in the background.
+void wait_for_foreground() {
+    std::unique_lock<std::mutex> l(g.lock);
+    g.foreground_cv.wait(l, [] { return g.foreground; });
+}
+
+void set_foreground(bool fg) {
+    {
+        std::lock_guard<std::mutex> l(g.lock);
+        g.foreground = fg;
+    }
+    g.foreground_cv.notify_all();
+    g.wake.notify_one();
+}
+
+void* game_thread(void*) {
+    pthread_setname_np("ac2 main");
+    const int r = ac2_main(g_argc, g_argv);
+    std::fflush(stdout);
+    std::_Exit(r);
+}
+
+void start_game() {
+    static bool started = false;
+    if (started) return;
+    started = true;
+    // Recompiled code nests host calls as deep as the game nests guest ones.
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 64u << 20);
+    pthread_t t;
+    if (pthread_create(&t, &a, game_thread, nullptr) != 0) scimitar::fatal("cannot start the game thread");
+    pthread_attr_destroy(&a);
+}
+
+}  // namespace
+
+void ac2shell::show_notice(const char* text, double seconds) {
+    NSString* s = [NSString stringWithUTF8String:text];
+    on_main(^{
+        if (!g.window || !g.view) return;
+        if (!g.notice) g.notice = make_label(13);
+        g.notice.text = s;
+        [g.notice sizeToFit];
+        const CGRect v = g.view.frame;
+        g.notice.frame = CGRectMake(v.origin.x + 8, v.origin.y + v.size.height - g.notice.frame.size.height - 8,
+                                    g.notice.frame.size.width, g.notice.frame.size.height);
+        g.notice.hidden = NO;
+        g.notice_until = std::chrono::steady_clock::now() + std::chrono::milliseconds((int)(seconds * 1000));
+    });
+}
+
+void ac2shell::toggle_stats() {
+    on_main(^{
+        if (!g.window) return;
+        if (!g.stats) g.stats = make_label(12);
+        g.stats.hidden = !g.stats.hidden;
+        if (!g.stats.hidden) {
+            g.stats.text = [NSString stringWithUTF8String:stats_text(true).c_str()];
+            [g.stats sizeToFit];
+            layout();
+        }
+    });
+}
+
+// ---- UIKit ----
+
+// The game's view: its layer is the CAMetalLayer the backend presents into.
+@interface ScimitarView : UIView
+@end
+@implementation ScimitarView
++ (Class)layerClass { return CAMetalLayer.class; }
+@end
+
+// Full screen, landscape, no status bar or home indicator; takes the hardware
+// keyboard and locks the pointer.
+@interface ScimitarViewController : UIViewController
+@end
+@implementation ScimitarViewController
+- (void)loadView {
+    UIView* root = [UIView new];
+    root.backgroundColor = UIColor.blackColor;
+    self.view = root;
+}
+- (BOOL)prefersStatusBarHidden { return YES; }
+- (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
+- (UIRectEdge)preferredScreenEdgesDeferringSystemGestures { return UIRectEdgeAll; }
+- (BOOL)prefersPointerLocked { return YES; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
+- (BOOL)canBecomeFirstResponder { return YES; }
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    layout();
+}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self becomeFirstResponder];
+}
+
+// Hardware keyboard presses, as Mac key codes (shell_common.mm).
+- (void)handlePresses:(NSSet<UIPress*>*)presses down:(BOOL)down {
+    for (UIPress* p in presses) {
+        UIKey* k = p.key;
+        if (!k) continue;
+        const uint16_t mac = mac_key((uint32_t)k.keyCode);
+        if (mac == 0xffff) continue;
+        if (mac == kKeyF6 || mac == kKeyF13) {
+            if (down) post({InputEvent::Special, mac});
+            continue;
+        }
+        InputEvent e{down ? InputEvent::KeyDown : InputEvent::KeyUp, mac};
+        if (down && k.characters.length) e.ch = [k.characters characterAtIndex:0];
+        e.ctrl = (k.modifierFlags & UIKeyModifierControl) != 0;
+        e.alt = (k.modifierFlags & UIKeyModifierAlternate) != 0;
+        e.shift = (k.modifierFlags & UIKeyModifierShift) != 0;
+        post(e);
+    }
+}
+- (void)pressesBegan:(NSSet<UIPress*>*)presses withEvent:(UIPressesEvent*)event {
+    [self handlePresses:presses down:YES];
+}
+- (void)pressesEnded:(NSSet<UIPress*>*)presses withEvent:(UIPressesEvent*)event {
+    [self handlePresses:presses down:NO];
+}
+- (void)pressesCancelled:(NSSet<UIPress*>*)presses withEvent:(UIPressesEvent*)event {
+    [self handlePresses:presses down:NO];
+}
+@end
+
+// A mouse or trackpad (iPad): raw deltas and buttons, for MacGetMouseState.
+static void watch_mouse(GCMouse* m) {
+    GCMouseInput* in = m.mouseInput;
+    // The game's y grows downwards, as AppKit's deltaY.
+    in.mouseMovedHandler = ^(GCMouseInput*, float dx, float dy) { mouse_motion(dx, -dy, 0); };
+    in.leftButton.pressedChangedHandler = ^(GCControllerButtonInput*, float, BOOL p) { mouse_button(0, p); };
+    in.rightButton.pressedChangedHandler = ^(GCControllerButtonInput*, float, BOOL p) { mouse_button(1, p); };
+    in.middleButton.pressedChangedHandler = ^(GCControllerButtonInput*, float, BOOL p) { mouse_button(2, p); };
+}
+
+@interface ScimitarSceneDelegate : UIResponder <UIWindowSceneDelegate>
+@property(nonatomic, strong) UIWindow* window;
+@end
+@implementation ScimitarSceneDelegate
+- (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session options:(UISceneConnectionOptions*)options {
+    UIWindowScene* ws = (UIWindowScene*)scene;
+    self.window = [[UIWindow alloc] initWithWindowScene:ws];
+    ScimitarViewController* vc = [ScimitarViewController new];
+    self.window.rootViewController = vc;
+    g.window = self.window;
+    g.view = [[ScimitarView alloc] initWithFrame:self.window.bounds];
+    g.view.userInteractionEnabled = NO;
+    g.layer = (CAMetalLayer*)g.view.layer;
+    [vc.view addSubview:g.view];
+    [self.window makeKeyAndVisible];
+
+    // The screen as the game's display: its pixels (landscape) and refresh rate.
+    UIScreen* screen = ws.screen;
+    const CGSize n = screen.nativeBounds.size;
+    scimitar::set_host_display((int)std::max(n.width, n.height), (int)std::min(n.width, n.height),
+                               (double)screen.maximumFramesPerSecond);
+
+    for (GCMouse* m in GCMouse.mice) watch_mouse(m);
+    [NSNotificationCenter.defaultCenter addObserverForName:GCMouseDidConnectNotification object:nil queue:nil
+                                                usingBlock:^(NSNotification* note) { watch_mouse(note.object); }];
+    layout();
+    start_game();
+}
+- (void)sceneDidBecomeActive:(UIScene*)scene { set_foreground(true); }
+- (void)sceneWillResignActive:(UIScene*)scene {}
+- (void)sceneDidEnterBackground:(UIScene*)scene { set_foreground(false); }
+- (void)sceneWillEnterForeground:(UIScene*)scene { set_foreground(true); }
+@end
+
+@interface ScimitarAppDelegate : UIResponder <UIApplicationDelegate>
+@end
+@implementation ScimitarAppDelegate
+- (BOOL)application:(UIApplication*)app didFinishLaunchingWithOptions:(NSDictionary*)options {
+    // Game audio plays with the silent switch off, alone.
+    [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategorySoloAmbient error:nil];
+    [AVAudioSession.sharedInstance setActive:YES error:nil];
+    return YES;
+}
+- (UISceneConfiguration*)application:(UIApplication*)app
+    configurationForConnectingSceneSession:(UISceneSession*)session
+                                   options:(UISceneConnectionOptions*)options {
+    UISceneConfiguration* c = [[UISceneConfiguration alloc] initWithName:@"Game" sessionRole:session.role];
+    c.delegateClass = ScimitarSceneDelegate.class;
+    return c;
+}
+@end
+
+int main(int argc, char** argv) {
+    g_argc = argc, g_argv = argv;
+    @autoreleasepool {
+        return UIApplicationMain(argc, argv, nil, NSStringFromClass(ScimitarAppDelegate.class));
+    }
+}
+
+// ---- the game's Mac* functions ----
+
+namespace generated {
+
+using scimitar::arg32;
+using scimitar::Context;
+using scimitar::shim_return;
+using namespace ac2shell;
+
+// void MacApplicationInit(void): UIKit is already running.
+void f_000fdd70(Context& c) { shim_return(c, 0); }
+
+// NSWindow* MacCreateWindow(void): the scene's window, made before the game started.
+void f_000fe030(Context& c) { shim_return(c, kWindowHandle); }
+
+// void MacInitializeOpenGL(NSWindow*): the backend takes the view's layer.
+void f_000fe140(Context& c) {
+    __block CAMetalLayer* layer = nil;
+    dispatch_sync(dispatch_get_main_queue(), ^{ layer = g.layer; });
+    scimitar::metal::attach_layer((__bridge void*)layer, c.mem, g_mode.have_w, g_mode.have_h);
+    dispatch_sync(dispatch_get_main_queue(), ^{ layout(); });
+    shim_return(c, 0);
+}
+
+// void MacSetContextOpenGL(void): one Metal backend, nothing to make current.
+void f_000fe310(Context& c) { shim_return(c, 0); }
+
+// void MacUpdateOpenGL(void): presents the frame (and counts it, shell_common.mm).
+void f_000fe590(Context& c) {
+    count_frame([](int* w, int* h, std::vector<uint8_t>* px) { return scimitar::metal::read_default(w, h, px); });
+    scimitar::metal::present();
+    wait_for_foreground();
+    shim_return(c, 0);
+}
+
+// void MacVSyncOpenGL(NSWindow*, bool on)
+void f_000fe600(Context& c) {
+    scimitar::metal::set_vsync((arg32(c, 1) & 0xff) != 0);
+    shim_return(c, 0);
+}
+
+// void MacApplicationLoop(void): hands the game the input UIKit queued.
+void f_000fdf80(Context& c) {
+    pump(c);
+    shim_return(c, 0);
+}
+
+// void MacSwitchModeIfNeeded(void), on the render thread: the default
+// framebuffer takes the mode's size at once, the view's letterbox follows.
+void f_000fe3a0(Context& c) {
+    Mode& m = g_mode;
+    if (m.pending && m.want_w > 0 && m.want_h > 0) {
+        scimitar::metal::set_default_size(m.want_w, m.want_h);
+        scimitar::set_display_mode(m.want_w, m.want_h);
+        const int w = m.want_w, h = m.want_h;
+        on_main(^{
+            g.aspect_w = w, g.aspect_h = h;
+            layout();
+        });
+        m.have_w = m.want_w, m.have_h = m.want_h;
+    }
+    m.pending = false;
+    shim_return(c, 0);
+}
+
+// CGDirectDisplayID MacGetDisplayID(void): the one display (coregraphics.cpp).
+void f_000fd8e0(Context& c) { shim_return(c, 1); }
+
+}  // namespace generated

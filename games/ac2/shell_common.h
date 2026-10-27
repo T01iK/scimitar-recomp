@@ -1,0 +1,84 @@
+// What the AC2 port's two shells share (shell_common.mm): the game's input and
+// shell functions, scripted input for unattended runs, game pads, the mouse
+// state the game asks for, mode requests, frame bookkeeping and quitting. The
+// Mac shell (shell.mm: AppKit, GL or Metal) and the iOS shell (shell_ios.mm:
+// UIKit, Metal) each provide the hooks at the end.
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "scimitar/runtime.h"
+
+namespace ac2shell {
+
+using scimitar::Context;
+
+// The game's input and shell functions (AC2 1.0.1 addresses).
+constexpr uint32_t kMacHandleChar = 0x000ee540;              // void MacHandleChar(unsigned short)
+constexpr uint32_t kMacUpdateKeyModifiersState = 0x000ee4a0;  // void (bool ctrl, bool alt, bool shift)
+constexpr uint32_t kMacHandleKeyDown = 0x000ee530;           // void MacHandleKeyDown(unsigned short)
+constexpr uint32_t kMacHandleKeyUp = 0x000ee490;             // void MacHandleKeyUp(unsigned short)
+constexpr uint32_t kMacSetApplicationActive = 0x000eea50;    // void MacSetApplicationActive(bool)
+constexpr uint32_t kMacWriteInputBindings = 0x000f0800;      // void scimitar::MAC_WriteInputBindings()
+constexpr uint32_t kMacWriteConfigFile = 0x000ee460;         // void scimitar::MAC_WriteConfigFile()
+
+constexpr uint16_t kKeyF6 = 97;    // the statistics overlay (not passed to the game)
+constexpr uint16_t kKeyF13 = 105;  // Metal: dump the next frame (platform/src/metal/dump.mm)
+
+constexpr uint32_t kWindowHandle = 0x0a2c0001;  // what the game holds as its NSWindow*
+
+extern std::atomic<uint64_t> g_frames;  // presented frames
+extern std::atomic<bool> g_keys_used;   // a key or mouse button went down since the last pump
+extern const bool g_hidden;             // SCIMITAR_HIDDEN
+extern const bool g_metal;              // the Metal renderer
+extern Context* g_pump_context;         // the event pump's guest context, for quitting
+
+// Mac virtual key code -> HID keyboard usage (page 7), 0 for none; and back.
+uint32_t hid_usage(uint16_t mac_key);
+uint16_t mac_key(uint32_t hid_usage);  // 0xffff for none
+
+// A key as the original delegate passed it to the game, and to the virtual HID
+// keyboard (gameplay reads keys there). `ch` is the first UTF-16 unit typed (0
+// for none); `repeat` keys only reach the text functions.
+void key_down(Context& c, uint16_t mac_key, uint16_t ch, bool ctrl, bool alt, bool shift, bool repeat);
+void key_up(Context& c, uint16_t mac_key, bool ctrl, bool alt, bool shift);
+
+// Mouse motion and buttons, for MacGetMouseState (any thread).
+void mouse_motion(float dx, float dy, float dz);
+void mouse_button(uint32_t number, bool down);
+
+// Once per pump: scripted keys and pad (SCIMITAR_KEYS, SCIMITAR_PAD), the game
+// pad, and the switch between pad and keyboard input.
+void pump_input(Context& c);
+
+// The mode the game asked for (MacScheduleSwitchMode) and the one it has.
+struct Mode {
+    bool want_fullscreen = false;
+    int want_w = 0, want_h = 0, have_w = 800, have_h = 600;
+    bool pending = false;
+};
+extern Mode g_mode;
+
+// MacUpdateOpenGL's bookkeeping before presenting: the frame count,
+// SCIMITAR_BENCH, SCIMITAR_EXIT_FRAME, progress lines, and SCIMITAR_SCREENSHOT
+// (read_pixels gives the frame as RGB rows, bottom row first).
+void count_frame(const std::function<bool(int* w, int* h, std::vector<uint8_t>* rgb)>& read_pixels);
+
+// The F6 overlay's text, at most twice a second (empty in between unless forced).
+std::string stats_text(bool force);
+
+// F13 with Metal: dump the next frame, with a notice.
+void request_frame_dump();
+
+// Quitting from the shell, as the original's MacApplicationShutDown: the input
+// bindings and the config file are written, then the process ends at once.
+void quit();
+
+// ---- provided by each shell ----
+void toggle_stats();
+void show_notice(const char* text, double seconds);
+
+}  // namespace ac2shell

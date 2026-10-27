@@ -28,6 +28,11 @@ void warn_once(const std::string& m) {
     if (seen[m]++ == 0) std::fprintf(stderr, "metal: %s\n", m.c_str());
 }
 
+// Whether the GPU samples BC (DXT) textures: every Mac does, iPhones and iPads
+// from the A17 Pro and M1 on. Without them the backend decodes DXT on upload.
+// SCIMITAR_NO_BC=1 decodes anyway (to test that path).
+bool g_bc_textures = true;
+
 std::string hex(uint32_t v) {
     char b[16];
     std::snprintf(b, sizeof b, "0x%x", v);
@@ -285,6 +290,8 @@ bool Backend::init(GuestMemory* m) {
     mem = m;
     dev = MTLCreateSystemDefaultDevice();
     if (!dev) return false;
+    g_bc_textures = dev.supportsBCTextureCompression && !std::getenv("SCIMITAR_NO_BC");
+    if (!g_bc_textures) std::fprintf(stderr, "metal: no BC textures on %s: DXT is decoded on upload\n", dev.name.UTF8String);
     queue = [dev newCommandQueue];
     arena_.init(mem, dev);
     for (FrameSlot& s : slots_) s.ring.init(dev);
@@ -686,6 +693,10 @@ const TexFormat* tex_format(GLenum internal, GLenum format, GLenum type) {
         f.pixel = MTLPixelFormatRGBA8Unorm, f.bpp = 4;
         break;
     }
+    if (f.compressed && !g_bc_textures) {
+        f.bc = f.pixel == MTLPixelFormatBC1_RGBA ? 1 : f.pixel == MTLPixelFormatBC2_RGBA ? 2 : 3;
+        f.pixel = MTLPixelFormatRGBA8Unorm, f.bpp = 4, f.compressed = false;
+    }
     return &(cache[key] = f);
 }
 
@@ -790,6 +801,58 @@ bool direct(const TexFormat& f, GLenum format, GLenum type) {
     }
 }
 
+// BC1-BC3 (DXT1, DXT3, DXT5) to RGBA8: `blocks` holds ceil(w/4) x ceil(h/4)
+// blocks, `out` gets w x h pixels.
+void rgb565(uint16_t c, int* rgb) {
+    rgb[0] = ((c >> 11) & 31) * 255 / 31, rgb[1] = ((c >> 5) & 63) * 255 / 63, rgb[2] = (c & 31) * 255 / 31;
+}
+void decode_bc(int kind, const uint8_t* blocks, int w, int h, uint8_t* out) {
+    const int bw = (w + 3) / 4, bh = (h + 3) / 4, size = kind == 1 ? 8 : 16;
+    for (int by = 0; by < bh; by++)
+        for (int bx = 0; bx < bw; bx++) {
+            const uint8_t* b = blocks + ((size_t)by * bw + bx) * size;
+            uint8_t alpha[16];
+            std::fill(alpha, alpha + 16, 255);
+            if (kind == 2) {  // explicit 4-bit alpha
+                for (int i = 0; i < 16; i++) alpha[i] = ((b[i / 2] >> (4 * (i & 1))) & 15) * 17;
+            } else if (kind == 3) {  // interpolated alpha: 2 endpoints, 3-bit indices
+                int a[8] = {b[0], b[1]};
+                if (a[0] > a[1])
+                    for (int i = 1; i < 7; i++) a[i + 1] = ((7 - i) * a[0] + i * a[1]) / 7;
+                else {
+                    for (int i = 1; i < 5; i++) a[i + 1] = ((5 - i) * a[0] + i * a[1]) / 5;
+                    a[6] = 0, a[7] = 255;
+                }
+                uint64_t bits = 0;
+                for (int i = 0; i < 6; i++) bits |= (uint64_t)b[2 + i] << (8 * i);
+                for (int i = 0; i < 16; i++) alpha[i] = (uint8_t)a[(bits >> (3 * i)) & 7];
+            }
+            const uint8_t* cb = kind == 1 ? b : b + 8;
+            const uint16_t c0 = cb[0] | cb[1] << 8, c1 = cb[2] | cb[3] << 8;
+            int col[4][4];
+            rgb565(c0, col[0]), rgb565(c1, col[1]);
+            col[0][3] = col[1][3] = col[2][3] = col[3][3] = 255;
+            if (c0 > c1 || kind != 1) {  // DXT3/5 colour blocks always use four colours
+                for (int k = 0; k < 3; k++) {
+                    col[2][k] = (2 * col[0][k] + col[1][k]) / 3;
+                    col[3][k] = (col[0][k] + 2 * col[1][k]) / 3;
+                }
+            } else {
+                for (int k = 0; k < 3; k++) col[2][k] = (col[0][k] + col[1][k]) / 2, col[3][k] = 0;
+                col[3][3] = 0;  // transparent black
+            }
+            const uint32_t idx = cb[4] | cb[5] << 8 | cb[6] << 16 | (uint32_t)cb[7] << 24;
+            for (int i = 0; i < 16; i++) {
+                const int px = bx * 4 + (i & 3), py = by * 4 + i / 4;
+                if (px >= w || py >= h) continue;
+                const int* c = col[(idx >> (2 * i)) & 3];
+                uint8_t* o = out + ((size_t)py * w + px) * 4;
+                o[0] = (uint8_t)c[0], o[1] = (uint8_t)c[1], o[2] = (uint8_t)c[2];
+                o[3] = kind == 1 ? (uint8_t)c[3] : alpha[i];
+            }
+        }
+}
+
 }  // namespace
 
 void Backend::upload(Texture& t, int face, int level, int x, int y, int z, int w, int h, int d, GLenum format,
@@ -799,6 +862,16 @@ void Backend::upload(Texture& t, int face, int level, int x, int y, int z, int w
     const MTLRegion region = MTLRegionMake3D(x, y, z, w, h, d);
     if (t.fmt.depth || t.fmt.stencil) {
         warn_once("depth texture upload ignored");
+        return;
+    }
+    if (t.fmt.bc) {
+        const size_t block_image = (size_t)((w + 3) / 4) * ((h + 3) / 4) * (t.fmt.bc == 1 ? 8 : 16);
+        std::vector<uint8_t> tmp((size_t)w * h * 4);
+        for (int zz = 0; zz < d; zz++) {
+            decode_bc(t.fmt.bc, (const uint8_t*)pixels + zz * block_image, w, h, tmp.data());
+            [t.tex replaceRegion:MTLRegionMake3D(x, y, z + zz, w, h, 1) mipmapLevel:level slice:face withBytes:tmp.data()
+                     bytesPerRow:(size_t)w * 4 bytesPerImage:(size_t)w * h * 4];
+        }
         return;
     }
     if (compressed || t.fmt.compressed) {
@@ -1845,9 +1918,11 @@ void Backend::present() {
             const int dw = drawable_w.load(), dh = drawable_h.load();
             if (dw > 0 && dh > 0 && (layer_.drawableSize.width != dw || layer_.drawableSize.height != dh))
                 layer_.drawableSize = CGSizeMake(dw, dh);
+#if !TARGET_OS_IPHONE  // on iOS, presentation always follows the display
             // SCIMITAR_VSYNC=0: never wait for the display (benchmarks).
             static const bool no_sync = std::getenv("SCIMITAR_VSYNC") && std::getenv("SCIMITAR_VSYNC")[0] == '0';
             layer_.displaySyncEnabled = vsync.load() && !no_sync;
+#endif
             drawable = [layer_ nextDrawable];
         }
         if (drawable && default_color_) {

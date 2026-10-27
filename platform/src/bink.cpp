@@ -78,7 +78,11 @@ struct AudioOut {
         return noErr;
     }
     bool start(int rate) {
+#if TARGET_OS_IPHONE
+        AudioComponentDescription d{kAudioUnitType_Output, kAudioUnitSubType_RemoteIO,
+#else
         AudioComponentDescription d{kAudioUnitType_Output, kAudioUnitSubType_DefaultOutput,
+#endif
                                     kAudioUnitManufacturer_Apple, 0, 0};
         AudioComponent comp = AudioComponentFindNext(nullptr, &d);
         if (!comp || AudioComponentInstanceNew(comp, &unit) != noErr) return false;

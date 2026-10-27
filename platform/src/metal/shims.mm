@@ -555,6 +555,9 @@ SHIM(glReadPixels) {
 #undef RET
 
 bool requested() {
+#if TARGET_OS_IPHONE
+    return true;  // the only renderer there
+#endif
     static const bool r = [] {
         const char* v = std::getenv("SCIMITAR_RENDERER");
         return v && std::strcmp(v, "metal") == 0;

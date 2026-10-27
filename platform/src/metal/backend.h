@@ -2,11 +2,10 @@
 // its objects, and what they become in Metal. One Backend, driven by whichever
 // thread holds the game's one GL context (calls are serialized).
 #pragma once
-#define GL_SILENCE_DEPRECATION
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
-#include <OpenGL/gl.h>
-#include <OpenGL/glext.h>
+
+#include "gl_enums.h"
 
 #include <array>
 #include <atomic>
@@ -97,6 +96,7 @@ struct TexFormat {
     MTLPixelFormat pixel = MTLPixelFormatInvalid;
     uint32_t bpp = 0;          // bytes per pixel, or per 4x4 block when compressed
     bool compressed = false;
+    uint8_t bc = 0;            // 1-3: BC1-BC3 (DXT) blocks decoded to RGBA8 on upload (no BC on the GPU)
     bool depth = false, stencil = false;
     MTLTextureSwizzleChannels swizzle = {MTLTextureSwizzleRed, MTLTextureSwizzleGreen, MTLTextureSwizzleBlue,
                                          MTLTextureSwizzleAlpha};

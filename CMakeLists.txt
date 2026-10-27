@@ -13,11 +13,31 @@ add_compile_options(-ffp-contract=off)
 
 enable_testing()
 
+# The platform layer's sources; opengl.cpp (desktop GL, with the Metal backend
+# as an option) is added per platform.
+set(SCIMITAR_PLATFORM_SOURCES platform/src/posix_io.cpp platform/src/libc_mem.cpp
+    platform/src/guest_heap.cpp platform/src/libc_string.cpp platform/src/libc_printf.cpp
+    platform/src/pthread.cpp platform/src/mach_sync.cpp platform/src/libc_misc.cpp
+    platform/src/objc.cpp platform/src/orbit.cpp platform/src/libc_math.cpp
+    platform/src/libc_conv.cpp platform/src/libc_process.cpp platform/src/stdio.cpp
+    platform/src/posix_fs.cpp platform/src/data_imports.cpp platform/src/bridge.cpp
+    platform/src/cf.cpp platform/src/audio.cpp platform/src/iokit.cpp platform/src/carbon_fork.cpp
+    platform/src/coregraphics.cpp platform/src/bink.cpp)
+set(SCIMITAR_METAL_SOURCES platform/src/metal/backend.mm platform/src/metal/shims.mm platform/src/metal/dump.mm)
+set(SCIMITAR_RUNTIME_SOURCES runtime/src/guest_memory.cpp runtime/src/runtime.cpp
+    runtime/src/image_loader.cpp runtime/src/x87.cpp runtime/src/sse.cpp)
+
+# iOS (cmake -DCMAKE_SYSTEM_NAME=iOS ...): the port only, from a Mac build's
+# translated game; see games/ac2/ios/README.md.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    include(games/ac2/ios/ios.cmake)
+    return()
+endif()
+
 add_library(scimitar_macho STATIC recomp/src/macho.cpp)
 target_include_directories(scimitar_macho PUBLIC recomp/src)
 
-add_library(scimitar_runtime STATIC runtime/src/guest_memory.cpp runtime/src/runtime.cpp
-            runtime/src/image_loader.cpp runtime/src/x87.cpp runtime/src/sse.cpp)
+add_library(scimitar_runtime STATIC ${SCIMITAR_RUNTIME_SOURCES})
 target_include_directories(scimitar_runtime PUBLIC runtime/include)
 target_link_libraries(scimitar_runtime PUBLIC scimitar_macho)
 
@@ -80,15 +100,7 @@ endif()
 add_library(scimitar_arb_msl STATIC platform/src/arb_msl.cpp)
 target_include_directories(scimitar_arb_msl PUBLIC platform/include)
 
-add_library(scimitar_platform STATIC platform/src/posix_io.cpp platform/src/libc_mem.cpp
-            platform/src/guest_heap.cpp platform/src/libc_string.cpp platform/src/libc_printf.cpp
-            platform/src/pthread.cpp platform/src/mach_sync.cpp platform/src/libc_misc.cpp
-            platform/src/objc.cpp platform/src/orbit.cpp platform/src/libc_math.cpp
-            platform/src/libc_conv.cpp platform/src/libc_process.cpp platform/src/stdio.cpp
-            platform/src/posix_fs.cpp platform/src/data_imports.cpp platform/src/bridge.cpp
-            platform/src/cf.cpp platform/src/opengl.cpp platform/src/audio.cpp
-            platform/src/iokit.cpp platform/src/carbon_fork.cpp
-            platform/src/coregraphics.cpp platform/src/bink.cpp)
+add_library(scimitar_platform STATIC ${SCIMITAR_PLATFORM_SOURCES} platform/src/opengl.cpp)
 target_include_directories(scimitar_platform PUBLIC platform/include)
 if(APPLE)
     find_library(COREFOUNDATION_FRAMEWORK CoreFoundation REQUIRED)
@@ -103,10 +115,8 @@ if(APPLE)
     find_library(METAL_FW Metal REQUIRED)
     find_library(QUARTZCORE_FW QuartzCore REQUIRED)
     find_library(FOUNDATION_FW Foundation REQUIRED)
-    target_sources(scimitar_platform PRIVATE platform/src/metal/backend.mm platform/src/metal/shims.mm
-                   platform/src/metal/dump.mm)
-    set_source_files_properties(platform/src/metal/backend.mm platform/src/metal/shims.mm platform/src/metal/dump.mm
-                                PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_sources(scimitar_platform PRIVATE ${SCIMITAR_METAL_SOURCES})
+    set_source_files_properties(${SCIMITAR_METAL_SOURCES} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(scimitar_platform PUBLIC scimitar_arb_msl ${METAL_FW} ${QUARTZCORE_FW} ${FOUNDATION_FW})
 endif()
 target_link_libraries(scimitar_platform PUBLIC scimitar_runtime)
@@ -302,9 +312,10 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
         set_source_files_properties(${FULL_GEN} PROPERTIES COMPILE_OPTIONS "${SCIMITAR_GEN_OPT_LIST}")
 
         # The port: the whole game, the platform layer and the entry point.
-        add_executable(ac2 games/ac2/main.cpp games/ac2/overrides.cpp games/ac2/native_math.cpp games/ac2/shell.mm)
+        add_executable(ac2 games/ac2/main.cpp games/ac2/overrides.cpp games/ac2/native_math.cpp games/ac2/shell.mm
+                       games/ac2/shell_common.mm)
         find_library(COCOA_FW Cocoa REQUIRED)
-        set_source_files_properties(games/ac2/shell.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        set_source_files_properties(games/ac2/shell.mm games/ac2/shell_common.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         find_library(GAMECONTROLLER_FW GameController REQUIRED)
         target_link_libraries(ac2 PRIVATE scimitar_platform ${COCOA_FW} ${GAMECONTROLLER_FW}
             "LINKER:-force_load,$<TARGET_FILE:ac2_full>"
