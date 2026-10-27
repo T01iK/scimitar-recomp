@@ -11,6 +11,9 @@ namespace scimitar::imports {
 
 void imp_read_UNIX2003(Context& c);  // _read$UNIX2003
 void imp_lseek(Context& c);          // _lseek
+void imp_aio_read(Context& c);       // _aio_read (asynchronous reads, done at once)
+void imp_aio_error(Context& c);
+void imp_aio_return(Context& c);
 void imp_memcpy(Context& c);         // _memcpy
 void imp_memmove(Context& c);        // _memmove
 void imp_free(Context& c);           // _free

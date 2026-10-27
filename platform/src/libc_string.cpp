@@ -30,6 +30,12 @@ void imp_memset(Context& c) {
     std::memset(P(c, d), (int)(arg32(c, 1) & 0xff), n);
     shim_return(c, d);
 }
+void imp_bzero(Context& c) {
+    const uint32_t d = arg32(c, 0), n = arg32(c, 1);
+    if ((uint64_t)d + n > GuestMemory::kSize) fatal("bzero: range outside guest memory");
+    std::memset(P(c, d), 0, n);
+    shim_return(c, 0);
+}
 void imp_memcmp(Context& c) {
     shim_return(c, (uint32_t)std::memcmp(P(c, arg32(c, 0)), P(c, arg32(c, 1)), arg32(c, 2)));
 }
@@ -198,7 +204,7 @@ namespace scimitar {
 namespace {
 using namespace imports;
 const ImportShim kString[] = {
-    {"_memset", imp_memset},       {"_memcmp", imp_memcmp},       {"_memchr", imp_memchr},
+    {"_memset", imp_memset},       {"_bzero", imp_bzero},       {"_memcmp", imp_memcmp},       {"_memchr", imp_memchr},
     {"_strlen", imp_strlen},       {"_strcmp", imp_strcmp},       {"_strncmp", imp_strncmp},
     {"_strcasecmp", imp_strcasecmp}, {"_strncasecmp", imp_strncasecmp},
     {"_strcpy", imp_strcpy},       {"_strncpy", imp_strncpy},     {"_strcat", imp_strcat},

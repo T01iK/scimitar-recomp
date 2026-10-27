@@ -212,6 +212,7 @@ struct State {
     VertexAttrib attribs[kAttribs];
     int unpack_alignment = 4, pack_alignment = 4, unpack_row_length = 0;
     GLenum matrix_mode = GL_MODELVIEW;
+    int draw_buffers = 1;  // glDrawBuffers: colour attachments 0..n-1 are drawn
 };
 
 // ---- what the encoder has ----
@@ -237,14 +238,21 @@ struct EncoderCache {
     uint64_t fconst_gen = 0, fconst_local = 0;
 };
 
-// The attachments of a render pass, as Metal textures.
+// The attachments of a render pass, as Metal textures. `more` are colour
+// attachments 1-3, drawn with glDrawBuffers (Brotherhood's G-buffer).
+constexpr int kMoreColors = 3;
 struct PassTargets {
     id<MTLTexture> color = nil, depth = nil, stencil = nil;
     int color_level = 0, color_slice = 0;
+    id<MTLTexture> more[kMoreColors] = {};
+    int more_level[kMoreColors] = {}, more_slice[kMoreColors] = {};
     bool operator==(const PassTargets& o) const {
+        for (int k = 0; k < kMoreColors; k++)
+            if (more[k] != o.more[k] || more_level[k] != o.more_level[k] || more_slice[k] != o.more_slice[k]) return false;
         return color == o.color && depth == o.depth && stencil == o.stencil && color_level == o.color_level &&
                color_slice == o.color_slice;
     }
+    MTLPixelFormat more_format(int k) const { return more[k] ? more[k].pixelFormat : MTLPixelFormatInvalid; }
     int width() const;
     int height() const;
 };
@@ -452,7 +460,7 @@ private:
     id<MTLDepthStencilState> depth_stencil_state(bool has_depth, bool has_stencil);
     id<MTLRenderPipelineState> builtin_pipeline(const char* vs, const char* fs, MTLPixelFormat color,
                                                 MTLPixelFormat depth, MTLPixelFormat stencil, uint8_t mask,
-                                                bool blend_off = true);
+                                                bool blend_off = true, const PassTargets* more = nullptr);
     void set_dynamic_state(int target_w, int target_h);
     void bind_constants(const arb::Program& p, Program& prog, int stage);
     void clear_with_draw(GLbitfield mask);

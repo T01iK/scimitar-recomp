@@ -55,6 +55,7 @@ void imp_CGLCreateContext(Context& c) {
 }
 void imp_CGLSetCurrentContext(Context& c) { shim_return(c, 0); }
 void imp_CGLReleaseContext(Context& c) { shim_return(c, 0); }
+void imp_CGLSetOption(Context& c) { shim_return(c, 0); }
 
 }  // namespace scimitar::imports
 
@@ -68,7 +69,7 @@ using namespace imports;
 #define S(N) {"_" #N, imp_##N},
 const ImportShim kGL[] = {
     SCIMITAR_METAL_GL(S)
-    S(gluErrorString) S(CGLGetPixelFormat) S(CGLCreateContext) S(CGLSetCurrentContext) S(CGLReleaseContext)
+    S(gluErrorString) S(CGLGetPixelFormat) S(CGLCreateContext) S(CGLSetCurrentContext) S(CGLReleaseContext) S(CGLSetOption)
 };
 #undef S
 SCIMITAR_REGISTER_SHIMS(kGL);

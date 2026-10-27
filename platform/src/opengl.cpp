@@ -351,6 +351,41 @@ void imp_glBindBufferARB(Context& c) { METAL(glBindBufferARB) log_call(__func__,
     glBindBufferARB(arg32(c, 0), arg32(c, 1));
     shim_return(c, 0);
 }
+// Vertex array objects (APPLE_vertex_array_object, Brotherhood): the element
+// array binding is part of a VAO's state, so the tracked one follows the bound
+// VAO; the redundant-call filter forgets attribute pointers on a switch.
+namespace {
+GLuint g_vao = 0;
+std::map<GLuint, GLuint> g_vao_elements;  // VAO -> its element array buffer
+}  // namespace
+void imp_glBindVertexArrayAPPLE(Context& c) { METAL(glBindVertexArrayAPPLE) log_call(__func__, c, 1);
+    g_vao_elements[g_vao] = g_element_buffer;
+    g_vao = arg32(c, 0);
+    g_element_buffer = g_vao_elements[g_vao];
+    g_attrib.clear();
+    glBindVertexArrayAPPLE(g_vao);
+    shim_return(c, 0);
+}
+void imp_glGenVertexArraysAPPLE(Context& c) { METAL(glGenVertexArraysAPPLE) log_call(__func__, c, 2);
+    glGenVertexArraysAPPLE((GLsizei)arg32(c, 0), (GLuint*)W(c, arg32(c, 1)));
+    shim_return(c, 0);
+}
+void imp_glDeleteVertexArraysAPPLE(Context& c) { METAL(glDeleteVertexArraysAPPLE) log_call(__func__, c, 2);
+    const GLsizei n = (GLsizei)arg32(c, 0);
+    const GLuint* ids = (const GLuint*)W(c, arg32(c, 1));
+    for (GLsizei k = 0; k < n && ids; k++) {
+        g_vao_elements.erase(ids[k]);
+        if (ids[k] == g_vao) g_vao = 0, g_element_buffer = g_vao_elements[0];  // deleting the bound VAO binds 0
+    }
+    glDeleteVertexArraysAPPLE(n, ids);
+    shim_return(c, 0);
+}
+// glDrawBuffers(n, const GLenum* bufs): GL 2.0, the colour attachments
+// fragment programs write with result.color[i] (Brotherhood's deferred passes).
+void imp_glDrawBuffers(Context& c) { METAL(glDrawBuffers) log_call(__func__, c, 2);
+    glDrawBuffers((GLsizei)arg32(c, 0), (const GLenum*)P(c, arg32(c, 1)));
+    shim_return(c, 0);
+}
 // Deleting a bound buffer unbinds it.
 void imp_glDeleteBuffersARB(Context& c) { METAL(glDeleteBuffersARB) log_call(__func__, c, 2);
     const GLsizei n = (GLsizei)arg32(c, 0);
@@ -800,6 +835,9 @@ void imp_CGLCreateContext(Context& c) { log_call(__func__, c, 4);
 void imp_CGLSetCurrentContext(Context& c) { log_call(__func__, c, 4);
     shim_return(c, (uint32_t)CGLSetCurrentContext(arg32(c, 0) ? (CGLContextObj)cgl_object(arg32(c, 0)) : nullptr));
 }
+// CGLError CGLSetOption(CGLGlobalOption, GLint): process-wide CGL options
+// (Brotherhood asks for kCGLGOUseBuildCache...); none matters here.
+void imp_CGLSetOption(Context& c) { log_call(__func__, c, 2); shim_return(c, 0); }
 void imp_CGLReleaseContext(Context& c) { log_call(__func__, c, 4);
     if (void* ctx = cgl_object(arg32(c, 0))) CGLReleaseContext((CGLContextObj)ctx);
     shim_return(c, 0);
@@ -865,7 +903,8 @@ const ImportShim kGL[] = {
     S(glTexSubImage2D) S(glTexSubImage3D) S(glCompressedTexImage1DARB) S(glCompressedTexImage2DARB)
     S(glCompressedTexImage3DARB) S(glCompressedTexSubImage1DARB) S(glCompressedTexSubImage2DARB)
     S(glCompressedTexSubImage3DARB) S(glReadPixels) S(gluPerspective) S(gluErrorString)
-    S(CGLGetPixelFormat) S(CGLCreateContext) S(CGLSetCurrentContext) S(CGLReleaseContext)
+    S(CGLGetPixelFormat) S(CGLCreateContext) S(CGLSetCurrentContext) S(CGLReleaseContext) S(CGLSetOption)
+    S(glBindVertexArrayAPPLE) S(glGenVertexArraysAPPLE) S(glDeleteVertexArraysAPPLE) S(glDrawBuffers)
 };
 #undef S
 SCIMITAR_REGISTER_SHIMS(kGL);

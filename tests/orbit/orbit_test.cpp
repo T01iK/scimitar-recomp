@@ -3,7 +3,9 @@
 // fresh request id and a listener object whose vtable slot 0 receives the
 // result. Covers the save flow of scimitar::OrbitClient (list, find by name or
 // take the smallest free id, write in pieces, read back, remove), the options
-// blob, the offline session, and saves surviving a "restart". No game files.
+// blob, the offline session, and saves surviving a "restart". Then the same
+// through the C++ client's methods, as Brotherhood imports them
+// (mg::orbitclient::OrbitClient, SavegameReader/Writer/Info). No game files.
 
 #include <unistd.h>
 
@@ -94,6 +96,11 @@ uint32_t make_listener(GuestFn f) {
     g_mem->write<uint32_t>(vtable, register_host_function(f, "test listener"));
     g_mem->write<uint32_t>(object, vtable);
     return object;
+}
+// A listener that only records (for the client's list, whose entries are objects).
+uint32_t l_record_raw() {
+    static const uint32_t l = make_listener(record);
+    return l;
 }
 
 uint32_t put_wstring(const std::u32string& s) {
@@ -281,6 +288,82 @@ int main() {
     check(load(c, 4, U"ACII -1", &found, l_list, l_reader, l_read) == opts && found,
           "saves persist on disk");
     check(c.esp == kStackTop - 0x100, "guest stack balanced");
+
+    // The C++ client (Brotherhood): the same requests through the methods the
+    // game imports, with client objects for readers, writers and listed infos.
+    {
+        auto method = [](const char* name) {
+            const ImportShim* shim = find_import_shim(name);
+            if (!shim) fatal("no shim for %s", name);
+            return register_host_function(shim->fn, name);
+        };
+        const uint32_t ctor = method("__ZN2mg11orbitclient11OrbitClientC1Ev"),
+                       uid = method("__ZN2mg11orbitclient11OrbitClient18GetRequestUniqueIdEv"),
+                       list = method("__ZN2mg11orbitclient11OrbitClient15GetSavegameListEjPNS0_24IGetSavegameListListenerEj"),
+                       writer = method("__ZN2mg11orbitclient11OrbitClient17GetSavegameWriterEjPNS0_26IGetSavegameWriterListenerEjjb"),
+                       reader = method("__ZN2mg11orbitclient11OrbitClient17GetSavegameReaderEjPNS0_26IGetSavegameReaderListenerEjj"),
+                       remove = method("__ZN2mg11orbitclient11OrbitClient14RemoveSavegameEjPNS0_23IRemoveSavegameListenerEjj"),
+                       set_name = method("__ZN2mg11orbitclient14SavegameWriter7SetNameEPw"),
+                       write = method("__ZN2mg11orbitclient14SavegameWriter5WriteEjPNS0_22ISavegameWriteListenerEPvj"),
+                       wclose = method("__ZN2mg11orbitclient14SavegameWriter5CloseEb"),
+                       read = method("__ZN2mg11orbitclient14SavegameReader4ReadEjPNS0_21ISavegameReadListenerEjPvj"),
+                       rclose = method("__ZN2mg11orbitclient14SavegameReader5CloseEv"),
+                       info_name = method("__ZN2mg11orbitclient12SavegameInfo7GetNameEv"),
+                       info_id = method("__ZN2mg11orbitclient12SavegameInfo13GetSavegameIdEv"),
+                       info_size = method("__ZN2mg11orbitclient12SavegameInfo7GetSizeEv"),
+                       err = method("__ZN2mg11orbitclient11OrbitClient23GetInstallationErrorNumEv");
+        const uint32_t client = halloc(4);
+        call_guest(c, ctor, {client});
+        check(call_guest(c, err, {}) == 0, "client: the launcher library counts as installed");
+        const uint32_t pid = 7;
+        auto last = [&](size_t before, const char* what) {
+            check(g_calls.size() == before + 1, std::string("client ") + what + ": one callback");
+            return g_calls.empty() ? Callback{} : g_calls.back();
+        };
+        // Write a save through a writer object.
+        size_t before = g_calls.size();
+        uint32_t req = call_guest(c, uid, {client});
+        call_guest(c, writer, {client, req, l_writer, pid, 1, 1});
+        const Callback w = last(before, "writer");
+        check(w.req == req && w.a[0] == 0 && w.a[1], "client writer: status 0 and an object");
+        check(call_guest(c, set_name, {w.a[1], put_wstring(U"ACB 0")}) & 0xff, "client: set name");
+        std::vector<uint8_t> data(3000);
+        for (size_t k = 0; k < data.size(); k++) data[k] = (uint8_t)(k * 13 + 5);
+        const uint32_t buf = halloc((uint32_t)data.size());
+        std::memcpy(g_mem->ptr(buf), data.data(), data.size());
+        before = g_calls.size();
+        call_guest(c, write, {w.a[1], call_guest(c, uid, {client}), l_write, buf, (uint32_t)data.size()});
+        check(last(before, "write").a[0] == data.size(), "client: write reports the bytes");
+        call_guest(c, wclose, {w.a[1], 1});
+        // List: an array (count in front, as new[] leaves it) of info objects.
+        before = g_calls.size();
+        call_guest(c, list, {client, call_guest(c, uid, {client}), l_record_raw(), pid});
+        const Callback l = last(before, "list");
+        check(l.a[1] == 1 && g_mem->read<uint32_t>(l.a[0] - 4) == 1, "client list: one save, counted in front");
+        const uint32_t info = g_mem->read<uint32_t>(l.a[0]);
+        std::u32string name;
+        for (uint32_t p = call_guest(c, info_name, {info}); p && g_mem->read<uint32_t>(p); p += 4)
+            name.push_back((char32_t)g_mem->read<uint32_t>(p));
+        check(name == U"ACB 0" && call_guest(c, info_id, {info}) == 1 &&
+                  call_guest(c, info_size, {info}) == data.size(),
+              "client info: name, id and size, after the callback too");
+        // Read it back through a reader object.
+        before = g_calls.size();
+        call_guest(c, reader, {client, call_guest(c, uid, {client}), l_reader, pid, 1});
+        const Callback r = last(before, "reader");
+        check(r.a[0] == 0 && r.a[1], "client reader: status 0 and an object");
+        const uint32_t dst = halloc((uint32_t)data.size());
+        before = g_calls.size();
+        call_guest(c, read, {r.a[1], call_guest(c, uid, {client}), l_read, 0, dst, (uint32_t)data.size()});
+        check(last(before, "read").a[0] == data.size() &&
+                  std::memcmp(g_mem->ptr(dst), data.data(), data.size()) == 0,
+              "client: the save reads back");
+        call_guest(c, rclose, {r.a[1]});
+        before = g_calls.size();
+        call_guest(c, remove, {client, call_guest(c, uid, {client}), l_remove, pid, 1});
+        check(last(before, "remove").a[0] == 0, "client: remove succeeds");
+        check(c.esp == kStackTop - 0x100, "client: guest stack balanced");
+    }
 
     std::string cmd = std::string("rm -rf ") + dir;
     std::system(cmd.c_str());

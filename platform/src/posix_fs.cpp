@@ -159,6 +159,7 @@ void imp_rmdir(Context& c) { shim_return(c, result(c, ::rmdir(S(c, arg32(c, 0)).
 void imp_unlink(Context& c) { shim_return(c, result(c, ::unlink(S(c, arg32(c, 0)).c_str()))); }
 void imp_chmod_UNIX2003(Context& c) { shim_return(c, result(c, ::chmod(S(c, arg32(c, 0)).c_str(), (mode_t)arg32(c, 1)))); }
 void imp_fsync(Context& c) { shim_return(c, result(c, ::fsync((int)arg32(c, 0)))); }
+void imp_fsync_UNIX2003(Context& c) { imp_fsync(c); }
 // int ftruncate(int fd, off_t length): off_t is 64 bits
 void imp_ftruncate(Context& c) { shim_return(c, result(c, ::ftruncate((int)arg32(c, 0), (off_t)arg64(c, 1)))); }
 void imp_flock(Context& c) { shim_return(c, result(c, ::flock((int)arg32(c, 0), (int)arg32(c, 1)))); }
@@ -192,6 +193,7 @@ void imp_opendir(Context& c) {
     shim_return(c, g);
 }
 void imp_opendir_INODE64_UNIX2003(Context& c) { imp_opendir(c); }
+void imp_opendir_UNIX2003(Context& c) { imp_opendir(c); }
 
 namespace {
 // Reads the next entry into the guest buffer, in the legacy layout ({u32 ino,
@@ -304,10 +306,10 @@ const ImportShim kFs[] = {
     {"_stat", imp_stat},             {"_lstat", imp_lstat},           {"_fstat", imp_fstat},
     {"_stat$INODE64", imp_stat_INODE64}, {"_stat64", imp_stat64}, {"_fstat$INODE64", imp_fstat_INODE64},
     {"_mkdir", imp_mkdir},           {"_rmdir", imp_rmdir},           {"_unlink", imp_unlink},
-    {"_chmod$UNIX2003", imp_chmod_UNIX2003}, {"_fsync", imp_fsync}, {"_ftruncate", imp_ftruncate},
+    {"_chmod$UNIX2003", imp_chmod_UNIX2003}, {"_fsync", imp_fsync}, {"_fsync$UNIX2003", imp_fsync_UNIX2003}, {"_ftruncate", imp_ftruncate},
     {"_flock", imp_flock},           {"_fcntl$UNIX2003", imp_fcntl_UNIX2003},
     {"_getcwd", imp_getcwd},         {"_utime", imp_utime},           {"_copyfile", imp_copyfile},
-    {"_opendir", imp_opendir},       {"_opendir$INODE64$UNIX2003", imp_opendir_INODE64_UNIX2003},
+    {"_opendir", imp_opendir},       {"_opendir$UNIX2003", imp_opendir_UNIX2003},       {"_opendir$INODE64$UNIX2003", imp_opendir_INODE64_UNIX2003},
     {"_readdir", imp_readdir},       {"_readdir$INODE64", imp_readdir_INODE64},
     {"_closedir", imp_closedir},     {"_closedir$UNIX2003", imp_closedir_UNIX2003},
 };

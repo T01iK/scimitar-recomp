@@ -129,6 +129,19 @@ void imp_CGDisplayBestModeForParametersAndRefreshRate(Context& c) {
     if (arg32(c, 6)) c.mem->write<uint32_t>(arg32(c, 6), best.first == w && best.second == h);
     shim_return(c, mode_dict(c, best.first, best.second));
 }
+// CFDictionaryRef CGDisplayBestModeForParameters(CGDirectDisplayID, size_t bpp,
+//     size_t width, size_t height, boolean_t* exact)
+void imp_CGDisplayBestModeForParameters(Context& c) {
+    const int w = (int)arg32(c, 2), h = (int)arg32(c, 3);
+    std::pair<int, int> best = modes().back();
+    for (const auto& m : modes())
+        if (m.first >= w && m.second >= h) {
+            best = m;
+            break;
+        }
+    if (arg32(c, 4)) c.mem->write<uint32_t>(arg32(c, 4), best.first == w && best.second == h);
+    shim_return(c, mode_dict(c, best.first, best.second));
+}
 void imp_CGDisplaySwitchToMode(Context& c) { shim_return(c, 0); }
 void imp_CGCaptureAllDisplays(Context& c) { shim_return(c, 0); }
 void imp_CGReleaseAllDisplays(Context& c) { shim_return(c, 0); }
@@ -169,7 +182,7 @@ using namespace imports;
 #define S(N) {"_" #N, imp_##N},
 const ImportShim kCG[] = {
     S(CGGetActiveDisplayList) S(CGMainDisplayID) S(CGDisplayCurrentMode) S(CGDisplayAvailableModes)
-    S(CGDisplayBestModeForParametersAndRefreshRate) S(CGDisplaySwitchToMode) S(CGCaptureAllDisplays)
+    S(CGDisplayBestModeForParametersAndRefreshRate) S(CGDisplayBestModeForParameters) S(CGDisplaySwitchToMode) S(CGCaptureAllDisplays)
     S(CGReleaseAllDisplays) S(CGDisplayIsCaptured) S(CGDisplayHideCursor) S(CGDisplayShowCursor)
     S(CGRectGetMidX) S(CGRectGetMidY) S(CGEventCreateMouseEvent) S(CGEventCreateSourceFromEvent)
     S(CGEventPost)

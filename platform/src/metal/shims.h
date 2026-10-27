@@ -29,7 +29,8 @@
     X(glTexImage1D) X(glTexImage2D) X(glTexImage3D) X(glTexSubImage1D) \
     X(glTexSubImage2D) X(glTexSubImage3D) X(glCompressedTexImage1DARB) X(glCompressedTexImage2DARB) \
     X(glCompressedTexImage3DARB) X(glCompressedTexSubImage1DARB) X(glCompressedTexSubImage2DARB) X(glCompressedTexSubImage3DARB) \
-    X(glReadPixels) X(gluPerspective)
+    X(glReadPixels) X(gluPerspective) X(glBindVertexArrayAPPLE) X(glGenVertexArraysAPPLE) \
+    X(glDeleteVertexArraysAPPLE) X(glDrawBuffers)
 
 namespace scimitar::metal {
 bool requested();

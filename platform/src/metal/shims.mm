@@ -314,6 +314,59 @@ SHIM(glVertexAttribPointer) {
     a.pointer = arg32(c, 5), a.buffer = B().st.array_buffer;
     RET;
 }
+// Vertex array objects (APPLE_vertex_array_object, Brotherhood): the arrays
+// and the element array binding, swapped in and out of the state on a bind.
+// The current (constant) attribute values are not part of a VAO.
+namespace {
+struct Vao {
+    VertexAttrib attribs[kAttribs];
+    GLuint element_buffer = 0;
+};
+std::map<GLuint, Vao> g_vaos;
+GLuint g_vao = 0, g_next_vao = 1;
+// Makes `vao` the bound one: saves the state's arrays into the old VAO, loads its.
+void bind_vao(GLuint vao, bool keep_old) {
+    State& s = B().st;
+    if (keep_old) {
+        Vao& old = g_vaos[g_vao];
+        std::copy(std::begin(s.attribs), std::end(s.attribs), std::begin(old.attribs));
+        old.element_buffer = s.element_buffer;
+    }
+    g_vao = vao;
+    const Vao& now = g_vaos[vao];
+    for (int k = 0; k < kAttribs; k++) {
+        float current[4];
+        std::copy(std::begin(s.attribs[k].current), std::end(s.attribs[k].current), current);
+        s.attribs[k] = now.attribs[k];
+        std::copy(current, current + 4, s.attribs[k].current);
+    }
+    s.element_buffer = now.element_buffer;
+}
+}  // namespace
+SHIM(glBindVertexArrayAPPLE) {
+    bind_vao(arg32(c, 0), true);
+    RET;
+}
+SHIM(glGenVertexArraysAPPLE) {
+    const int n = (int)arg32(c, 0);
+    for (int k = 0; k < n && arg32(c, 1); k++) c.mem->write<uint32_t>(arg32(c, 1) + 4 * k, g_next_vao++);
+    RET;
+}
+SHIM(glDeleteVertexArraysAPPLE) {
+    for (GLuint n : ids(c)) {
+        if (!n) continue;
+        g_vaos.erase(n);
+        if (n == g_vao) bind_vao(0, false);  // deleting the bound VAO binds 0
+    }
+    RET;
+}
+// glDrawBuffers(n, bufs): the colour attachments fragment programs write
+// (result.color[i]).
+SHIM(glDrawBuffers) {
+    const uint32_t n = arg32(c, 0);
+    B().st.draw_buffers = n > 4 ? 4 : (int)n;
+    RET;
+}
 SHIM(glDrawArrays) {
     @autoreleasepool { B().draw(arg32(c, 0), (int)arg32(c, 1), (int)arg32(c, 2), 0, 0, false); }
     RET;

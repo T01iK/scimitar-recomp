@@ -24,7 +24,7 @@ D2(atan2, std::atan2) D2(fmod, std::fmod) D2(pow, std::pow)
 F1(acosf, std::acos) F1(asinf, std::asin) F1(atanf, std::atan) F1(ceilf, std::ceil)
 F1(cosf, std::cos) F1(expf, std::exp) F1(floorf, std::floor) F1(logf, std::log)
 F1(log10f, std::log10) F1(sinf, std::sin) F1(tanf, std::tan) F1(sqrtf, std::sqrt)
-F2(atan2f, std::atan2) F2(fmodf, std::fmod) F2(powf, std::pow)
+F1(fabsf, std::fabs) F2(atan2f, std::atan2) F2(fmodf, std::fmod) F2(powf, std::pow)
 #undef D1
 #undef D2
 #undef F1
@@ -46,6 +46,20 @@ void imp_modff(Context& c) {
     c.mem->write<uint32_t>(arg32(c, 1), b);
     shim_return_f32(c, f);
 }
+// libgcc's 64-bit division (i386 has none): long long __divdi3(long long,
+// long long) and the others, results in edx:eax. A zero divisor traps, as on x86.
+namespace {
+uint64_t divisor(Context& c) {
+    const uint64_t d = arg64(c, 2);
+    if (!d) fatal("64-bit division by zero (called from %08x)", c.mem->read<uint32_t>(c.esp));
+    return d;
+}
+}  // namespace
+void imp___divdi3(Context& c) { const int64_t d = (int64_t)divisor(c); shim_return64(c, (uint64_t)((int64_t)arg64(c, 0) / d)); }
+void imp___moddi3(Context& c) { const int64_t d = (int64_t)divisor(c); shim_return64(c, (uint64_t)((int64_t)arg64(c, 0) % d)); }
+void imp___udivdi3(Context& c) { const uint64_t d = divisor(c); shim_return64(c, arg64(c, 0) / d); }
+void imp___umoddi3(Context& c) { const uint64_t d = divisor(c); shim_return64(c, arg64(c, 0) % d); }
+
 // int finite(double)
 void imp_finite(Context& c) { shim_return(c, std::isfinite(arg_f64(c, 0)) ? 1 : 0); }
 
@@ -55,6 +69,8 @@ namespace scimitar {
 namespace {
 using namespace imports;
 const ImportShim kMath[] = {
+    {"_fabsf", imp_fabsf},         {"___divdi3", imp___divdi3},   {"___moddi3", imp___moddi3},
+    {"___udivdi3", imp___udivdi3}, {"___umoddi3", imp___umoddi3},
     {"_acos", imp_acos},   {"_asin", imp_asin},   {"_atan", imp_atan},     {"_ceil", imp_ceil},
     {"_cos", imp_cos},     {"_exp", imp_exp},     {"_floor", imp_floor},   {"_log", imp_log},
     {"_log10", imp_log10}, {"_sin", imp_sin},     {"_tan", imp_tan},       {"_sqrt", imp_sqrt},

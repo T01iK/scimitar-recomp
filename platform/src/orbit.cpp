@@ -36,6 +36,7 @@
 #include <string>
 #include <vector>
 
+#include "scimitar/guest_heap.h"
 #include "scimitar/imports.h"
 #include "scimitar/runtime.h"
 
@@ -230,7 +231,17 @@ void GetLoginDetails(Context& c) {
 // Never completed: a server id would make the game open a pipe to the launcher.
 void GetOrbitServer(Context& c) { shim_return(c, 0); }
 
-void GetSavegameReader(Context& c) {
+// A client object (Brotherhood's mg::orbitclient SavegameReader, Writer, Info):
+// a 4-byte guest heap object holding the library's handle, as the client's own
+// `new` around the library's object.
+uint32_t client_object(Context& c, uint32_t handle) {
+    const uint32_t o = heap::alloc(*c.mem, 4);
+    if (!o) fatal("orbit: guest heap exhausted");
+    c.mem->write<uint32_t>(o, handle);
+    return o;
+}
+
+void get_reader(Context& c, bool client) {
     const uint32_t req = arg32(c, 1), listener = arg32(c, 2), pid = arg32(c, 3), id = arg32(c, 4);
     uint32_t handle = 0;
     {
@@ -241,11 +252,12 @@ void GetSavegameReader(Context& c) {
             g_readers[handle] = {std::move(s)};
         }
     }
-    call_virtual(c, listener, 0, {req, handle ? 0u : 1u, handle});
+    call_virtual(c, listener, 0, {req, handle ? 0u : 1u, client ? client_object(c, handle) : handle});
     shim_return(c, 0);
 }
+void GetSavegameReader(Context& c) { get_reader(c, false); }
 
-void GetSavegameWriter(Context& c) {
+void get_writer(Context& c, bool client) {
     const uint32_t req = arg32(c, 1), listener = arg32(c, 2), pid = arg32(c, 3), id = arg32(c, 4);
     uint32_t handle;
     {
@@ -255,11 +267,16 @@ void GetSavegameWriter(Context& c) {
         s.pid = pid, s.id = id;
         g_writers[handle] = {std::move(s)};
     }
-    call_virtual(c, listener, 0, {req, 0u, handle});
+    call_virtual(c, listener, 0, {req, 0u, client ? client_object(c, handle) : handle});
     shim_return(c, 0);
 }
+void GetSavegameWriter(Context& c) { get_writer(c, false); }
 
-void GetSavegameList(Context& c) {
+// The library hands the listener an array of 4-byte info cells (cell k holds
+// k), valid during the callback; the client, an array (new[], its count in
+// front) of client info objects holding the cells. Here the client's objects
+// hold k themselves, and the names stay in guest memory after the callback.
+void get_list(Context& c, bool client) {
     const uint32_t req = arg32(c, 1), listener = arg32(c, 2), pid = arg32(c, 3);
     std::vector<Save> saves;
     {
@@ -268,16 +285,37 @@ void GetSavegameList(Context& c) {
     }
     {
         StackSpace sp(c);
+        const uint32_t n = (uint32_t)saves.size();
         g_listing.clear();
-        for (const Save& s : saves)
-            g_listing.push_back({s.pid, s.id, (uint32_t)s.data.size(), sp.put(s.name)});
-        // The game takes &cells[i] as the info handle of entry i (4-byte cells).
-        const uint32_t cells = sp.alloc(4 * (uint32_t)saves.size() + 4);
-        for (uint32_t k = 0; k < saves.size(); k++) c.mem->write<uint32_t>(cells + 4 * k, k);
-        call_virtual(c, listener, 0, {req, cells, (uint32_t)saves.size()});
+        for (const Save& s : saves) {
+            uint32_t name;
+            if (client) {
+                name = heap::alloc(*c.mem, 4 * (uint32_t)s.name.size() + 4);
+                if (!name) fatal("orbit: guest heap exhausted");
+                for (size_t k = 0; k < s.name.size(); k++) c.mem->write<uint32_t>(name + 4 * (uint32_t)k, s.name[k]);
+                c.mem->write<uint32_t>(name + 4 * (uint32_t)s.name.size(), 0);
+            } else {
+                name = sp.put(s.name);
+            }
+            g_listing.push_back({s.pid, s.id, (uint32_t)s.data.size(), name});
+        }
+        uint32_t list;
+        if (client) {
+            const uint32_t block = heap::alloc(*c.mem, 4 * n + 4);
+            if (!block) fatal("orbit: guest heap exhausted");
+            c.mem->write<uint32_t>(block, n);
+            list = block + 4;
+            for (uint32_t k = 0; k < n; k++) c.mem->write<uint32_t>(list + 4 * k, client_object(c, k));
+        } else {
+            // The game takes &cells[i] as the info handle of entry i (4-byte cells).
+            list = sp.alloc(4 * n + 4);
+            for (uint32_t k = 0; k < n; k++) c.mem->write<uint32_t>(list + 4 * k, k);
+        }
+        call_virtual(c, listener, 0, {req, list, n});
     }
     shim_return(c, 0);
 }
+void GetSavegameList(Context& c) { get_list(c, false); }
 
 void RemoveSavegame(Context& c) {
     const uint32_t req = arg32(c, 1), listener = arg32(c, 2), pid = arg32(c, 3), id = arg32(c, 4);
@@ -375,6 +413,40 @@ const GuestFn kImpl[kFunctionCount] = {
     WriterClose, InfoGetName, InfoGetProductId, InfoGetSavegameId, InfoGetSize,
 };
 
+// ---- the C++ client (Brotherhood) ----
+//
+// Brotherhood links the C++ Orbit client that AC2 builds in statically,
+// mg::orbitclient, from libubiorbitapi_r2_loader.dylib: its methods are the
+// game's imports. That client is a thin layer over the 22 functions: an
+// OrbitClient holds a pimpl around the session, requests pass their listener
+// through and complete with the same callbacks, except that readers, writers
+// and listed infos are client objects (client_object). These methods are that
+// layer, natively; `this` of an OrbitClient holds the session. The C++
+// arguments line up with the functions' (this in place of the session), and a
+// client object's `this` is replaced by its handle where a function takes one.
+
+void replace_this_by_handle(Context& c) { c.mem->write<uint32_t>(c.esp + 4, c.mem->read<uint32_t>(arg32(c, 0))); }
+
+void ClientConstruct(Context& c) {
+    c.mem->write<uint32_t>(arg32(c, 0), kSession);
+    shim_return(c, 0);
+}
+void ClientDestruct(Context& c) { shim_return(c, 0); }
+void ClientGetInstallationErrorNum(Context& c) { shim_return(c, 0); }  // the launcher library "loaded"
+void ClientGetInstallationErrorString(Context& c) {
+    static uint32_t empty = 0;  // L""
+    if (!empty) empty = heap::alloc(*c.mem, 4), c.mem->write<uint32_t>(empty, 0);
+    shim_return(c, empty);
+}
+void ClientGetSavegameReader(Context& c) { get_reader(c, true); }
+void ClientGetSavegameWriter(Context& c) { get_writer(c, true); }
+void ClientGetSavegameList(Context& c) { get_list(c, true); }
+void ClientReaderRead(Context& c) { replace_this_by_handle(c), ReaderRead(c); }
+void ClientReaderClose(Context& c) { replace_this_by_handle(c), ReaderClose(c); }
+void ClientWriterSetName(Context& c) { replace_this_by_handle(c), WriterSetName(c); }
+void ClientWriterWrite(Context& c) { replace_this_by_handle(c), WriterWrite(c); }
+void ClientWriterClose(Context& c) { replace_this_by_handle(c), WriterClose(c); }
+
 }  // namespace
 
 const uint32_t* functions() {
@@ -394,3 +466,57 @@ void set_save_directory(const std::string& dir) {
 std::string save_directory() { return g_dir.empty() ? default_dir() : g_dir; }
 
 }  // namespace scimitar::orbit
+
+// The client's methods as the game's imports (generated code calls imp_*).
+namespace scimitar::imports {
+void imp__ZN2mg11orbitclient11OrbitClientC1Ev(Context& c) { orbit::ClientConstruct(c); }
+void imp__ZN2mg11orbitclient11OrbitClientD1Ev(Context& c) { orbit::ClientDestruct(c); }
+void imp__ZN2mg11orbitclient11OrbitClient6UpdateEv(Context& c) { orbit::Update(c); }
+void imp__ZN2mg11orbitclient11OrbitClient18GetRequestUniqueIdEv(Context& c) { orbit::GetRequestUniqueId(c); }
+void imp__ZN2mg11orbitclient11OrbitClient13StartLauncherEjjPKcS3_(Context& c) { orbit::StartLauncher(c); }
+void imp__ZN2mg11orbitclient11OrbitClient15GetLoginDetailsEjPNS0_24IGetLoginDetailsListenerE(Context& c) { orbit::GetLoginDetails(c); }
+void imp__ZN2mg11orbitclient11OrbitClient10GetLocTextEPKwPKc(Context& c) { orbit::GetLocText(c); }
+void imp__ZN2mg11orbitclient11OrbitClient23GetInstallationErrorNumEv(Context& c) { orbit::ClientGetInstallationErrorNum(c); }
+void imp__ZN2mg11orbitclient11OrbitClient26GetInstallationErrorStringEPKc(Context& c) { orbit::ClientGetInstallationErrorString(c); }
+void imp__ZN2mg11orbitclient11OrbitClient17GetSavegameReaderEjPNS0_26IGetSavegameReaderListenerEjj(Context& c) { orbit::ClientGetSavegameReader(c); }
+void imp__ZN2mg11orbitclient11OrbitClient17GetSavegameWriterEjPNS0_26IGetSavegameWriterListenerEjjb(Context& c) { orbit::ClientGetSavegameWriter(c); }
+void imp__ZN2mg11orbitclient11OrbitClient15GetSavegameListEjPNS0_24IGetSavegameListListenerEj(Context& c) { orbit::ClientGetSavegameList(c); }
+void imp__ZN2mg11orbitclient11OrbitClient14RemoveSavegameEjPNS0_23IRemoveSavegameListenerEjj(Context& c) { orbit::RemoveSavegame(c); }
+void imp__ZN2mg11orbitclient14SavegameReader4ReadEjPNS0_21ISavegameReadListenerEjPvj(Context& c) { orbit::ClientReaderRead(c); }
+void imp__ZN2mg11orbitclient14SavegameReader5CloseEv(Context& c) { orbit::ClientReaderClose(c); }
+void imp__ZN2mg11orbitclient14SavegameWriter7SetNameEPw(Context& c) { orbit::ClientWriterSetName(c); }
+void imp__ZN2mg11orbitclient14SavegameWriter5WriteEjPNS0_22ISavegameWriteListenerEPvj(Context& c) { orbit::ClientWriterWrite(c); }
+void imp__ZN2mg11orbitclient14SavegameWriter5CloseEb(Context& c) { orbit::ClientWriterClose(c); }
+void imp__ZN2mg11orbitclient12SavegameInfo7GetNameEv(Context& c) { orbit::InfoGetName(c); }
+void imp__ZN2mg11orbitclient12SavegameInfo13GetSavegameIdEv(Context& c) { orbit::InfoGetSavegameId(c); }
+void imp__ZN2mg11orbitclient12SavegameInfo7GetSizeEv(Context& c) { orbit::InfoGetSize(c); }
+}  // namespace scimitar::imports
+
+namespace scimitar {
+namespace {
+const ImportShim kOrbitClient[] = {
+    {"__ZN2mg11orbitclient11OrbitClientC1Ev", imports::imp__ZN2mg11orbitclient11OrbitClientC1Ev},
+    {"__ZN2mg11orbitclient11OrbitClientD1Ev", imports::imp__ZN2mg11orbitclient11OrbitClientD1Ev},
+    {"__ZN2mg11orbitclient11OrbitClient6UpdateEv", imports::imp__ZN2mg11orbitclient11OrbitClient6UpdateEv},
+    {"__ZN2mg11orbitclient11OrbitClient18GetRequestUniqueIdEv", imports::imp__ZN2mg11orbitclient11OrbitClient18GetRequestUniqueIdEv},
+    {"__ZN2mg11orbitclient11OrbitClient13StartLauncherEjjPKcS3_", imports::imp__ZN2mg11orbitclient11OrbitClient13StartLauncherEjjPKcS3_},
+    {"__ZN2mg11orbitclient11OrbitClient15GetLoginDetailsEjPNS0_24IGetLoginDetailsListenerE", imports::imp__ZN2mg11orbitclient11OrbitClient15GetLoginDetailsEjPNS0_24IGetLoginDetailsListenerE},
+    {"__ZN2mg11orbitclient11OrbitClient10GetLocTextEPKwPKc", imports::imp__ZN2mg11orbitclient11OrbitClient10GetLocTextEPKwPKc},
+    {"__ZN2mg11orbitclient11OrbitClient23GetInstallationErrorNumEv", imports::imp__ZN2mg11orbitclient11OrbitClient23GetInstallationErrorNumEv},
+    {"__ZN2mg11orbitclient11OrbitClient26GetInstallationErrorStringEPKc", imports::imp__ZN2mg11orbitclient11OrbitClient26GetInstallationErrorStringEPKc},
+    {"__ZN2mg11orbitclient11OrbitClient17GetSavegameReaderEjPNS0_26IGetSavegameReaderListenerEjj", imports::imp__ZN2mg11orbitclient11OrbitClient17GetSavegameReaderEjPNS0_26IGetSavegameReaderListenerEjj},
+    {"__ZN2mg11orbitclient11OrbitClient17GetSavegameWriterEjPNS0_26IGetSavegameWriterListenerEjjb", imports::imp__ZN2mg11orbitclient11OrbitClient17GetSavegameWriterEjPNS0_26IGetSavegameWriterListenerEjjb},
+    {"__ZN2mg11orbitclient11OrbitClient15GetSavegameListEjPNS0_24IGetSavegameListListenerEj", imports::imp__ZN2mg11orbitclient11OrbitClient15GetSavegameListEjPNS0_24IGetSavegameListListenerEj},
+    {"__ZN2mg11orbitclient11OrbitClient14RemoveSavegameEjPNS0_23IRemoveSavegameListenerEjj", imports::imp__ZN2mg11orbitclient11OrbitClient14RemoveSavegameEjPNS0_23IRemoveSavegameListenerEjj},
+    {"__ZN2mg11orbitclient14SavegameReader4ReadEjPNS0_21ISavegameReadListenerEjPvj", imports::imp__ZN2mg11orbitclient14SavegameReader4ReadEjPNS0_21ISavegameReadListenerEjPvj},
+    {"__ZN2mg11orbitclient14SavegameReader5CloseEv", imports::imp__ZN2mg11orbitclient14SavegameReader5CloseEv},
+    {"__ZN2mg11orbitclient14SavegameWriter7SetNameEPw", imports::imp__ZN2mg11orbitclient14SavegameWriter7SetNameEPw},
+    {"__ZN2mg11orbitclient14SavegameWriter5WriteEjPNS0_22ISavegameWriteListenerEPvj", imports::imp__ZN2mg11orbitclient14SavegameWriter5WriteEjPNS0_22ISavegameWriteListenerEPvj},
+    {"__ZN2mg11orbitclient14SavegameWriter5CloseEb", imports::imp__ZN2mg11orbitclient14SavegameWriter5CloseEb},
+    {"__ZN2mg11orbitclient12SavegameInfo7GetNameEv", imports::imp__ZN2mg11orbitclient12SavegameInfo7GetNameEv},
+    {"__ZN2mg11orbitclient12SavegameInfo13GetSavegameIdEv", imports::imp__ZN2mg11orbitclient12SavegameInfo13GetSavegameIdEv},
+    {"__ZN2mg11orbitclient12SavegameInfo7GetSizeEv", imports::imp__ZN2mg11orbitclient12SavegameInfo7GetSizeEv},
+};
+SCIMITAR_REGISTER_SHIMS(kOrbitClient);
+}  // namespace
+}  // namespace scimitar

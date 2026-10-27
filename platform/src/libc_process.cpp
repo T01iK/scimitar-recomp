@@ -6,6 +6,7 @@
 // sees no network.
 #include <libgen.h>
 #include <mach-o/dyld.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -24,7 +25,13 @@
 #include "scimitar/imports.h"
 #include "scimitar/runtime.h"
 
+namespace scimitar {
+uint32_t guest_file(GuestMemory& m, FILE* f);  // stdio.cpp
+}
+
 namespace scimitar::imports {
+void imp_fclose(Context& c);  // stdio.cpp
+
 
 void write_tm(Context& c, uint32_t p, const std::tm& t);  // libc_conv.cpp
 
@@ -123,7 +130,46 @@ void imp_alarm(Context& c) { shim_return(c, 0); }
 // No shell: the game uses system()/popen() only for side tasks (opening URLs...).
 void imp_system_UNIX2003(Context& c) { shim_return(c, (uint32_t)-1); }
 void imp_popen_UNIX2003(Context& c) { shim_return(c, 0); }
-void imp_pclose(Context& c) { shim_return(c, (uint32_t)-1); }
+// FILE* popen(const char* command, const char* mode): only Brotherhood's
+// hardware detection, `system_profiler SPDisplaysDataType -xml`, gets an
+// answer: this machine's GPU, named as the CPU (the game knows no Apple GPU)
+// with 2 GB of video memory, which the game's table maps to its high
+// settings profile (an unknown card gets the lowest settings and a warning).
+namespace {
+std::mutex g_popen_lock;
+std::vector<uint32_t> g_popened;
+std::string display_profile() {
+    char model[128] = "Apple GPU";
+    size_t n = sizeof model;
+    sysctlbyname("machdep.cpu.brand_string", model, &n, nullptr, 0);
+    return std::string("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><array><dict>"
+                       "<key>_dataType</key><string>SPDisplaysDataType</string><key>_items</key><array><dict>"
+                       "<key>sppci_model</key><string>") +
+           model +
+           "</string><key>spdisplays_vram</key><string>2048 MB</string>"
+           "<key>spdisplays_vendor</key><string>Apple</string></dict></array></dict></array></plist>\n";
+}
+}  // namespace
+void imp_popen(Context& c) {
+    const std::string cmd = S(c, arg32(c, 0));
+    if (cmd.rfind("system_profiler SPDisplaysDataType", 0) != 0) return shim_return(c, 0);
+    static const std::string profile = display_profile();
+    FILE* f = fmemopen((void*)profile.data(), profile.size(), "r");
+    if (!f) return shim_return(c, 0);
+    const uint32_t g = guest_file(*c.mem, f);
+    std::lock_guard<std::mutex> l(g_popen_lock);
+    g_popened.push_back(g);
+    shim_return(c, g);
+}
+void imp_pclose(Context& c) {
+    {
+        std::lock_guard<std::mutex> l(g_popen_lock);
+        auto it = std::find(g_popened.begin(), g_popened.end(), arg32(c, 0));
+        if (it == g_popened.end()) return shim_return(c, (uint32_t)-1);
+        g_popened.erase(it);
+    }
+    imp_fclose(c);  // same argument, and 0 when it closes
+}
 // int setjmp: returns 0 the first time; no import longjmps back (the game's
 // Objective-C exceptions are not supported, see objc.cpp).
 void imp__setjmp(Context& c) { shim_return(c, 0); }
@@ -257,6 +303,33 @@ void imp_setsockopt(Context& c) { net_fail(c); }
 void imp_getsockopt(Context& c) { net_fail(c); }
 void imp_getsockname(Context& c) { net_fail(c); }
 void imp_ioctl(Context& c) { net_fail(c); }
+// The $UNIX2003 variants generated code calls by their own names.
+void imp_bind_UNIX2003(Context& c) { net_fail(c); }
+void imp_connect_UNIX2003(Context& c) { net_fail(c); }
+void imp_listen_UNIX2003(Context& c) { net_fail(c); }
+void imp_accept_UNIX2003(Context& c) { net_fail(c); }
+void imp_send_UNIX2003(Context& c) { net_fail(c); }
+void imp_recv_UNIX2003(Context& c) { net_fail(c); }
+void imp_sendto_UNIX2003(Context& c) { net_fail(c); }
+void imp_recvfrom_UNIX2003(Context& c) { net_fail(c); }
+void imp_select_UNIX2003(Context& c) { net_fail(c); }
+void imp_poll_UNIX2003(Context& c) { net_fail(c); }
+void imp_getsockname_UNIX2003(Context& c) { net_fail(c); }
+// int getifaddrs(struct ifaddrs**): no interfaces to report (Brotherhood's
+// network layer looks for its LAN address).
+void imp_getifaddrs(Context& c) { net_fail(c); }
+void imp_freeifaddrs(Context& c) { shim_return(c, 0); }
+// int gethostname(char* name, size_t len)
+void imp_gethostname(Context& c) {
+    const uint32_t name = arg32(c, 0), len = arg32(c, 1);
+    static const char kHost[] = "localhost";
+    if (len < sizeof kHost) return net_fail(c);
+    std::memcpy(c.mem->ptr(name), kHost, sizeof kHost);
+    shim_return(c, 0);
+}
+// int getnameinfo(...): EAI_FAIL
+void imp_getnameinfo(Context& c) { shim_return(c, 4); }
+void imp_gai_strerror(Context& c) { shim_return(c, kept_string(c, "gai_strerror", "name lookup unavailable")); }
 void imp_gethostbyname(Context& c) { shim_return(c, 0); }
 void imp_inet_addr(Context& c) { shim_return(c, 0xffffffffu); }  // INADDR_NONE
 void imp_inet_ntoa(Context& c) { shim_return(c, kept_string(c, "inet_ntoa", "0.0.0.0")); }
@@ -288,6 +361,8 @@ const ImportShim kProcess[] = {
     {"_poll$UNIX2003", imp_poll},    {"_setsockopt", imp_setsockopt}, {"_getsockopt", imp_getsockopt},
     {"_getsockname$UNIX2003", imp_getsockname}, {"_ioctl", imp_ioctl},
     {"_gethostbyname", imp_gethostbyname}, {"_inet_addr", imp_inet_addr}, {"_inet_ntoa", imp_inet_ntoa},
+    {"_getifaddrs", imp_getifaddrs}, {"_freeifaddrs", imp_freeifaddrs}, {"_gethostname", imp_gethostname},
+    {"_getnameinfo", imp_getnameinfo}, {"_gai_strerror", imp_gai_strerror}, {"_popen", imp_popen},
 };
 SCIMITAR_REGISTER_SHIMS(kProcess);
 }  // namespace

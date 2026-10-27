@@ -132,7 +132,20 @@ bool class_method(Context& c, const std::string& cls, const std::string& sel, Re
         b.str = bridge::text(c, A(c, 0));
         return *out = id(bridge::make(c, Kind::Bundle, "NSBundle", std::move(b))), true;
     }
-    if (is("NSString", "stringWithCString:")) return *out = id(bridge::make_string(c, cstring(c, A(c, 0)))), true;
+    if (is("NSString", "stringWithCString:") || is("NSString", "stringWithUTF8String:"))
+        return *out = id(bridge::make_string(c, cstring(c, A(c, 0)))), true;
+    if (is("NSArray", "arrayWithObject:") || is("NSMutableArray", "arrayWithObject:"))
+        return *out = id(bridge::make_array(c, {A(c, 0)}, cls == "NSMutableArray")), true;
+    // + stringWithFormat:(NSString*)format, ...: printf rules plus %@, the
+    // arguments after the format.
+    if (is("NSString", "stringWithFormat:")) {
+        const std::string f = bridge::text(c, A(c, 0));
+        const uint32_t g = heap::alloc(*c.mem, (uint32_t)f.size() + 1);
+        std::memcpy(c.mem->ptr(g), f.c_str(), f.size() + 1);
+        const std::string text = guest_format(*c.mem, g, c.esp + 4 + 4 * 3, false);
+        heap::release(*c.mem, g);
+        return *out = id(bridge::make_string(c, text)), true;
+    }
     if (is("NSNumber", "numberWithBool:")) return *out = id(bridge::make_boolean(c, A(c, 0) & 0xff)), true;
     if (is("NSArray", "array") || is("NSMutableArray", "array")) return *out = id(bridge::make_array(c, {}, true)), true;
     if (is("NSDictionary", "dictionaryWithContentsOfFile:") || is("NSMutableDictionary", "dictionaryWithContentsOfFile:"))
@@ -226,7 +239,8 @@ bool instance_method(Context& c, uint32_t self, Object& o, const std::string& se
             return *out = id(bridge::make_string(c, g_arguments.empty() ? o.str : g_arguments[0])), true;
         return false;
     case Kind::String:
-        if (sel == "UTF8String" || sel == "cStringUsingEncoding:") return *out = id(bridge::utf8(c, o)), true;
+        if (sel == "UTF8String" || sel == "cStringUsingEncoding:" || sel == "cString" || sel == "lossyCString")
+            return *out = id(bridge::utf8(c, o)), true;
         if (sel == "length") return *out = id((uint32_t)o.str.size()), true;
         if (sel == "intValue") return *out = id((uint32_t)std::atoi(o.str.c_str())), true;
         if (sel == "isEqualToString:") return *out = id(o.str == bridge::text(c, A(c, 0))), true;

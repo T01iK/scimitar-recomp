@@ -1083,6 +1083,18 @@ PassTargets Backend::targets(GLuint fb) {
     const Framebuffer& f = it->second;
     t.color = attachment_texture(f.color[0]);
     t.color_level = f.color[0].level, t.color_slice = f.color[0].slice;
+    // glDrawBuffers: colour attachments 1.. as well, when they match in size.
+    for (int k = 0; k + 1 < st.draw_buffers && k < kMoreColors; k++) {
+        id<MTLTexture> m = attachment_texture(f.color[1 + k]);
+        if (!m || !t.color) continue;
+        const int mw = std::max<int>(1, (int)m.width >> f.color[1 + k].level);
+        const int mh = std::max<int>(1, (int)m.height >> f.color[1 + k].level);
+        if (mw != t.width() || mh != t.height()) {
+            warn_once("draw buffers of different sizes: the smaller dropped");
+            continue;
+        }
+        t.more[k] = m, t.more_level[k] = f.color[1 + k].level, t.more_slice[k] = f.color[1 + k].slice;
+    }
     id<MTLTexture> d = attachment_texture(f.depth), s = attachment_texture(f.stencil);
     if (d && (d.pixelFormat == MTLPixelFormatDepth32Float || d.pixelFormat == MTLPixelFormatDepth32Float_Stencil8)) t.depth = d;
     if (s && s.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) t.stencil = s;
@@ -1114,6 +1126,17 @@ void Backend::begin_pass(const PassTargets& t) {
         rp.colorAttachments[0].loadAction = clearing && pending_clear_.color ? MTLLoadActionClear : MTLLoadActionLoad;
         rp.colorAttachments[0].clearColor = pending_clear_.color_value;
         rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    }
+    for (int k = 0; k < kMoreColors; k++) {  // glDrawBuffers: GL clears every draw buffer
+        if (!t.more[k]) continue;
+        MTLRenderPassColorAttachmentDescriptor* ca = rp.colorAttachments[1 + k];
+        ca.texture = t.more[k];
+        ca.level = t.more_level[k];
+        if (t.more[k].textureType == MTLTextureType3D) ca.depthPlane = t.more_slice[k];
+        else ca.slice = t.more_slice[k];
+        ca.loadAction = clearing && pending_clear_.color ? MTLLoadActionClear : MTLLoadActionLoad;
+        ca.clearColor = pending_clear_.color_value;
+        ca.storeAction = MTLStoreActionStore;
     }
     if (t.depth) {
         rp.depthAttachment.texture = t.depth;
@@ -1215,7 +1238,7 @@ void Backend::clear_with_draw(GLbitfield mask) {
     id<MTLRenderPipelineState> ps =
         builtin_pipeline("clear_vs", "clear_fs", t.color ? t.color.pixelFormat : MTLPixelFormatInvalid,
                          t.depth ? t.depth.pixelFormat : MTLPixelFormatInvalid,
-                         t.stencil ? t.stencil.pixelFormat : MTLPixelFormatInvalid, cmask);
+                         t.stencil ? t.stencil.pixelFormat : MTLPixelFormatInvalid, cmask, true, &t);
     [enc_ setRenderPipelineState:ps];
     MTLDepthStencilDescriptor* dd = [MTLDepthStencilDescriptor new];
     dd.depthCompareFunction = MTLCompareFunctionAlways;
@@ -1260,9 +1283,14 @@ void Backend::clear_with_draw(GLbitfield mask) {
 
 id<MTLRenderPipelineState> Backend::builtin_pipeline(const char* vs, const char* fs, MTLPixelFormat color,
                                                      MTLPixelFormat depth, MTLPixelFormat stencil, uint8_t mask,
-                                                     bool) {
-    char key[128];
-    std::snprintf(key, sizeof key, "%s/%s/%d/%d/%d/%d", vs, fs, (int)color, (int)depth, (int)stencil, mask);
+                                                     bool, const PassTargets* more) {
+    // The pass's other colour attachments (glDrawBuffers), left unwritten:
+    // a pipeline must name every attachment of the pass it draws in.
+    MTLPixelFormat mf[kMoreColors] = {};
+    for (int k = 0; k < kMoreColors; k++) mf[k] = more ? more->more_format(k) : MTLPixelFormatInvalid;
+    char key[160];
+    std::snprintf(key, sizeof key, "%s/%s/%d/%d/%d/%d/%d/%d/%d", vs, fs, (int)color, (int)depth, (int)stencil, mask,
+                  (int)mf[0], (int)mf[1], (int)mf[2]);
     auto it = builtin_pipelines_.find(key);
     if (it != builtin_pipelines_.end()) return it->second;
     MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
@@ -1271,6 +1299,10 @@ id<MTLRenderPipelineState> Backend::builtin_pipeline(const char* vs, const char*
     pd.colorAttachments[0].pixelFormat = color;
     pd.colorAttachments[0].writeMask = (mask & 1 ? MTLColorWriteMaskRed : 0) | (mask & 2 ? MTLColorWriteMaskGreen : 0) |
                                        (mask & 4 ? MTLColorWriteMaskBlue : 0) | (mask & 8 ? MTLColorWriteMaskAlpha : 0);
+    for (int k = 0; k < kMoreColors; k++) {
+        pd.colorAttachments[1 + k].pixelFormat = mf[k];
+        pd.colorAttachments[1 + k].writeMask = MTLColorWriteMaskNone;
+    }
     pd.depthAttachmentPixelFormat = depth;
     pd.stencilAttachmentPixelFormat = stencil;
     NSError* err = nil;
@@ -1612,7 +1644,8 @@ void Backend::draw(GLenum mode, int first, int count, GLenum index_type, uint32_
     auto put = [&](const void* p, size_t n) { key.append((const char*)p, n); };
     const void* fns[2] = {(__bridge const void*)vfn, (__bridge const void*)ffn};
     put(fns, sizeof fns);
-    const uint32_t formats[3] = {(uint32_t)cf, (uint32_t)df, (uint32_t)sf};
+    const uint32_t formats[3 + kMoreColors] = {(uint32_t)cf, (uint32_t)df, (uint32_t)sf, (uint32_t)pass_.more_format(0),
+                                               (uint32_t)pass_.more_format(1), (uint32_t)pass_.more_format(2)};
     put(formats, sizeof formats);
     const uint32_t blend[5] = {st.blend ? 1u : 0u, st.blend ? st.blend_src : 0, st.blend ? st.blend_dst : 0,
                                st.blend ? st.blend_eq : 0, st.color_mask};
@@ -1642,6 +1675,22 @@ void Backend::draw(GLenum mode, int first, int count, GLenum index_type, uint32_
             ca.rgbBlendOperation = ca.alphaBlendOperation = blend_op(st.blend_eq);
             ca.writeMask = (st.color_mask & 1 ? MTLColorWriteMaskRed : 0) | (st.color_mask & 2 ? MTLColorWriteMaskGreen : 0) |
                            (st.color_mask & 4 ? MTLColorWriteMaskBlue : 0) | (st.color_mask & 8 ? MTLColorWriteMaskAlpha : 0);
+        }
+        // glDrawBuffers: the same blending and mask on every draw buffer the
+        // program writes (result.color[k]); the others keep their contents.
+        for (int k = 0; k < kMoreColors; k++) {
+            const MTLPixelFormat mf = pass_.more_format(k);
+            MTLRenderPipelineColorAttachmentDescriptor* ca = pd.colorAttachments[1 + k];
+            ca.pixelFormat = mf;
+            if (mf == MTLPixelFormatInvalid) continue;
+            const bool written = fbase.color_outputs >> (1 + k) & 1;
+            ca.blendingEnabled = written && st.blend;
+            ca.sourceRGBBlendFactor = ca.sourceAlphaBlendFactor = blend_factor(st.blend_src);
+            ca.destinationRGBBlendFactor = ca.destinationAlphaBlendFactor = blend_factor(st.blend_dst);
+            ca.rgbBlendOperation = ca.alphaBlendOperation = blend_op(st.blend_eq);
+            ca.writeMask = !written ? MTLColorWriteMaskNone
+                                    : (st.color_mask & 1 ? MTLColorWriteMaskRed : 0) | (st.color_mask & 2 ? MTLColorWriteMaskGreen : 0) |
+                                          (st.color_mask & 4 ? MTLColorWriteMaskBlue : 0) | (st.color_mask & 8 ? MTLColorWriteMaskAlpha : 0);
         }
         pd.depthAttachmentPixelFormat = df;
         pd.stencilAttachmentPixelFormat = sf;
@@ -1780,7 +1829,7 @@ void Backend::blit_framebuffer(int sx0, int sy0, int sx1, int sy1, int dx0, int 
         id<MTLRenderPipelineState> ps =
             builtin_pipeline("quad_vs", "copy_fs", pass_.color.pixelFormat,
                              pass_.depth ? pass_.depth.pixelFormat : MTLPixelFormatInvalid,
-                             pass_.stencil ? pass_.stencil.pixelFormat : MTLPixelFormatInvalid, 0xf);
+                             pass_.stencil ? pass_.stencil.pixelFormat : MTLPixelFormatInvalid, 0xf, true, &pass_);
         [enc_ setRenderPipelineState:ps];
         MTLDepthStencilDescriptor* dd = [MTLDepthStencilDescriptor new];
         [enc_ setDepthStencilState:depth_stencil_.count(~0ull) ? depth_stencil_[~0ull]

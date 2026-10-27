@@ -132,6 +132,8 @@ void imp_CFGetTypeID(Context& c) {
 }
 void imp_CFStringGetTypeID(Context& c) { shim_return(c, type_id(Kind::String)); }
 void imp_CFArrayGetTypeID(Context& c) { shim_return(c, type_id(Kind::Array)); }
+void imp_CFDictionaryGetTypeID(Context& c) { shim_return(c, type_id(Kind::Dictionary)); }
+void imp_CFNumberGetTypeID(Context& c) { shim_return(c, type_id(Kind::Number)); }
 void imp_CFRelease(Context& c) {
     bridge::release(c, arg32(c, 0));
     shim_return(c, 0);
@@ -275,6 +277,20 @@ void imp_CFStringGetCString(Context& c) {
     c.mem->write<uint8_t>(arg32(c, 1) + (uint32_t)b.size(), 0);
     shim_return(c, 1);
 }
+// const char* CFStringGetCStringPtr(CFStringRef, CFStringEncoding): the
+// string's bytes, kept with the object, when they are ASCII (the same in
+// every 8-bit encoding the game asks for); NULL otherwise, which callers must
+// handle (they copy with CFStringGetCString then). Brotherhood's hardware
+// detection reads system_profiler's values this way.
+void imp_CFStringGetCStringPtr(Context& c) {
+    Object* o = bridge::get(c, arg32(c, 0));
+    if (!o || o->kind != Kind::String) return shim_return(c, 0);
+    for (unsigned char ch : o->str)
+        if (ch >= 0x80) return shim_return(c, 0);
+    shim_return(c, bridge::utf8(c, *o));
+}
+// CFStringEncoding CFStringGetSystemEncoding(void): Mac OS Roman, as on a Mac.
+void imp_CFStringGetSystemEncoding(Context& c) { shim_return(c, kCFStringEncodingMacRoman); }
 // void CFStringGetCharacters(CFStringRef, CFRange, UniChar* buffer)
 void imp_CFStringGetCharacters(Context& c) {
     const std::string s = bridge::text(c, arg32(c, 0));
@@ -453,6 +469,10 @@ const ImportShim kCF[] = {
     {"_CFGetTypeID", imp_CFGetTypeID},
     {"_CFStringGetTypeID", imp_CFStringGetTypeID},
     {"_CFArrayGetTypeID", imp_CFArrayGetTypeID},
+    {"_CFDictionaryGetTypeID", imp_CFDictionaryGetTypeID},
+    {"_CFNumberGetTypeID", imp_CFNumberGetTypeID},
+    {"_CFStringGetCStringPtr", imp_CFStringGetCStringPtr},
+    {"_CFStringGetSystemEncoding", imp_CFStringGetSystemEncoding},
     {"_CFRelease", imp_CFRelease},
     {"_CFShow", imp_CFShow},
     {"_CFArrayGetCount", imp_CFArrayGetCount},
