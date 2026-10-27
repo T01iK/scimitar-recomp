@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "emit.h"  // demangle
+#include "flow.h"  // discover_functions
 #include "scimitar/image_loader.h"
 #include "scimitar/imports.h"
 #include "scimitar/runtime.h"
@@ -219,6 +220,7 @@ class Engine {
 public:
     explicit Engine(const std::string& binary) {
         image_ = load_image(mem_, binary);
+        recomp::discover_functions(*image_.image);  // the same function set as scimitar-recomp
         mem_.commit(kScratch, kScratchSize);
         mem_.commit(kStackLo, kStackTop - kStackLo);
         for (const auto& s : image().segments())

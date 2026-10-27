@@ -165,6 +165,20 @@ const Function* Image::function_containing(uint32_t addr) const {
     return addr < it->end ? &*it : nullptr;
 }
 
+bool Image::split_function(uint32_t addr) {
+    auto it = std::upper_bound(functions_.begin(), functions_.end(), addr,
+                               [](uint32_t a, const Function& f) { return a < f.addr; });
+    if (it == functions_.begin()) return false;
+    --it;
+    if (addr >= it->end || addr == it->addr) return false;
+    char off[16];
+    std::snprintf(off, sizeof off, "+0x%x", addr - it->addr);
+    Function g{addr, it->end, it->name + off};
+    it->end = addr;
+    functions_.insert(it + 1, g);
+    return true;
+}
+
 const Function* Image::function_named(const std::string& name) const {
     const uint32_t a = symbol(name);
     return a ? function_at(a) : nullptr;

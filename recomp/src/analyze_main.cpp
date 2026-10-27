@@ -270,6 +270,9 @@ int main(int argc, char** argv) {
         return 2;
     }
     Image image(argv[1]);
+    const size_t hidden = discover_functions(image);
+    if (std::getenv("SCIMITAR_VERBOSE"))
+        std::fprintf(stderr, "%zu functions without a symbol found from call targets\n", hidden);
     if (std::string(argv[2]) == "--coverage") {
         if (argc > 3 && std::string(argv[3]) == "--list-indirect") {
             list_indirect(image);

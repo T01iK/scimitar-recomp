@@ -41,8 +41,12 @@ Image-mode output contains translated game code: it goes to `build/gen/`, never 
   jmp *%r` with `%pic` set by `call next; pop`); the entry count comes from the
   `cmp imm; ja` bounds check, or the table ends at the first entry outside the
   function. Their targets are decoded like any branch target. The compiler emits nothing
-  after calls that never return, so falling into the next function right after a
-  call ends the function quietly.
+  after calls that never return (or only `nop` padding), so falling into the next
+  function right after a call ends the function quietly; the generated code calls
+  `fatal` if execution ever gets there.
+- `discover_functions` (run by every tool) splits a symbol's extent where a direct
+  call lands inside it: code without a symbol, such as stripped static helpers in the
+  statically linked libstdc++ (39 in AC2).
 - `emit.cpp` emits `void f_XXXXXXXX(scimitar::Context& c)` per function:
   - registers in `c`, guest memory via `M = c.mem->base()` and `rd*/wr*`;
   - internal branches as `goto`;
@@ -100,10 +104,10 @@ and `xchg` with memory as host atomics (sequentially consistent), rotates, `shld
 |---|---|---|
 | `lzo1x_decompress_safe` fixture | 1 / 431 | 286/286 vectors identical to the original x86 |
 | AC2 forge tables, file read and decompression (`tests/forge`) | 93 / 4142, 5 imports | identical to the original x86 on the real `DataMAC.forge`; decompressed data identical to `liblzo2` |
-| AC2 differential test (`tests/difftest`): 1500 game functions chosen by `--difftest-candidates` to cover every instruction kind (about 80 SSE mnemonics, x87 arithmetic, jump tables, string, locked and bit instructions), generated inputs, 8 cases each; registers, x87 state and writable memory compared | 2283 / 71867 | 8904 of 8904 cases run identical to Unicorn (1277 functions; 223 had no case that ran: inputs faulted or left the closure) |
+| AC2 differential test (`tests/difftest`): 1500 game functions chosen by `--difftest-candidates` to cover every instruction kind (about 80 SSE mnemonics, x87 arithmetic, jump tables, string, locked and bit instructions), generated inputs, 8 cases each; registers, x87 state and writable memory compared | 2276 / 72169 | 8916 of 8916 cases run identical to Unicorn (1296 functions; 204 had no case that ran: inputs faulted or left the closure) |
 
-Whole image (`--coverage`): 208,504 of 208,730 functions (99.9%) translate on their
-own, 99.5% of the 7.89M instructions control flow reaches. The rest: 194 functions
-whose code runs past the end of their symbol, 25 that call into the middle of
-something, 4 with MMX (`cvtpi2ps`), 2 with overlapping instructions. 791 jump tables
-resolve; 5,412 other indirect jumps are tail calls through a pointer.
+Whole image (`--coverage`): 208,762 of 208,769 functions translate on their own
+(7,893,699 of the 7,894,901 instructions control flow reaches). Left: `start` (the
+process entry, replaced by the port), 4 Wwise sample converters using MMX
+(`cvtpi2ps`), 2 `CAkResampler` functions with overlapping instructions. 799 jump
+tables resolve; 5,413 other indirect jumps are tail calls through a pointer.

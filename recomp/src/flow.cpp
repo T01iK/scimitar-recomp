@@ -330,7 +330,10 @@ DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t en
                 if (!supported_mnemonic(m))
                     fn.errors.push_back(fmt_err("unsupported instruction at %08x: %s", a, text));
                 const bool ft = i.falls_through;
-                after_call = m == ZYDIS_MNEMONIC_CALL && i.xfer != Xfer::CallNext;
+                // Padding (nops) after a call that never returns may also run
+                // to the next function.
+                after_call = (m == ZYDIS_MNEMONIC_CALL && i.xfer != Xfer::CallNext) ||
+                             (after_call && m == ZYDIS_MNEMONIC_NOP);
                 fn.insns[a] = i;
                 if (!ft) break;
                 a = next;
@@ -365,6 +368,37 @@ DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t en
         prev_end = a + i.in.length;
     }
     return fn;
+}
+
+size_t discover_functions(Image& image) {
+    size_t added = 0;
+    std::vector<uint32_t> todo;
+    for (const Function& f : image.functions()) todo.push_back(f.addr);
+    while (!todo.empty()) {
+        std::vector<uint32_t> targets;
+        for (uint32_t a : todo) {
+            const Function* f = image.function_at(a);
+            if (!f) continue;
+            DecodedFunction fn = decode_function(image.at(f->addr, f->end - f->addr), f->addr,
+                                                 f->end, &image);
+            for (const auto& [ia, i] : fn.insns)
+                if (i.in.mnemonic == ZYDIS_MNEMONIC_CALL && i.xfer == Xfer::None && i.target &&
+                    !image.stubs().count(i.target))
+                    targets.push_back(i.target);
+        }
+        todo.clear();
+        for (uint32_t t : targets) {
+            const Function* g = image.function_containing(t);
+            if (!g) continue;
+            const uint32_t owner = g->addr;
+            if (image.split_function(t)) {
+                added++;
+                todo.push_back(t);
+                todo.push_back(owner);  // its extent shrank
+            }
+        }
+    }
+    return added;
 }
 
 }  // namespace recomp

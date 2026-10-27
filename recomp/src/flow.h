@@ -57,6 +57,11 @@ struct DecodedFunction {
 DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t end,
                                 const Image* image);
 
+// Splits functions at direct call targets that land inside another symbol's
+// extent (code without a symbol of its own, e.g. stripped static helpers),
+// until no new ones appear. Decodes the whole image; returns the number added.
+size_t discover_functions(Image& image);
+
 // Mnemonics the code generator can translate.
 bool supported_mnemonic(ZydisMnemonic m);
 

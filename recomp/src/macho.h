@@ -55,6 +55,13 @@ public:
     // Address of a defined symbol, or 0.
     uint32_t symbol(const std::string& name) const;
 
+    // Makes `addr`, which lies inside a function's extent, the start of a new
+    // function ending where the old one ended (whose extent now stops at
+    // `addr`). For code without a symbol, such as stripped static helpers
+    // that direct calls reach. Named "<old>+0xOFFSET". False if `addr` is not
+    // inside a function or already starts one.
+    bool split_function(uint32_t addr);
+
     // If `addr` lies inside a C++ vtable symbol (__ZTV...), the functions its
     // slots point to; empty otherwise.
     std::vector<uint32_t> vtable_functions(uint32_t addr) const;

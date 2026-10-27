@@ -1260,8 +1260,10 @@ EmitResult emit_function(DecodedFunction& fn, const std::string& cname, const Im
         if (jumped_to.count(a)) body += fmt("L_%08x:\n", a);
         body += fmt("    // %08x: %s\n    {\n", a, i.text.c_str());
         em.insn(i);
-        if (is_call(i.xfer) && i.falls_through && !fn.insns.count(a + i.in.length))
-            em.line(fmt("fatal(\"returned from a noreturn call at %08x\");", a));
+        if (i.falls_through && !fn.insns.count(a + i.in.length))
+            em.line(is_call(i.xfer)
+                        ? fmt("fatal(\"returned from a noreturn call at %08x\");", a)
+                        : fmt("fatal(\"ran past the end of the function at %08x\");", a));
         body += "    }\n";
         for (uint8_t b = 1; b <= OF; b <<= 1) {
             if (i.def & b && !is_call(i.xfer)) res.flag_writes++;

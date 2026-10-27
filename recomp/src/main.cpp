@@ -67,6 +67,7 @@ static int image_mode(const std::string& path, const std::vector<std::string>& r
                       const std::vector<std::string>& overrides, bool follow_vtables,
                       const std::string& out_path) {
     Image image(path);
+    discover_functions(image);  // code without symbols that direct calls reach
     auto resolve = [&](const std::string& sym) {
         const Function* f = sym.rfind("0x", 0) == 0
                                 ? image.function_at((uint32_t)std::stoul(sym, nullptr, 16))
