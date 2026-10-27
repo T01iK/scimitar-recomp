@@ -578,8 +578,10 @@ void Backend::create_storage(Texture& t, int w, int h, int d, int levels) {
     if (t.fmt.swizzled || ds) {
         MTLTextureSwizzleChannels sw = t.fmt.swizzle;
         if (ds) sw = {MTLTextureSwizzleRed, MTLTextureSwizzleRed, MTLTextureSwizzleRed, MTLTextureSwizzleOne};
-        const MTLPixelFormat view = t.fmt.pixel == MTLPixelFormatDepth32Float_Stencil8 ? MTLPixelFormatDepth32Float : t.fmt.pixel;
-        t.sample_view = [t.tex newTextureViewWithPixelFormat:view textureType:td.textureType
+        // The view keeps the texture's format: Metal cannot view the depth plane
+        // of a depth-stencil texture as Depth32Float (an invalid view reads
+        // garbage, e.g. the depth of field's depth). Sampled, it reads depth.
+        t.sample_view = [t.tex newTextureViewWithPixelFormat:t.fmt.pixel textureType:td.textureType
                                                       levels:NSMakeRange(0, t.levels) slices:NSMakeRange(0, slices)
                                                      swizzle:sw];
     }
