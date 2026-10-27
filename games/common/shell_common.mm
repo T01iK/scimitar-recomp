@@ -196,13 +196,13 @@ GCController* first_gamepad() {
 }
 
 // The pad probe (asked by iokit.cpp when the game looks for pads): controllers
-// that are already connected appear a moment after launch, so wait up to half
-// a second for one (on the Mac's main thread, running its run loop; on iOS the
-// game's thread waits while UIKit's main thread connects them).
+// that are already connected appear a moment after launch, so wait for one:
+// up to half a second on the Mac's main thread, running its run loop; up to
+// two on iOS, where the game's thread waits while UIKit connects them.
 std::string probe_gamepad() {
     @autoreleasepool {
         GCController.shouldMonitorBackgroundEvents = YES;  // read the pad even when our window lost focus
-        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(TARGET_OS_IPHONE ? 2000 : 500);
         while (!first_gamepad() && std::chrono::steady_clock::now() < until) {
             if (pthread_main_np()) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
             else std::this_thread::sleep_for(std::chrono::milliseconds(20));
