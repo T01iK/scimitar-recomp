@@ -10,6 +10,7 @@ menu, the window (full screen is a borderless screen-sized window with the GL vi
 letterboxed; `SCIMITAR_WINDOWED=1` keeps a window), the OpenGL context and its
 surface size per display mode, the event pump (keys to the virtual HID keyboard and
 to the game's text handlers, mouse deltas and buttons for `MacGetMouseState`),
-activation (`MacSetApplicationActive`) and presenting. It also carries the switches
+activation (`MacSetApplicationActive`), mouse capture while active
+(`SCIMITAR_NO_MOUSE_CAPTURE=1` turns it off) and presenting. It also carries the switches
 for unattended runs (`SCIMITAR_KEYS`, `SCIMITAR_EXIT_FRAME`, `SCIMITAR_SCREENSHOT`),
 see docs/PLAN.md.

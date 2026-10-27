@@ -154,10 +154,11 @@ Cocoa key handlers (`MacHandleKeyDown` only feeds the debug console); rwlocks th
 another thread may unlock.
 
 Bink videos play through FFmpeg (`platform/src/bink.cpp`: the Ubisoft logo at startup,
-with its audio track on a host output unit). Not done yet: game pads, mouse capture
-(motion comes from `NSEvent` deltas), one
-texture unit samples a colour texture as depth (Apple's GL warns once; shadows may be
-missing).
+with its audio track on a host output unit). Not done yet: game pads. The mouse is captured
+while the game is active (hidden, decoupled cursor), as the original did. Shadow
+samplers (units 9 and 10 in 9,282 forge programs) left with a colour texture bound
+get a lit 1x1 depth texture per draw, where Apple's GL would sample zero. A 45,000-frame
+idle soak (about 7 minutes, mostly at 107 fps) ran clean.
 
 The startup videos' "ko" directory is the original Mac build's own behaviour, not a
 port bug: `StartupVideoManager::DetectStartupVideosForLanguage` checks

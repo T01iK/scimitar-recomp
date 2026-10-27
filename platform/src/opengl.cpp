@@ -67,6 +67,73 @@ struct Mapping {
 std::mutex g_map_lock;
 std::map<GLenum, Mapping> g_maps;
 
+// Shadow samplers. 9,282 of the forge fragment programs read texture units 9
+// and 10 as SHADOW2D, and the engine sometimes leaves a colour texture bound
+// there. NVIDIA's GL of the time compared against it; Apple's samples zero
+// ("wrong sampler type (Depth)"), which reads as fully shadowed. So for each
+// draw, a shadow unit whose bound texture is not a depth texture gets a 1x1
+// depth texture of 1.0 (lit) instead. Tracked: each unit's 2D texture, which
+// textures are depth textures, each fragment program's shadow units. All of it
+// on the render thread, which owns the context.
+GLenum g_unit = 0;                        // active unit, 0-based
+GLuint g_bound[32] = {};                  // GL_TEXTURE_2D per unit
+std::map<GLuint, bool> g_depth_texture;   // texture -> has a depth format
+std::map<GLuint, uint32_t> g_shadow_units;  // fragment program -> unit mask
+GLuint g_fragment_program = 0;
+GLuint g_lit_shadow = 0;                  // the 1x1 depth texture
+
+bool is_depth_format(GLint f) {
+    return f == GL_DEPTH_COMPONENT || f == GL_DEPTH_COMPONENT16 || f == GL_DEPTH_COMPONENT24 ||
+           f == GL_DEPTH_COMPONENT32 || f == GL_DEPTH24_STENCIL8_EXT;
+}
+
+uint32_t shadow_units(const std::string& text) {
+    uint32_t mask = 0;
+    for (size_t p = text.find("SHADOW2D"); p != std::string::npos; p = text.find("SHADOW2D", p + 1)) {
+        const size_t open = text.rfind("texture[", p);
+        if (open != std::string::npos && p - open < 24) {
+            const int unit = std::atoi(text.c_str() + open + 8);
+            if (unit >= 0 && unit < 32) mask |= 1u << unit;
+        }
+    }
+    return mask;
+}
+
+// Runs `draw` with lit depth textures on shadow units that lack one.
+template <typename F> void draw_with_shadow_fallback(F draw) {
+    const auto it = g_shadow_units.find(g_fragment_program);
+    uint32_t swap = 0;
+    if (it != g_shadow_units.end())
+        for (uint32_t m = it->second; m; m &= m - 1) {
+            const int u = __builtin_ctz(m);
+            const auto d = g_depth_texture.find(g_bound[u]);
+            if (d == g_depth_texture.end() || !d->second) swap |= 1u << u;
+        }
+    if (!swap) return draw();
+    if (!g_lit_shadow) {
+        glGenTextures(1, &g_lit_shadow);
+        glActiveTexture(GL_TEXTURE0 + g_unit);
+        glBindTexture(GL_TEXTURE_2D, g_lit_shadow);
+        const GLfloat one = 1.0f;
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, 1, 1, 0, GL_DEPTH_COMPONENT, GL_FLOAT, &one);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+        glBindTexture(GL_TEXTURE_2D, g_bound[g_unit]);
+    }
+    for (uint32_t m = swap; m; m &= m - 1) {
+        glActiveTexture(GL_TEXTURE0 + __builtin_ctz(m));
+        glBindTexture(GL_TEXTURE_2D, g_lit_shadow);
+    }
+    draw();
+    for (uint32_t m = swap; m; m &= m - 1) {
+        glActiveTexture(GL_TEXTURE0 + __builtin_ctz(m));
+        glBindTexture(GL_TEXTURE_2D, g_bound[__builtin_ctz(m)]);
+    }
+    glActiveTexture(GL_TEXTURE0 + g_unit);
+}
+
 }  // namespace
 
 #define V0(N) void imp_##N(Context& c) { log_call(__func__, c, 0); N(); shim_return(c, 0); }
@@ -78,8 +145,8 @@ std::map<GLenum, Mapping> g_maps;
 // (GLsizei n, GLuint* ids) in or out
 #define VNP(N) void imp_##N(Context& c) { log_call(__func__, c, 2); N((GLsizei)arg32(c, 0), (GLuint*)W(c, arg32(c, 1))); shim_return(c, 0); }
 
-V1(glActiveTexture) V1(glBegin) V2(glBeginQuery) V2(glBindBuffer) V2(glBindBufferARB)
-V2(glBindProgramARB) V2(glBindRenderbufferEXT) V2(glBindTexture)
+V1(glBegin) V2(glBeginQuery) V2(glBindBuffer) V2(glBindBufferARB)
+V2(glBindRenderbufferEXT)
 V1(glBlendEquation) V2(glBlendFunc) V1(glClearStencil) V1(glCullFace)
 V1(glDepthFunc) V1(glDisable) V1(glDisableVertexAttribArray) V1(glEnable)
 V1(glEnableVertexAttribArray) V0(glEnd) V1(glEndQuery) V0(glFlush) V4(glFramebufferRenderbufferEXT)
@@ -110,7 +177,22 @@ void imp_glClear(Context& c) { log_call(__func__, c, 4);
 }
 void imp_glDrawArrays(Context& c) { log_call(__func__, c, 4);
     g_draws++;
-    glDrawArrays(arg32(c, 0), arg32(c, 1), arg32(c, 2));
+    draw_with_shadow_fallback([&] { glDrawArrays(arg32(c, 0), arg32(c, 1), arg32(c, 2)); });
+    shim_return(c, 0);
+}
+void imp_glActiveTexture(Context& c) { log_call(__func__, c, 1);
+    g_unit = (arg32(c, 0) - GL_TEXTURE0) & 31;
+    glActiveTexture(arg32(c, 0));
+    shim_return(c, 0);
+}
+void imp_glBindTexture(Context& c) { log_call(__func__, c, 2);
+    if (arg32(c, 0) == GL_TEXTURE_2D) g_bound[g_unit] = arg32(c, 1);
+    glBindTexture(arg32(c, 0), arg32(c, 1));
+    shim_return(c, 0);
+}
+void imp_glBindProgramARB(Context& c) { log_call(__func__, c, 2);
+    if (arg32(c, 0) == GL_FRAGMENT_PROGRAM_ARB) g_fragment_program = arg32(c, 1);
+    glBindProgramARB(arg32(c, 0), arg32(c, 1));
     shim_return(c, 0);
 }
 void imp_glViewport(Context& c) {
@@ -203,8 +285,8 @@ void imp_glVertexAttribPointer(Context& c) { log_call(__func__, c, 4);
 // glDrawElements(mode, count, type, indices)
 void imp_glDrawElements(Context& c) { log_call(__func__, c, 4);
     g_draws++;
-    glDrawElements(arg32(c, 0), (GLsizei)arg32(c, 1), arg32(c, 2),
-                   PO(c, arg32(c, 3), GL_ELEMENT_ARRAY_BUFFER_BINDING));
+    const void* indices = PO(c, arg32(c, 3), GL_ELEMENT_ARRAY_BUFFER_BINDING);
+    draw_with_shadow_fallback([&] { glDrawElements(arg32(c, 0), (GLsizei)arg32(c, 1), arg32(c, 2), indices); });
     shim_return(c, 0);
 }
 
@@ -217,6 +299,10 @@ void imp_glProgramStringARB(Context& c) { log_call(__func__, c, 4);
         if (close != std::string::npos && text.compare(close + 1, 10, ".secondary") == 0) text.erase(close + 1, 10);
     }
     glProgramStringARB(target, format, (GLsizei)text.size(), text.data());
+    if (target == GL_FRAGMENT_PROGRAM_ARB) {
+        if (const uint32_t mask = shadow_units(text)) g_shadow_units[g_fragment_program] = mask;
+        else g_shadow_units.erase(g_fragment_program);
+    }
     g_programs++;
     if (g_trace) {
         GLint pos = -1;
@@ -247,6 +333,7 @@ void imp_glTexImage1D(Context& c) { log_call(__func__, c, 4);
 }
 void imp_glTexImage2D(Context& c) { log_call(__func__, c, 4);
     g_tex++;
+    if (arg32(c, 0) == GL_TEXTURE_2D && arg32(c, 1) == 0) g_depth_texture[g_bound[g_unit]] = is_depth_format((GLint)arg32(c, 2));
     glTexImage2D(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3), arg32(c, 4), arg32(c, 5), arg32(c, 6),
                  arg32(c, 7), UNPACK(8));
     shim_return(c, 0);

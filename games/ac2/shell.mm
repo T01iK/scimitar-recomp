@@ -201,10 +201,28 @@ void press_scripted_keys(Context& c) {
 // inactive (applicationDidFinishLaunching/DidBecomeActive/WillResignActive):
 // the pad manager, keyboard and mouse included, only runs while active. With
 // scripted keys (SCIMITAR_KEYS) the game is always active, focus or not.
+//
+// While really active the mouse is captured, as the original did by hiding the
+// cursor and recentring it: the cursor is hidden and decoupled from the mouse,
+// whose deltas keep coming (the game draws its own cursor in menus).
+// SCIMITAR_NO_MOUSE_CAPTURE=1 leaves the cursor alone.
+void capture_mouse(bool on) {
+    static bool captured = false;
+    static const bool allowed = std::getenv("SCIMITAR_NO_MOUSE_CAPTURE") == nullptr;
+    on = on && allowed;
+    if (on == captured) return;
+    captured = on;
+    CGAssociateMouseAndMouseCursorPosition(on ? false : true);
+    if (on) [NSCursor hide];
+    else [NSCursor unhide];
+}
+
 void track_activation(Context& c) {
     static int last = -1;
     static const bool always = std::getenv("SCIMITAR_KEYS") != nullptr;
-    const int active = always || NSApp.isActive ? 1 : 0;
+    const bool really = NSApp.isActive;
+    capture_mouse(really && !always);
+    const int active = always || really ? 1 : 0;
     if (active == last) return;
     last = active;
     scimitar::call_guest(c, kMacSetApplicationActive, {(uint32_t)active});
