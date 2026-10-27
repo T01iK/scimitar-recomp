@@ -348,8 +348,9 @@ void f_000fe310(Context& c) {
 }
 
 // void MacUpdateOpenGL(void): presents the frame. With SCIMITAR_SCREENSHOT set
-// to a directory, frames 60, 300, 900, 1800 and every 1800th after are also
-// saved there (frame_N.ppm), and progress is printed every 600 frames.
+// to a directory, frames 60, 300, 900 and every 1800th (or
+// SCIMITAR_SCREENSHOT_EVERY) are also saved there (frame_N.ppm), and progress
+// is printed every 600 frames.
 void f_000fe590(Context& c) {
     static uint64_t frames = 0;
     static const char* shots = std::getenv("SCIMITAR_SCREENSHOT");
@@ -365,7 +366,8 @@ void f_000fe590(Context& c) {
         std::fprintf(stderr, "ac2: %llu frames\n", (unsigned long long)frames);
         scimitar::gl_trace_frame();
     }
-    if (shots && (frames == 60 || frames == 300 || frames == 900 || frames % 1800 == 0)) {
+    static const uint64_t every = std::getenv("SCIMITAR_SCREENSHOT_EVERY") ? std::strtoull(std::getenv("SCIMITAR_SCREENSHOT_EVERY"), nullptr, 0) : 1800;
+    if (shots && (frames == 60 || frames == 300 || frames == 900 || (every && frames % every == 0))) {
         const int w = g.have_w, h = g.have_h;
         std::vector<uint8_t> px((size_t)w * h * 3);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);

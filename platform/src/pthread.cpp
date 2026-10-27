@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -20,7 +21,6 @@
 #include <memory>
 #include <mutex>
 #include <set>
-#include <shared_mutex>
 #include <thread>
 #include <unordered_map>
 
@@ -298,18 +298,27 @@ std::condition_variable_any& cond_at(uint32_t a) {
     if (!p) p = std::make_unique<std::condition_variable_any>();
     return *p;
 }
-std::map<uint32_t, std::unique_ptr<std::shared_mutex>>& rwlocks() {
-    static std::map<uint32_t, std::unique_ptr<std::shared_mutex>> m;
+// rwlocks keep their own state rather than a std::shared_mutex, because the
+// game unlocks a write lock from another thread than the one that took it (and
+// pthread_rwlock_unlock serves both kinds). Readers wait only while a writer
+// holds the lock, never for waiting writers, so recursive read locks cannot
+// deadlock; a thread asking again for a write lock it holds gets EDEADLK, as
+// on Darwin.
+struct RWLock {
+    std::mutex m;
+    std::condition_variable cv;
+    uint32_t readers = 0;
+    bool writer = false;
+    std::thread::id owner;
+};
+std::map<uint32_t, std::unique_ptr<RWLock>>& rwlocks() {
+    static std::map<uint32_t, std::unique_ptr<RWLock>> m;
     return m;
 }
-std::set<uint32_t>& t_wrlocked() {
-    thread_local std::set<uint32_t> s;
-    return s;
-}
-std::shared_mutex& rwlock_at(uint32_t a) {
+RWLock& rwlock_at(uint32_t a, bool fresh = false) {
     std::lock_guard<std::mutex> l(g_lock);
     auto& p = rwlocks()[a];
-    if (!p) p = std::make_unique<std::shared_mutex>();
+    if (!p || fresh) p = std::make_unique<RWLock>();
     return *p;
 }
 
@@ -373,25 +382,36 @@ void imp_pthread_cond_timedwait_relative_np(Context& c) {
 }
 
 void imp_pthread_rwlock_init_UNIX2003(Context& c) {
-    rwlock_at(arg32(c, 0));
+    rwlock_at(arg32(c, 0), true);
     shim_return(c, 0);
 }
 void imp_pthread_rwlock_destroy_UNIX2003(Context& c) { shim_return(c, 0); }
 void imp_pthread_rwlock_rdlock_UNIX2003(Context& c) {
-    rwlock_at(arg32(c, 0)).lock_shared();
+    RWLock& rw = rwlock_at(arg32(c, 0));
+    std::unique_lock<std::mutex> l(rw.m);
+    rw.cv.wait(l, [&] { return !rw.writer; });
+    rw.readers++;
     shim_return(c, 0);
 }
 void imp_pthread_rwlock_wrlock_UNIX2003(Context& c) {
-    rwlock_at(arg32(c, 0)).lock();
-    t_wrlocked().insert(arg32(c, 0));
+    RWLock& rw = rwlock_at(arg32(c, 0));
+    std::unique_lock<std::mutex> l(rw.m);
+    if (rw.writer && rw.owner == std::this_thread::get_id()) return shim_return(c, EDEADLK);
+    rw.cv.wait(l, [&] { return !rw.writer && rw.readers == 0; });
+    rw.writer = true;
+    rw.owner = std::this_thread::get_id();
     shim_return(c, 0);
 }
-// One unlock call for both kinds: this thread holds it exclusively if it took
-// the write lock.
+// One unlock call for both kinds: the write lock if it is held, else one reader.
 void imp_pthread_rwlock_unlock_UNIX2003(Context& c) {
-    const uint32_t a = arg32(c, 0);
-    if (t_wrlocked().erase(a)) rwlock_at(a).unlock();
-    else rwlock_at(a).unlock_shared();
+    RWLock& rw = rwlock_at(arg32(c, 0));
+    {
+        std::lock_guard<std::mutex> l(rw.m);
+        if (rw.writer) rw.writer = false;
+        else if (rw.readers) rw.readers--;
+        else return shim_return(c, EPERM);
+    }
+    rw.cv.notify_all();
     shim_return(c, 0);
 }
 // int pthread_getschedparam(pthread_t, int* policy, struct sched_param* param)
