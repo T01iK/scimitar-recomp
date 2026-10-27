@@ -65,4 +65,5 @@ and back (`SCIMITAR_WINDOWED=1` starts in a window). The mouse is captured while
 game window has focus; it plays with keyboard and mouse, and Cmd-Q quits.
 Saves go to `~/Library/Application Support/scimitar-recomp/saves` (or
 `$SCIMITAR_SAVE_DIR`), settings to the game's own `Assassin2.ini`. Game pads are not
-supported yet. Switches for testing and tracing are listed in docs/PLAN.md.
+supported yet. Switches for testing and tracing are listed in docs/PLAN.md; the
+game's own developer command-line options in docs/AC2_DEV_OPTIONS.md.
