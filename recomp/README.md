@@ -67,7 +67,15 @@ Image-mode output contains translated game code: it goes to `build/gen/`, never 
 Supported: `mov movzx movsx lea push pop leave ret jmp call`, all `jcc`/`setcc`/`cmovcc`,
 `add adc sub sbb cmp and or xor test inc dec neg not shl shr sar`, `mul`, `imul` (1, 2
 and 3 operands), `div`/`idiv` (32-bit; a zero divisor or overflow is fatal, as x86
-faults), `nop` forms, jump tables. Not yet: string instructions, x87, SSE, `lock`.
+faults), `nop` forms, jump tables, and the x87 instructions the game uses (`fld`/`fst`/`fstp`
+for m32/m64/m80 and registers, `fild`/`fist`/`fistp`/`fisttp`, `fldz`, `fld1`,
+`fadd`/`fsub`/`fsubr`/`fmul`/`fdiv`/`fdivr` with their popping and integer forms,
+`fxch`, `fchs`, `fabs`, `fcmovcc`, `fldcw`/`fnstcw`). x87 registers hold exact 80-bit
+values (`runtime/src/x87.cpp`): conversions in are exact, stores and arithmetic round as
+the control word says, and `tests/x87` checks 450,000 results against Unicorn with no
+difference (apart from two places where QEMU differs from real hardware: fisttp
+overflow and signalling-NaN loads; we follow the hardware). Not yet: string
+instructions, SSE, `lock`.
 
 ## Results so far
 
@@ -75,9 +83,9 @@ faults), `nop` forms, jump tables. Not yet: string instructions, x87, SSE, `lock
 |---|---|---|
 | `lzo1x_decompress_safe` fixture | 1 / 431 | 286/286 vectors identical to the original x86 |
 | AC2 forge tables, file read and decompression (`tests/forge`) | 93 / 4142, 5 imports | identical to the original x86 on the real `DataMAC.forge`; decompressed data identical to `liblzo2` |
-| AC2 differential test (`tests/difftest`): 1500 game functions chosen by `--difftest-candidates`, generated inputs, 8 cases each | 2325 / 37317 | 9307 of 9307 cases run identical to Unicorn (1296 functions; 204 had no case that ran: inputs faulted or left the closure) |
+| AC2 differential test (`tests/difftest`): 1500 game functions chosen by `--difftest-candidates`, generated inputs, 8 cases each; registers, x87 state and writable memory compared | 2298 / 39602 | 9342 of 9342 cases run identical to Unicorn (1291 functions; 209 had no case that ran: inputs faulted or left the closure) |
 
-Whole image (`--coverage`): 194,357 of 208,730 functions (93.1%) translate on their
-own, but only 66.8% of the 7.89M instructions control flow reaches; the big blockers are
-SSE (`movss`, `movaps`, `cvtsi2ss`, `xorps`) and x87 (`fstp`, `fld`). 791 jump tables
-resolve; 5,412 other indirect jumps are tail calls through a pointer.
+Whole image (`--coverage`): 195,022 of 208,730 functions (93.4%) translate on their
+own, but only 67.1% of the 7.89M instructions control flow reaches; the big blocker is
+SSE (`movss`, `movaps`, `cvtsi2ss`, `xorps`). 791 jump tables resolve; 5,412 other
+indirect jumps are tail calls through a pointer.

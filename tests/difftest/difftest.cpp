@@ -209,6 +209,7 @@ void arm_watchdog(bool on) {
 struct State {
     uint32_t gpr[8] = {};  // eax ecx edx ebx esp ebp esi edi
     Context::Xmm xmm[8] = {};
+    X87 fpu;  // values of empty registers are not compared
 };
 
 const char* kGprNames[8] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"};
@@ -278,6 +279,7 @@ public:
         uint32_t* g[8] = {&c.eax, &c.ecx, &c.edx, &c.ebx, &c.esp, &c.ebp, &c.esi, &c.edi};
         for (int k = 0; k < 8; k++) *g[k] = in.gpr[k];
         std::memcpy(c.xmm, in.xmm, sizeof c.xmm);
+        c.fpu = in.fpu;
         g_fatal_msg[0] = 0;
         const int sig = sigsetjmp(g_jmp, 1);
         if (sig == 0) {
@@ -289,6 +291,7 @@ public:
         g_guarded = 0;
         for (int k = 0; k < 8; k++) out->gpr[k] = *g[k];
         std::memcpy(out->xmm, c.xmm, sizeof c.xmm);
+        out->fpu = c.fpu;
         return sig;
     }
 };
@@ -339,6 +342,7 @@ public:
         for (int k = 0; k < 8; k++) set(kRegs[k], in.gpr[k]);
         for (int k = 0; k < 8; k++) uc_reg_write(uc_, UC_X86_REG_XMM0 + k, in.xmm[k].b);
         set(UC_X86_REG_EFLAGS, 0x202);
+        write_fpu(in.fpu);
         stop_ = kDone;
         why_.clear();
         uc_err e = UC_ERR_OK;
@@ -350,6 +354,7 @@ public:
         g_guarded = 0;
         for (int k = 0; k < 8; k++) out->gpr[k] = get(kRegs[k]);
         for (int k = 0; k < 8; k++) uc_reg_read(uc_, UC_X86_REG_XMM0 + k, out->xmm[k].b);
+        out->fpu = read_fpu();
         if (sig) {
             *why = "native code raised signal " + std::to_string(sig) + " " + g_fatal_msg;
             return kHostSignal;
@@ -374,6 +379,39 @@ private:
         return v;
     }
     void set(int r, uint32_t v) { uc_reg_write(uc_, r, &v); }
+
+    // x87 state: physical registers FP0-7, TOP in the status word, tags (3 = empty).
+    void write_fpu(const X87& f) {
+        uint32_t cw = f.cw, sw = (f.top & 7) << 11, tag = 0;
+        for (int p = 0; p < 8; p++) {
+            if (!(f.valid >> p & 1)) tag |= 3u << (2 * p);
+            uint8_t buf[16] = {};
+            std::memcpy(buf, &f.r[p].mant, 8);
+            std::memcpy(buf + 8, &f.r[p].se, 2);
+            uc_reg_write(uc_, UC_X86_REG_FP0 + p, buf);
+        }
+        uc_reg_write(uc_, UC_X86_REG_FPCW, &cw);
+        uc_reg_write(uc_, UC_X86_REG_FPSW, &sw);
+        uc_reg_write(uc_, UC_X86_REG_FPTAG, &tag);
+    }
+    X87 read_fpu() {
+        X87 f;
+        uint32_t cw = 0, sw = 0, tag = 0;
+        uc_reg_read(uc_, UC_X86_REG_FPCW, &cw);
+        uc_reg_read(uc_, UC_X86_REG_FPSW, &sw);
+        uc_reg_read(uc_, UC_X86_REG_FPTAG, &tag);
+        f.cw = (uint16_t)cw;
+        f.top = sw >> 11 & 7;
+        f.valid = 0;
+        for (int p = 0; p < 8; p++) {
+            if ((tag >> (2 * p) & 3) != 3) f.valid |= 1u << p;
+            uint8_t buf[16] = {};
+            uc_reg_read(uc_, UC_X86_REG_FP0 + p, buf);
+            std::memcpy(&f.r[p].mant, buf, 8);
+            std::memcpy(&f.r[p].se, buf + 8, 2);
+        }
+        return f;
+    }
 
     void halt(Outcome o, std::string why) {
         if (stop_ == kDone) {
@@ -447,6 +485,23 @@ bool compare(const char* fname, int case_no, Engine& a, const State& sa, Engine&
                           "%s case %d: xmm%d emulated %08x %08x %08x %08x recompiled %08x %08x "
                           "%08x %08x",
                           fname, case_no, k, x[3], x[2], x[1], x[0], y[3], y[2], y[1], y[0]);
+            *report = buf;
+            return false;
+        }
+    const X87 &fa = sa.fpu, &fb = sb.fpu;
+    if (fa.top != fb.top || fa.valid != fb.valid || fa.cw != fb.cw) {
+        std::snprintf(buf, sizeof buf,
+                      "%s case %d: x87 top/valid/cw emulated %u/%02x/%04x recompiled %u/%02x/%04x",
+                      fname, case_no, fa.top, fa.valid, fa.cw, fb.top, fb.valid, fb.cw);
+        *report = buf;
+        return false;
+    }
+    for (int p = 0; p < 8; p++)
+        if (fa.valid >> p & 1 && (fa.r[p].mant != fb.r[p].mant || fa.r[p].se != fb.r[p].se)) {
+            std::snprintf(buf, sizeof buf,
+                          "%s case %d: x87 r%d emulated %04x:%016llx recompiled %04x:%016llx",
+                          fname, case_no, p, fa.r[p].se, (unsigned long long)fa.r[p].mant,
+                          fb.r[p].se, (unsigned long long)fb.r[p].mant);
             *report = buf;
             return false;
         }

@@ -61,5 +61,6 @@ DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t en
 bool supported_mnemonic(ZydisMnemonic m);
 
 bool is_jcc(ZydisMnemonic m);
+bool is_x87(ZydisMnemonic m);
 
 }  // namespace recomp

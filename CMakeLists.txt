@@ -14,7 +14,7 @@ add_library(scimitar_macho STATIC recomp/src/macho.cpp)
 target_include_directories(scimitar_macho PUBLIC recomp/src)
 
 add_library(scimitar_runtime STATIC runtime/src/guest_memory.cpp runtime/src/runtime.cpp
-            runtime/src/image_loader.cpp)
+            runtime/src/image_loader.cpp runtime/src/x87.cpp)
 target_include_directories(scimitar_runtime PUBLIC runtime/include)
 target_link_libraries(scimitar_runtime PUBLIC scimitar_macho)
 
@@ -66,6 +66,11 @@ if(UNICORN_FOUND)
     target_link_libraries(lzo_oracle PRIVATE PkgConfig::UNICORN)
     add_test(NAME lzo_oracle COMMAND lzo_oracle ${LZO_FIXTURE} ${LZO_FIXTURE_ADDR}
              ${LZO_VECTORS} ${CMAKE_BINARY_DIR}/lzo_oracle_results.tsv)
+
+    # The runtime's x87 arithmetic against Unicorn running real x87 instructions.
+    add_executable(x87_test tests/x87/x87_test.cpp)
+    target_link_libraries(x87_test PRIVATE scimitar_runtime PkgConfig::UNICORN)
+    add_test(NAME x87 COMMAND x87_test)
 endif()
 
 add_library(scimitar_platform STATIC platform/src/posix_io.cpp platform/src/libc_mem.cpp)

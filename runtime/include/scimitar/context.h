@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 
+#include "scimitar/x87.h"
+
 namespace scimitar {
 
 class GuestMemory;
@@ -15,6 +17,7 @@ struct Context {
     struct alignas(16) Xmm { uint8_t b[16]; };
     Xmm xmm[8] = {};
     uint32_t mxcsr = 0x1f80;
+    X87 fpu;
 
     GuestMemory* mem = nullptr;
 };

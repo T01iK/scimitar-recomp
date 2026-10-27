@@ -172,6 +172,21 @@ std::string write(const ZydisDecodedOperand& op, const std::string& v) {
 
 // ---- flag effects ----
 
+// fcmovcc conditions, in terms of the integer flags.
+const char* fcmov_condition(ZydisMnemonic m, uint8_t* use) {
+    switch (m) {
+    case ZYDIS_MNEMONIC_FCMOVB: *use = CF; return "cf";
+    case ZYDIS_MNEMONIC_FCMOVNB: *use = CF; return "!cf";
+    case ZYDIS_MNEMONIC_FCMOVE: *use = ZF; return "zf";
+    case ZYDIS_MNEMONIC_FCMOVNE: *use = ZF; return "!zf";
+    case ZYDIS_MNEMONIC_FCMOVBE: *use = CF | ZF; return "(cf || zf)";
+    case ZYDIS_MNEMONIC_FCMOVNBE: *use = CF | ZF; return "(!cf && !zf)";
+    case ZYDIS_MNEMONIC_FCMOVU: *use = PF; return "pf";
+    case ZYDIS_MNEMONIC_FCMOVNU: *use = PF; return "!pf";
+    default: return nullptr;
+    }
+}
+
 void flag_effects(Insn& i) {
     const auto m = i.in.mnemonic;
     Cond c;
@@ -179,6 +194,7 @@ void flag_effects(Insn& i) {
         i.use = c.use;
         return;
     }
+    if (fcmov_condition(m, &i.use)) return;
     switch (i.xfer) {
     case Xfer::Call:
     case Xfer::CallImport:
@@ -264,7 +280,152 @@ public:
         return func_symbol(target) + "(c);";
     }
 
+    // ST(i) index of an x87 register operand.
+    static int sti(const ZydisDecodedOperand& op) {
+        return op.reg.value - ZYDIS_REGISTER_ST0;
+    }
+
+    // Value of an x87 memory source operand as an F80 expression.
+    std::string fp_source(const ZydisDecodedOperand& op, bool integer) {
+        const std::string a = ea(op);
+        if (integer) {
+            switch (op.size) {
+            case 16: return fmt("x87::from_int((int16_t)rd16(M, %s))", a.c_str());
+            case 32: return fmt("x87::from_int((int32_t)rd32(M, %s))", a.c_str());
+            case 64: return fmt("x87::from_int((int64_t)rd64(M, %s))", a.c_str());
+            default: break;
+            }
+        } else {
+            switch (op.size) {
+            case 32: return fmt("x87::from_f32(rd32(M, %s))", a.c_str());
+            case 64: return fmt("x87::from_f64(rd64(M, %s))", a.c_str());
+            case 80: return fmt("rd80(M, %s)", a.c_str());
+            default: break;
+            }
+        }
+        die("unsupported x87 operand size %u", op.size);
+    }
+
+    void x87(const Insn& i) {
+        const auto m = i.in.mnemonic;
+        const auto* o = i.ops;
+        const unsigned n = i.in.operand_count_visible;
+        const bool mem = n >= 1 && o[0].type == ZYDIS_OPERAND_TYPE_MEMORY;
+        const char* F = "c.fpu";
+        switch (m) {
+        case ZYDIS_MNEMONIC_FWAIT:
+        case ZYDIS_MNEMONIC_FNOP:
+            return;
+        case ZYDIS_MNEMONIC_FLD:
+            if (mem) line(fmt("x87::push(%s, %s);", F, fp_source(o[0], false).c_str()));
+            else line(fmt("{ F80 v = x87::get(%s, %d); x87::push(%s, v); }", F, sti(o[0]), F));
+            return;
+        case ZYDIS_MNEMONIC_FILD:
+            line(fmt("x87::push(%s, %s);", F, fp_source(o[0], true).c_str()));
+            return;
+        case ZYDIS_MNEMONIC_FLDZ:
+            line(fmt("x87::push(%s, x87::kZero);", F));
+            return;
+        case ZYDIS_MNEMONIC_FLD1:
+            line(fmt("x87::push(%s, x87::kOne);", F));
+            return;
+        case ZYDIS_MNEMONIC_FST:
+        case ZYDIS_MNEMONIC_FSTP: {
+            if (mem) {
+                const std::string a = ea(o[0]);
+                const std::string v = fmt("x87::get(%s, 0)", F);
+                if (o[0].size == 32) line(fmt("wr32(M, %s, x87::to_f32(%s, %s));", a.c_str(), F, v.c_str()));
+                else if (o[0].size == 64) line(fmt("wr64(M, %s, x87::to_f64(%s, %s));", a.c_str(), F, v.c_str()));
+                else if (o[0].size == 80) line(fmt("wr80(M, %s, %s);", a.c_str(), v.c_str()));
+                else die("unsupported fst size %u at %08x", o[0].size, i.addr);
+            } else {
+                line(fmt("x87::set(%s, %d, x87::get(%s, 0));", F, sti(o[0]), F));
+            }
+            if (m == ZYDIS_MNEMONIC_FSTP) line(fmt("x87::pop(%s);", F));
+            return;
+        }
+        case ZYDIS_MNEMONIC_FIST:
+        case ZYDIS_MNEMONIC_FISTP:
+        case ZYDIS_MNEMONIC_FISTTP: {
+            const unsigned w = o[0].size;
+            if (w != 16 && w != 32 && w != 64) die("unsupported fist size %u at %08x", w, i.addr);
+            line(fmt("int64_t v = x87::to_int(%s, x87::get(%s, 0), %u, %s);", F, F, w,
+                     m == ZYDIS_MNEMONIC_FISTTP ? "true" : "false"));
+            line(fmt("wr%u(M, %s, (uint%u_t)v);", w, ea(o[0]).c_str(), w));
+            if (m != ZYDIS_MNEMONIC_FIST) line(fmt("x87::pop(%s);", F));
+            return;
+        }
+        case ZYDIS_MNEMONIC_FXCH: {
+            const int k = n ? sti(o[0]) : 1;
+            line(fmt("F80 a = x87::get(%s, 0), b = x87::get(%s, %d);", F, F, k));
+            line(fmt("x87::set(%s, 0, b); x87::set(%s, %d, a);", F, F, k));
+            return;
+        }
+        case ZYDIS_MNEMONIC_FCHS:
+            line(fmt("x87::set(%s, 0, x87::chs(x87::get(%s, 0)));", F, F));
+            return;
+        case ZYDIS_MNEMONIC_FABS:
+            line(fmt("x87::set(%s, 0, x87::abs(x87::get(%s, 0)));", F, F));
+            return;
+        case ZYDIS_MNEMONIC_FLDCW:
+            line(fmt("%s.cw = rd16(M, %s);", F, ea(o[0]).c_str()));
+            return;
+        case ZYDIS_MNEMONIC_FNSTCW:
+            line(fmt("wr16(M, %s, %s.cw);", ea(o[0]).c_str(), F));
+            return;
+        default:
+            break;
+        }
+        uint8_t use;
+        if (const char* cond = fcmov_condition(m, &use)) {
+            const std::string e = cond[0] == '(' ? cond : fmt("(%s)", cond);
+            line(fmt("if %s x87::set(%s, 0, x87::get(%s, %d));", e.c_str(), F, F, sti(o[1])));
+            return;
+        }
+        // Arithmetic: fop mem (ST0 op= mem), fop st(d), st(s), and the popping forms.
+        const char* op = nullptr;
+        bool reverse = false, popping = false, integer = false;
+        switch (m) {
+        case ZYDIS_MNEMONIC_FADDP: popping = true; [[fallthrough]];
+        case ZYDIS_MNEMONIC_FADD: op = "add"; break;
+        case ZYDIS_MNEMONIC_FIADD: op = "add"; integer = true; break;
+        case ZYDIS_MNEMONIC_FSUBP: popping = true; [[fallthrough]];
+        case ZYDIS_MNEMONIC_FSUB: op = "sub"; break;
+        case ZYDIS_MNEMONIC_FISUB: op = "sub"; integer = true; break;
+        case ZYDIS_MNEMONIC_FSUBRP: popping = true; [[fallthrough]];
+        case ZYDIS_MNEMONIC_FSUBR: op = "sub"; reverse = true; break;
+        case ZYDIS_MNEMONIC_FISUBR: op = "sub"; reverse = true; integer = true; break;
+        case ZYDIS_MNEMONIC_FMULP: popping = true; [[fallthrough]];
+        case ZYDIS_MNEMONIC_FMUL: op = "mul"; break;
+        case ZYDIS_MNEMONIC_FIMUL: op = "mul"; integer = true; break;
+        case ZYDIS_MNEMONIC_FDIVP: popping = true; [[fallthrough]];
+        case ZYDIS_MNEMONIC_FDIV: op = "div"; break;
+        case ZYDIS_MNEMONIC_FIDIV: op = "div"; integer = true; break;
+        case ZYDIS_MNEMONIC_FDIVRP: popping = true; [[fallthrough]];
+        case ZYDIS_MNEMONIC_FDIVR: op = "div"; reverse = true; break;
+        case ZYDIS_MNEMONIC_FIDIVR: op = "div"; reverse = true; integer = true; break;
+        default: die("unsupported x87 instruction at %08x: %s", i.addr, i.text.c_str());
+        }
+        int dst = 0;
+        std::string a, b;
+        if (mem) {
+            a = fmt("x87::get(%s, 0)", F);
+            b = fp_source(o[0], integer);
+        } else {
+            int s = 0;
+            if (n >= 2) dst = sti(o[0]), s = sti(o[1]);
+            else if (popping) dst = 1, s = 0;  // faddp etc. without operands: st(1), st
+            else die("unsupported x87 form at %08x: %s", i.addr, i.text.c_str());
+            a = fmt("x87::get(%s, %d)", F, dst);
+            b = fmt("x87::get(%s, %d)", F, s);
+        }
+        if (reverse) std::swap(a, b);
+        line(fmt("x87::set(%s, %d, x87::%s(%s, %s, %s));", F, dst, op, F, a.c_str(), b.c_str()));
+        if (popping) line(fmt("x87::pop(%s);", F));
+    }
+
     void insn(const Insn& i) {
+        if (is_x87(i.in.mnemonic)) return x87(i);
         const auto m = i.in.mnemonic;
         const auto* o = i.ops;
         const unsigned n = i.in.operand_count_visible;
