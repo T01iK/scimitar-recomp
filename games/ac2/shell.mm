@@ -220,11 +220,15 @@ void capture_mouse(bool on) {
 void track_activation(Context& c) {
     static int last = -1;
     static const bool always = std::getenv("SCIMITAR_KEYS") != nullptr;
-    const bool really = NSApp.isActive;
+    // Launched from another app's process, macOS may keep that app frontmost
+    // while our window has the keyboard: a key window counts as active too.
+    const bool really = NSApp.isActive || g.window.isKeyWindow;
     capture_mouse(really && !always);
     const int active = always || really ? 1 : 0;
     if (active == last) return;
     last = active;
+    if (std::getenv("SCIMITAR_TRACE_INPUT"))
+        std::fprintf(stderr, "ac2: application %s\n", active ? "active" : "inactive");
     scimitar::call_guest(c, kMacSetApplicationActive, {(uint32_t)active});
 }
 
@@ -249,6 +253,7 @@ void pump(Context& c) {
                 modifiers(c, e);
                 scimitar::call_guest(c, kMacHandleKeyDown, {(uint32_t)e.keyCode});
                 if (!e.ARepeat) scimitar::hid_keyboard_event(hid_usage(e.keyCode), true);
+                if (std::getenv("SCIMITAR_TRACE_INPUT")) std::fprintf(stderr, "ac2: key %u down\n", e.keyCode);
                 to_app = false;  // no system beep for keys the window does not take
                 break;
             case NSEventTypeKeyUp:
@@ -341,6 +346,7 @@ void f_000fe030(Context& c) {
         [g.window.contentView addSubview:g.view];
         [g.window center];
         [g.window makeKeyAndOrderFront:nil];
+        [NSApp activate];
     }
     shim_return(c, kWindowHandle);
 }
