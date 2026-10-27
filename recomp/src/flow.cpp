@@ -1,5 +1,6 @@
 #include "flow.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -65,7 +66,7 @@ bool is_sse(ZydisMnemonic m) {
     S(PCMPEQD) S(PCMPGTD) S(PCMPGTW)
     S(PSLLD) S(PSRLD) S(PSRAD) S(PSLLQ) S(PSRLQ) S(PSLLW) S(PSRLW) S(PSRAW) S(PSLLDQ) S(PSRLDQ)
     S(PUNPCKLBW) S(PUNPCKHBW) S(PUNPCKLWD) S(PUNPCKHWD) S(PUNPCKLDQ) S(PUNPCKHDQ)
-    S(PUNPCKLQDQ) S(PUNPCKHQDQ)
+    S(PUNPCKLQDQ) S(PUNPCKHQDQ) S(PACKSSDW) S(PACKSSWB) S(PACKUSWB)
     S(LDMXCSR) S(STMXCSR) S(CVTPI2PS)
 #undef S
         return true;
@@ -127,6 +128,20 @@ const Insn* previous(const DecodedFunction& fn, uint32_t a) {
     if (it == fn.insns.begin()) return nullptr;
     --it;
     return it->second.addr + it->second.in.length == a ? &it->second : nullptr;
+}
+
+// The instruction control reaches `a` from on a straight path: the one before
+// it when that falls through, else the only branch to `a`; nullptr when there
+// are several (or none).
+const Insn* predecessor(const DecodedFunction& fn, uint32_t a) {
+    const Insn* p = previous(fn, a);
+    if (p && p->falls_through && !fn.labels.count(a)) return p;
+    const Insn* only = p && p->falls_through ? p : nullptr;
+    int n = only ? 1 : 0;
+    if (fn.labels.count(a))
+        for (const auto& [ja, j] : fn.insns)
+            if ((j.xfer == Xfer::CondJump || j.xfer == Xfer::Jump) && j.target == a) only = &j, n++;
+    return n == 1 ? only : nullptr;
 }
 
 ZydisRegister reg32(ZydisRegister r) { return ZydisRegisterGetLargestEnclosing(kMode, r); }
@@ -205,8 +220,8 @@ uint32_t table_bound(const DecodedFunction& fn, uint32_t jmp_addr) {
 bool register_value(const DecodedFunction& fn, ZydisRegister r, uint32_t at, ZydisRegister pic,
                     uint32_t pic_value, uint32_t* out, int depth = 0) {
     if (depth > 3) return false;
-    const Insn* i = previous(fn, at);
-    for (int k = 0; i && k < 256; k++, i = previous(fn, i->addr)) {
+    const Insn* i = predecessor(fn, at);
+    for (int k = 0; i && k < 256; k++, i = predecessor(fn, i->addr)) {
         const auto m = i->in.mnemonic;
         if (!(i->in.operand_count_visible >= 1 && is_reg(i->ops[0], r))) {
             if (i->xfer == Xfer::Call || i->xfer == Xfer::CallImport || i->xfer == Xfer::CallIndirect) {
@@ -251,12 +266,60 @@ bool register_value(const DecodedFunction& fn, ZydisRegister r, uint32_t at, Zyd
     return false;
 }
 
+// register_value over every path to `at`: walks back through all predecessors
+// (fall-through and branches; loops are cut) to the first definition of `r`
+// on each, which must all be the same `lea K(%pic), r`. For a table address
+// kept in a callee-saved register across a loop of virtual calls (Havok).
+bool register_value_paths(const DecodedFunction& fn, ZydisRegister r, uint32_t at, ZydisRegister pic,
+                          uint32_t pic_value, uint32_t* out) {
+    std::vector<uint32_t> work{at};
+    std::set<uint32_t> seen;
+    bool found = false;
+    uint32_t value = 0;
+    while (!work.empty()) {
+        const uint32_t a = work.back();
+        work.pop_back();
+        if (!seen.insert(a).second) continue;
+        if (seen.size() > 4096) return false;
+        std::vector<const Insn*> preds;
+        if (const Insn* p = previous(fn, a); p && p->falls_through) preds.push_back(p);
+        if (fn.labels.count(a))
+            for (const auto& [ja, j] : fn.insns)
+                if (((j.xfer == Xfer::CondJump || j.xfer == Xfer::Jump) && j.target == a) ||
+                    (j.xfer == Xfer::JumpTable && std::find(j.cases.begin(), j.cases.end(), a) != j.cases.end()))
+                    preds.push_back(&j);
+        if (preds.empty() && a != at) return false;  // the entry: r is undefined there
+        for (const Insn* i : preds) {
+            if (i->in.operand_count_visible >= 1 && is_reg(i->ops[0], r)) {
+                const auto& src = i->ops[1];
+                if (i->in.mnemonic != ZYDIS_MNEMONIC_LEA || reg32(src.mem.base) != pic ||
+                    src.mem.index != ZYDIS_REGISTER_NONE)
+                    return false;
+                const uint32_t v = pic_value + static_cast<uint32_t>(src.mem.disp.value);
+                if (found && v != value) return false;
+                found = true, value = v;
+                continue;
+            }
+            if ((i->xfer == Xfer::Call || i->xfer == Xfer::CallImport || i->xfer == Xfer::CallIndirect) &&
+                (r == ZYDIS_REGISTER_EAX || r == ZYDIS_REGISTER_ECX || r == ZYDIS_REGISTER_EDX))
+                return false;
+            if (i->in.mnemonic == ZYDIS_MNEMONIC_POP && is_reg(i->ops[0], r)) return false;
+            work.push_back(i->addr);
+        }
+    }
+    if (!found) return false;
+    *out = value;
+    return true;
+}
+
 // Recognises the compiler's two jump-table forms and lists their targets:
 //   jmp *table(,%idx,4)                         absolute entries
 //   lea (,%idx,4), %r; jmp *table(%r)           absolute entries, index pre-scaled
 //   mov off(%pic,%idx,4), %r; add %pic, %r; jmp *%r   entries relative to pic
 //   mov off(%t,%idx,4), %r; add %pic, %r; jmp *%r     the same, with %t = pic + K
 //                                                     loaded earlier (register_value)
+//   mov (%s,%t), %r; add %pic, %r; jmp *%r            the same, unoptimized: %t = pic + K,
+//                                                     %s = 4 * index (either way round)
 // Returns false (leaving `cases` empty) for other indirect jumps.
 bool resolve_table(const DecodedFunction& fn, const Insn& j, const Image& image,
                    std::vector<uint32_t>* cases, std::string* err) {
@@ -285,17 +348,28 @@ bool resolve_table(const DecodedFunction& fn, const Insn& j, const Image& image,
         if (!mov || mov->in.mnemonic != ZYDIS_MNEMONIC_MOV || !is_reg(mov->ops[0], r))
             return false;
         const auto& m = mov->ops[1];
-        if (m.type != ZYDIS_OPERAND_TYPE_MEMORY || m.mem.scale != 4 || m.mem.index == ZYDIS_REGISTER_NONE)
-            return false;
+        if (m.type != ZYDIS_OPERAND_TYPE_MEMORY || m.mem.index == ZYDIS_REGISTER_NONE) return false;
         rel = pic_base(fn, pic);
         if (!rel) return false;
-        if (reg32(m.mem.base) == pic) {
+        if (m.mem.scale == 1 && m.mem.base != ZYDIS_REGISTER_NONE) {
+            // Unoptimized code: `lea (,%idx,4), %s; lea K(%pic), %t; mov (%s,%t), %r`,
+            // the table's address in one register, the scaled index in the other.
+            uint32_t base = 0;
+            if (!register_value(fn, reg32(m.mem.base), mov->addr, pic, rel, &base) &&
+                !register_value(fn, reg32(m.mem.index), mov->addr, pic, rel, &base))
+                return false;
+            table = base + static_cast<uint32_t>(m.mem.disp.value);
+        } else if (m.mem.scale != 4) {
+            return false;
+        } else if (reg32(m.mem.base) == pic) {
             table = rel + static_cast<uint32_t>(m.mem.disp.value);
         } else {
             // The table's address is in another register, computed earlier
             // (often spilled to the stack): lea K(%pic) -> table = pic + K.
             uint32_t base = 0;
-            if (!register_value(fn, reg32(m.mem.base), mov->addr, pic, rel, &base)) return false;
+            if (!register_value(fn, reg32(m.mem.base), mov->addr, pic, rel, &base) &&
+                !register_value_paths(fn, reg32(m.mem.base), mov->addr, pic, rel, &base))
+                return false;
             table = base + static_cast<uint32_t>(m.mem.disp.value);
         }
     } else {
@@ -327,6 +401,20 @@ bool resolve_table(const DecodedFunction& fn, const Insn& j, const Image& image,
 }
 
 }  // namespace
+
+// The word at `slot` when it lies in the read-only __TEXT segment and points
+// into [start, end), else 0.
+static uint32_t constant_code_slot(const Image& image, uint32_t slot, uint32_t start, uint32_t end) {
+    for (const Section& s : image.sections())
+        if (s.segname == "__TEXT" && slot >= s.addr && slot + 4 <= s.addr + s.size) {
+            const uint8_t* p = image.at(slot, 4);
+            if (!p) return 0;
+            uint32_t v;
+            std::memcpy(&v, p, 4);
+            return v >= start && v < end ? v : 0;
+        }
+    return 0;
+}
 
 DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t end,
                                 const Image* image) {
@@ -397,7 +485,20 @@ DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t en
                     const bool cond = m != ZYDIS_MNEMONIC_JMP;
                     i.target = t;
                     i.falls_through = cond;
-                    if (!direct) {
+                    uint32_t slot_target = 0;
+                    if (!direct && image && i.ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                        i.ops[0].mem.base == ZYDIS_REGISTER_NONE &&
+                        i.ops[0].mem.index == ZYDIS_REGISTER_NONE)
+                        slot_target = constant_code_slot(*image, (uint32_t)i.ops[0].mem.disp.value,
+                                                         start, end);
+                    if (slot_target) {
+                        // A switch whose index the compiler folded to a constant:
+                        // `jmp *TABLE` through read-only data, a plain jump.
+                        i.xfer = Xfer::Jump;
+                        i.target = slot_target;
+                        fn.labels.insert(slot_target);
+                        work.push_back(slot_target);
+                    } else if (!direct) {
                         i.xfer = Xfer::JumpIndirect;
                     } else if (inside) {
                         i.xfer = cond ? Xfer::CondJump : Xfer::Jump;

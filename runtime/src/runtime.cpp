@@ -201,7 +201,25 @@ void fatal(const char* fmt, ...) {
     va_end(ap);
     if (g_fatal_hook) g_fatal_hook(msg);
     std::fprintf(stderr, "scimitar runtime: %s\n", msg);
-    if (Context* c = t_context) print_guest_backtrace(*c);
+    if (Context* c = t_context) {
+        print_guest_backtrace(*c);
+        std::fprintf(stderr, "registers: eax %08x ebx %08x ecx %08x edx %08x esi %08x edi %08x ebp %08x esp %08x\n",
+                     c->eax, c->ebx, c->ecx, c->edx, c->esi, c->edi, c->ebp, c->esp);
+        // SCIMITAR_FATAL_DUMP="ADDR[:WORDS],...": guest memory to show (hex addresses).
+        if (const char* d = std::getenv("SCIMITAR_FATAL_DUMP")) {
+            while (*d) {
+                char* end = nullptr;
+                const uint32_t a = (uint32_t)std::strtoul(d, &end, 16);
+                uint32_t n = 8;
+                if (*end == ':') n = (uint32_t)std::strtoul(end + 1, &end, 0);
+                std::fprintf(stderr, "%08x:", a);
+                for (uint32_t k = 0; k < n; k++) std::fprintf(stderr, " %08x", c->mem->read<uint32_t>(a + 4 * k));
+                std::fprintf(stderr, "\n");
+                d = *end == ',' ? end + 1 : end;
+                if (end == d && *d) break;
+            }
+        }
+    }
     std::abort();
 }
 

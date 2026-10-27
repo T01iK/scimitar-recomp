@@ -43,7 +43,7 @@ Image::Image(const std::string& path) {
     if (u32(data_, 0) != MH_MAGIC || u32(data_, 4) != 7) fail("not a thin i386 Mach-O");
 
     const uint32_t ncmds = u32(data_, 16);
-    uint32_t symoff = 0, nsyms = 0, stroff = 0, indirectoff = 0, nindirect = 0;
+    uint32_t symoff = 0, nsyms = 0, stroff = 0, indirectoff = 0, nindirect = 0, extreloff = 0, nextrel = 0;
     size_t off = 28;
     for (uint32_t k = 0; k < ncmds; k++) {
         const uint32_t cmd = u32(data_, off), size = u32(data_, off + 4);
@@ -77,6 +77,8 @@ Image::Image(const std::string& path) {
         } else if (cmd == LC_DYSYMTAB) {
             indirectoff = u32(data_, off + 56);
             nindirect = u32(data_, off + 60);
+            extreloff = u32(data_, off + 64);
+            nextrel = u32(data_, off + 68);
         }
         off += size;
     }
@@ -175,6 +177,35 @@ Image::Image(const std::string& path) {
             if (d != defined_.end()) imp.internal = d->second;
             (t == S_SYMBOL_STUBS ? stubs_ : slots_)[sec.addr + i * entry] = imp;
         }
+    }
+
+    // External relocations: words in data that dyld fills with a symbol's
+    // address (Brotherhood's linker emits them for every reference to a weak
+    // definition, so dyld can coalesce those: its vtables are zeros in the
+    // file). For symbols the image defines, the word is filled in here, so the
+    // data reads as dyld would leave it; for imports it becomes a pointer slot.
+    for (uint32_t k = 0; k < nextrel; k++) {
+        const size_t p = extreloff + 8 * (size_t)k;
+        const uint32_t addr = u32(data_, p), info = u32(data_, p + 4);
+        const uint32_t symnum = info & 0xffffff;
+        const bool pcrel = info >> 24 & 1, external = info >> 27 & 1;
+        const uint32_t length = info >> 25 & 3, type = info >> 28;
+        if (!external || pcrel || length != 2 || type != 0)
+            fail("unsupported external relocation at " + std::to_string(addr));
+        Import imp;
+        imp.name = syms.at(symnum).name;
+        auto d = defined_.find(imp.name);
+        if (d == defined_.end()) {
+            slots_[addr] = imp;
+            continue;
+        }
+        size_t file = 0;
+        for (const Segment& seg : segments_)
+            if (addr >= seg.vmaddr && (uint64_t)addr + 4 <= (uint64_t)seg.vmaddr + seg.filesize)
+                file = seg.fileoff + (addr - seg.vmaddr);
+        if (!file || file + 4 > data_.size()) fail("external relocation outside the file: " + std::to_string(addr));
+        const uint32_t v = u32(data_, file) + d->second;  // the addend is in place
+        std::memcpy(data_.data() + file, &v, 4);
     }
 }
 

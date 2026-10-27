@@ -330,6 +330,25 @@ inline X punpckldq(const X& d, const X& s) { return unpcklps(d, s); }
 inline X punpckhdq(const X& d, const X& s) { return unpckhps(d, s); }
 inline X punpcklqdq(const X& d, const X& s) { return unpcklpd(d, s); }
 inline X punpckhqdq(const X& d, const X& s) { return unpckhpd(d, s); }
+// Packs with saturation: d's elements in the low half, s's in the high half.
+inline X packssdw(const X& d, const X& s) {
+    X r;
+    auto sat = [](uint32_t v) { const int32_t x = (int32_t)v; return (uint16_t)(int16_t)(x < -32768 ? -32768 : x > 32767 ? 32767 : x); };
+    for (int i = 0; i < 4; i++) set16(r, i, sat(u32(d, i))), set16(r, 4 + i, sat(u32(s, i)));
+    return r;
+}
+inline X packsswb(const X& d, const X& s) {
+    X r;
+    auto sat = [](uint16_t v) { const int16_t x = (int16_t)v; return (uint8_t)(int8_t)(x < -128 ? -128 : x > 127 ? 127 : x); };
+    for (int i = 0; i < 8; i++) r.b[i] = sat(u16(d, i)), r.b[8 + i] = sat(u16(s, i));
+    return r;
+}
+inline X packuswb(const X& d, const X& s) {
+    X r;
+    auto sat = [](uint16_t v) { const int16_t x = (int16_t)v; return (uint8_t)(x < 0 ? 0 : x > 255 ? 255 : x); };
+    for (int i = 0; i < 8; i++) r.b[i] = sat(u16(d, i)), r.b[8 + i] = sat(u16(s, i));
+    return r;
+}
 inline X pshufd(const X&, const X& s, int imm) {
     X r;
     for (int i = 0; i < 4; i++) set32(r, i, u32(s, imm >> (2 * i) & 3));

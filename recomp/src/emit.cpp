@@ -705,6 +705,7 @@ public:
         B(PUNPCKLWD, "punpcklwd", 128) B(PUNPCKHWD, "punpckhwd", 128)
         B(PUNPCKLDQ, "punpckldq", 128) B(PUNPCKHDQ, "punpckhdq", 128)
         B(PUNPCKLQDQ, "punpcklqdq", 128) B(PUNPCKHQDQ, "punpckhqdq", 128)
+        B(PACKSSDW, "packssdw", 128) B(PACKSSWB, "packsswb", 128) B(PACKUSWB, "packuswb", 128)
 #undef B
         case ZYDIS_MNEMONIC_SHUFPS: with_imm("shufps", 128); return true;
         case ZYDIS_MNEMONIC_SHUFPD: with_imm("shufpd", 128); return true;
@@ -1282,6 +1283,8 @@ std::string import_symbol(const std::string& dyld_name) {
     }
     return s;
 }
+
+std::string override_symbol(const std::string& symbol) { return "ov_" + import_symbol(symbol).substr(4); }
 
 std::string demangle(const std::string& name) {
     const char* n = name.c_str();

@@ -26,6 +26,9 @@ struct EmitResult {
 
 std::string func_symbol(uint32_t addr);                  // "f_00182660"
 std::string import_symbol(const std::string& dyld_name); // "_read$UNIX2003" -> "imp_read_UNIX2003"
+// The hand-written replacement of an overridden function, by its symbol:
+// "_MacCreateWindow" -> "ov_MacCreateWindow" (folded as import_symbol does).
+std::string override_symbol(const std::string& symbol);
 std::string demangle(const std::string& mangled);
 
 // Translates `fn` into `void cname(scimitar::Context& c)`. `image` resolves calls
