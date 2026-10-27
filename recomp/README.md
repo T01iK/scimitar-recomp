@@ -7,9 +7,11 @@
 build/scimitar-recomp --bin CODE.bin --addr 0xADDR --name NAME --out OUT.cpp
 
 # Functions from the game executable plus everything they call (roots are symbols
-# or 0xADDR; a roots file has one per line):
+# or 0xADDR; a roots file has one per line); --parts N splits the output:
 build/scimitar-recomp --image scimitar_sf --root SYMBOL... [--roots-file FILE] \
-    [--override SYMBOL]... [--no-vtables] --out OUT.cpp
+    [--override SYMBOL]... [--no-vtables] [--parts N] --out OUT.cpp
+# Every function of the image (functions that cannot be translated become stubs):
+build/scimitar-recomp --image scimitar_sf --all --parts 64 --out build/gen/full/ac2.cpp
 
 # Call closure report (what translating some functions would involve):
 build/scimitar-analyze scimitar_sf ROOT_SYMBOL... [--stop NAME_OR_PREFIX]... [--list]
@@ -107,6 +109,11 @@ and `xchg` with memory as host atomics (sequentially consistent), rotates, `shld
 | `lzo1x_decompress_safe` fixture | 1 / 431 | 286/286 vectors identical to the original x86 |
 | AC2 forge tables, file read and decompression (`tests/forge`) | 93 / 4142, 5 imports | identical to the original x86 on the real `DataMAC.forge`; decompressed data identical to `liblzo2` |
 | AC2 differential test (`tests/difftest`): 1500 game functions chosen by `--difftest-candidates` to cover every instruction kind (about 80 SSE mnemonics, x87 arithmetic, jump tables, string, locked and bit instructions), generated inputs, 8 cases each; registers, x87 state and writable memory compared | 2276 / 72169 | 8889 of 8889 cases run identical to Unicorn (1294 functions; 206 had no case that ran: inputs faulted or left the closure); the 4 MMX converters identical in every case that ran |
+
+Whole image, compiled (`cmake -DSCIMITAR_FULL_IMAGE=ON`, target `ac2_full`): every
+function translated into 64 files (947 MB of C++, 39.9M lines, 12 s), which compile
+without errors in 125 s on 10 cores at `-O1` (204 MB of objects; at most 1.24 GB of
+memory and 53 s for one file). Linking needs the rest of the platform layer.
 
 Whole image (`--coverage`): 208,768 of 208,769 functions translate on their own
 (7,894,818 of the 7,894,841 instructions control flow reaches); the one left is

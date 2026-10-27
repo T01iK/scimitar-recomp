@@ -154,6 +154,28 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
     if(APPLE)
         add_test(NAME gl_arb_ac2 COMMAND gl_arb_probe "${AC2_BINARY}")
     endif()
+
+    # The whole image (opt in: about 1 GB of C++, ~2 minutes on 10 cores at -O1).
+    option(SCIMITAR_FULL_IMAGE "Translate and compile every function of AC2" OFF)
+    if(SCIMITAR_FULL_IMAGE)
+        set(FULL_PARTS 64)
+        set(FULL_GEN)
+        math(EXPR FULL_LAST "${FULL_PARTS} - 1")
+        foreach(k RANGE ${FULL_LAST})
+            list(APPEND FULL_GEN ${CMAKE_BINARY_DIR}/gen/full/ac2_${k}.cpp)
+        endforeach()
+        add_custom_command(
+            OUTPUT ${FULL_GEN}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen/full
+            COMMAND scimitar-recomp --image "${AC2_BINARY}" --all --parts ${FULL_PARTS}
+                    --out ${CMAKE_BINARY_DIR}/gen/full/ac2.cpp
+            DEPENDS scimitar-recomp "${AC2_BINARY}"
+            COMMENT "Translating every function of the local AC2 binary"
+            VERBATIM)
+        add_library(ac2_full STATIC ${FULL_GEN})
+        target_link_libraries(ac2_full PUBLIC scimitar_runtime)
+        set_source_files_properties(${FULL_GEN} PROPERTIES COMPILE_OPTIONS "-O1")
+    endif()
 else()
     message(STATUS "AC2 not found at ${AC2_APP}: game-dependent tests skipped")
 endif()
