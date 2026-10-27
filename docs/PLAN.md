@@ -48,9 +48,9 @@ Rough estimates assume one experienced developer; they are guesses, not measurem
    (`0x400000`, `0x900000`). All 3,647 `__mod_init_func` entries are function starts.
    `__eh_frame` has 127,232 FDEs against 208,730 function symbols, so symbols remain
    the primary boundary source. Indirect jumps: ~5,800 are virtual tail calls
-   (`leave; jmp ecx`) → translate as tail `call_indirect`; ~420 are real jump tables
-   (`jmp [4*reg + table]`) with their entries in `__TEXT,__const` (~30k words pointing
-   into function bodies).
+   (`leave; jmp ecx`), translated as tail `call_indirect` (done); ~420 are real jump
+   tables (`jmp [4*reg + table]`) with their entries in `__TEXT,__const` (~30k words
+   pointing into function bodies). Those still stop in `call_indirect`.
 4. Generated code size and full build time.
    **Acceptable** (AC2, extrapolated from `build/gen/forge_readers.cpp`: 3,519
    instructions → 435 KB C++, 70 KB object, 0.7 s at `-O3`): full image ≈ 1.1 GB C++,
@@ -74,8 +74,9 @@ Rough estimates assume one experienced developer; they are guesses, not measurem
 
 ### Revised risk order
 Highest first, by how much each blocks the path to the main menu:
-1. Translator coverage for the full image (risk 3 jump tables and virtual tail calls,
-   then x87 float returns and SSE, see the census below): blocks phase 2.
+1. Translator coverage for the full image (switch tables from risk 3, then x87 float
+   returns and SSE, see the census below): blocks phase 2. Virtual tail calls,
+   `cmov`, `mul`/`imul` and `div`/`idiv` are done.
 2. Local saves in place of Orbit (risk 6): small to write, but it blocks a playable
    game, and the game must accept an offline session for saving to work.
 3. Memory ordering (risk 5): unknown until the game runs threaded.
@@ -91,12 +92,12 @@ mnemonics):
 
 | Class | Share | Notes |
 |---|---|---|
-| Already supported by `recomp/` | 92.5% | `mov` alone is 48% |
+| Supported by `recomp/` when measured | 92.5% | `mov` alone is 48%; with `mul`/`div`/`cmov` (rows below, since added) 92.7% |
 | SSE/SSE2 floating point | ~7% | mostly scalar (`movss`, `mulss`, `addss`, `ucomiss`), plus `movaps`/`*ps`; SSE3 at most (`fisttp`, `haddpd`), no SSSE3/SSE4, so NEON or sse2neon-style mappings cover it |
 | x87 | 0.13% (11,269) | mostly `fstp`/`fld`: i386 returns float/double in `ST0`, so nearly every float-returning call needs a small x87 stack model; 32 `fldcw`, 37 80-bit `tbyte` operands, `strtold` import |
 | SSE2 integer | 0.13% | `pslld`, `por`, `paddd`, `pslldq` |
-| `imul`/`mul`/`div`/`idiv` | 0.10% | |
-| `cmov*` | 0.07% | |
+| `imul`/`mul`/`div`/`idiv` | 0.10% | supported now |
+| `cmov*` | 0.07% | supported now |
 | Other | <0.05% | 1,404 `rdtsc` (map to a monotonic counter consistent with `mach_absolute_time`), 2 `cpuid` (report a fixed SSE3 CPU), 607 rotates/`shld`/`shrd`/`bswap`, ~1.3k real string ops, 251 `xchg` |
 
 `rcpps`/`rsqrtps`/`rcpss` approximations differ bit-for-bit between x86 and NEON; Unicorn
