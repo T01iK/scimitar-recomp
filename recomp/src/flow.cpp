@@ -198,10 +198,65 @@ uint32_t table_bound(const DecodedFunction& fn, uint32_t jmp_addr) {
     return 0;
 }
 
+// The value register `r` holds just before `at`, when it comes from a short
+// chain the compiler uses for jump table addresses: `lea K(%pic), r` (pic +
+// K), `mov $imm, r`, or `mov slot, r` where every store to `slot` (an
+// esp/ebp-relative stack slot) in the function stores the same such value.
+bool register_value(const DecodedFunction& fn, ZydisRegister r, uint32_t at, ZydisRegister pic,
+                    uint32_t pic_value, uint32_t* out, int depth = 0) {
+    if (depth > 3) return false;
+    const Insn* i = previous(fn, at);
+    for (int k = 0; i && k < 256; k++, i = previous(fn, i->addr)) {
+        const auto m = i->in.mnemonic;
+        if (!(i->in.operand_count_visible >= 1 && is_reg(i->ops[0], r))) {
+            if (i->xfer == Xfer::Call || i->xfer == Xfer::CallImport || i->xfer == Xfer::CallIndirect) {
+                if (r == ZYDIS_REGISTER_EAX || r == ZYDIS_REGISTER_ECX || r == ZYDIS_REGISTER_EDX)
+                    return false;  // clobbered by the call
+            }
+            continue;
+        }
+        const auto& src = i->ops[1];
+        if (m == ZYDIS_MNEMONIC_LEA && reg32(src.mem.base) == pic && src.mem.index == ZYDIS_REGISTER_NONE) {
+            *out = pic_value + static_cast<uint32_t>(src.mem.disp.value);
+            return true;
+        }
+        if (m == ZYDIS_MNEMONIC_MOV && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+            *out = static_cast<uint32_t>(src.imm.value.u);
+            return true;
+        }
+        if (m == ZYDIS_MNEMONIC_MOV && src.type == ZYDIS_OPERAND_TYPE_MEMORY &&
+            src.mem.index == ZYDIS_REGISTER_NONE &&
+            (reg32(src.mem.base) == ZYDIS_REGISTER_ESP || reg32(src.mem.base) == ZYDIS_REGISTER_EBP)) {
+            // Every store to this stack slot must give the same value.
+            int stores = 0;
+            uint32_t value = 0;
+            for (const auto& [a, s] : fn.insns)
+                if (s.in.mnemonic == ZYDIS_MNEMONIC_MOV && s.ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                    reg32(s.ops[0].mem.base) == reg32(src.mem.base) && s.ops[0].mem.index == ZYDIS_REGISTER_NONE &&
+                    s.ops[0].mem.disp.value == src.mem.disp.value) {
+                    uint32_t v;
+                    if (s.ops[1].type != ZYDIS_OPERAND_TYPE_REGISTER ||
+                        !register_value(fn, reg32(s.ops[1].reg.value), s.addr, pic, pic_value, &v, depth + 1) ||
+                        (stores && v != value))
+                        return false;
+                    value = v;
+                    stores++;
+                }
+            if (!stores) return false;
+            *out = value;
+            return true;
+        }
+        return false;  // some other definition
+    }
+    return false;
+}
+
 // Recognises the compiler's two jump-table forms and lists their targets:
 //   jmp *table(,%idx,4)                         absolute entries
 //   lea (,%idx,4), %r; jmp *table(%r)           absolute entries, index pre-scaled
 //   mov off(%pic,%idx,4), %r; add %pic, %r; jmp *%r   entries relative to pic
+//   mov off(%t,%idx,4), %r; add %pic, %r; jmp *%r     the same, with %t = pic + K
+//                                                     loaded earlier (register_value)
 // Returns false (leaving `cases` empty) for other indirect jumps.
 bool resolve_table(const DecodedFunction& fn, const Insn& j, const Image& image,
                    std::vector<uint32_t>* cases, std::string* err) {
@@ -230,12 +285,19 @@ bool resolve_table(const DecodedFunction& fn, const Insn& j, const Image& image,
         if (!mov || mov->in.mnemonic != ZYDIS_MNEMONIC_MOV || !is_reg(mov->ops[0], r))
             return false;
         const auto& m = mov->ops[1];
-        if (m.type != ZYDIS_OPERAND_TYPE_MEMORY || reg32(m.mem.base) != pic || m.mem.scale != 4 ||
-            m.mem.index == ZYDIS_REGISTER_NONE)
+        if (m.type != ZYDIS_OPERAND_TYPE_MEMORY || m.mem.scale != 4 || m.mem.index == ZYDIS_REGISTER_NONE)
             return false;
         rel = pic_base(fn, pic);
         if (!rel) return false;
-        table = rel + static_cast<uint32_t>(m.mem.disp.value);
+        if (reg32(m.mem.base) == pic) {
+            table = rel + static_cast<uint32_t>(m.mem.disp.value);
+        } else {
+            // The table's address is in another register, computed earlier
+            // (often spilled to the stack): lea K(%pic) -> table = pic + K.
+            uint32_t base = 0;
+            if (!register_value(fn, reg32(m.mem.base), mov->addr, pic, rel, &base)) return false;
+            table = base + static_cast<uint32_t>(m.mem.disp.value);
+        }
     } else {
         return false;
     }

@@ -136,14 +136,14 @@ void imp_semaphore_timedwait(Context& c) {
     shim_return(c, kKernSuccess);
 }
 
-// uint64_t mach_absolute_time(void): host ticks, with the host's timebase
-// (mach_timebase_info below reports the same one).
-void imp_mach_absolute_time(Context& c) { shim_return64(c, mach_absolute_time()); }
+// uint64_t mach_absolute_time(void) and mach_timebase_info: the guest sees the
+// Intel Macs' timebase, 1/1 (ticks are nanoseconds). The engine computes its
+// clock frequency as (denom / numer) * 1e9 in integers, which Apple Silicon's
+// 125/3 would turn into 0. Same clock as rdtsc (runtime.cpp).
+void imp_mach_absolute_time(Context& c) { shim_return64(c, rdtsc()); }
 void imp_mach_timebase_info(Context& c) {
-    mach_timebase_info_data_t tb;
-    mach_timebase_info(&tb);
-    c.mem->write<uint32_t>(arg32(c, 0), tb.numer);
-    c.mem->write<uint32_t>(arg32(c, 0) + 4, tb.denom);
+    c.mem->write<uint32_t>(arg32(c, 0), 1);
+    c.mem->write<uint32_t>(arg32(c, 0) + 4, 1);
     shim_return(c, 0);
 }
 // int gettimeofday(struct timeval* tv, void* tz): i386 timeval is two 32-bit fields.

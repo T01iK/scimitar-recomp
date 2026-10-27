@@ -60,6 +60,8 @@ void cpuid(Context& c);
 // backtrace by walking the frame-pointer chain (the game keeps frame pointers).
 void set_thread_context(Context* c);
 Context* thread_context();
+// Prints the guest backtrace of `c` to stderr ([esp] first, for shims).
+void print_guest_backtrace(Context& c);
 // The translated or host function containing guest address `addr` (the one
 // with the greatest start address not above it), or nullptr.
 const FuncEntry* find_function_containing(uint32_t addr);

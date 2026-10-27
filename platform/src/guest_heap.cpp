@@ -5,6 +5,9 @@
 // memory is carved from the top of the heap and committed in 4 MB steps.
 #include "scimitar/guest_heap.h"
 
+#include <cstdio>
+#include <cstdlib>
+#include <algorithm>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -13,6 +16,10 @@
 #include "scimitar/runtime.h"
 
 namespace scimitar {
+
+namespace imports {
+void dump_alloc_trace();
+}
 
 namespace heap {
 
@@ -87,9 +94,17 @@ void add_large(GuestMemory& m, State& s, uint32_t h, uint32_t size) {
 
 bool contains(uint32_t p) { return p >= kHeapBase + kHeader && p < kHeapBase + kHeapSize; }
 
+namespace {
+uint64_t g_bucket_bytes[33], g_bucket_count[33];  // by power of two of the size
+}
+
 uint32_t alloc(GuestMemory& m, uint32_t size, uint32_t align) {
     State& s = state();
     std::lock_guard<std::mutex> lock(s.mutex);
+    {
+        const int b = size ? 32 - __builtin_clz(size) : 0;
+        g_bucket_bytes[b] += size, g_bucket_count[b]++;
+    }
     if (align < 16 || (align & (align - 1))) align = 16;
     uint32_t want = round16(size ? size : 1);
     if (want < size) return 0;
@@ -113,7 +128,21 @@ uint32_t alloc(GuestMemory& m, uint32_t size, uint32_t align) {
     }
     if (!h) {
         h = carve(m, s, kHeader + got);
-        if (!h) return 0;
+        if (!h) {
+            std::fprintf(stderr, "guest heap: out of memory allocating %u bytes (%u MB in use of %u MB)\n",
+                         size, (s.top - kHeapBase) >> 20, kHeapSize >> 20);
+            static bool dumped = false;
+            if (!dumped) {
+                dumped = true;
+                imports::dump_alloc_trace();
+                for (int b = 0; b <= 32; b++)
+                    if (g_bucket_bytes[b] >> 20)
+                        std::fprintf(stderr, "  sizes < 2^%d: %llu MB in %llu blocks\n", b,
+                                     (unsigned long long)(g_bucket_bytes[b] >> 20),
+                                     (unsigned long long)g_bucket_count[b]);
+            }
+            return 0;
+        }
     }
     m.write<uint32_t>(h, got);
     m.write<uint32_t>(h + 4, kMagic);
@@ -153,10 +182,38 @@ void release(GuestMemory& m, uint32_t p) {
 
 namespace imports {
 
-void imp_malloc(Context& c) { shim_return(c, heap::alloc(*c.mem, arg32(c, 0))); }
+// With SCIMITAR_TRACE_ALLOCS, bytes are counted per guest caller and the top
+// callers printed when the heap runs out.
+namespace {
+std::mutex g_trace_lock;
+std::map<uint32_t, std::pair<uint64_t, uint64_t>> g_by_caller;  // caller -> bytes, count
+void count(Context& c, uint32_t n) {
+    static const bool on = std::getenv("SCIMITAR_TRACE_ALLOCS") != nullptr;
+    if (!on) return;
+    std::lock_guard<std::mutex> l(g_trace_lock);
+    auto& e = g_by_caller[c.mem->read<uint32_t>(c.esp)];
+    e.first += n, e.second++;
+}
+}  // namespace
+
+void dump_alloc_trace() {
+    std::lock_guard<std::mutex> l(g_trace_lock);
+    std::vector<std::pair<uint64_t, uint32_t>> v;
+    for (const auto& [a, e] : g_by_caller) v.emplace_back(e.first, a);
+    std::sort(v.rbegin(), v.rend());
+    for (size_t k = 0; k < v.size() && k < 12; k++)
+        std::fprintf(stderr, "  %8llu KB in %8llu blocks from %08x\n", (unsigned long long)(v[k].first >> 10),
+                     (unsigned long long)g_by_caller[v[k].second].second, v[k].second);
+}
+
+void imp_malloc(Context& c) {
+    count(c, arg32(c, 0));
+    shim_return(c, heap::alloc(*c.mem, arg32(c, 0)));
+}
 
 void imp_calloc(Context& c) {
     const uint64_t n = (uint64_t)arg32(c, 0) * arg32(c, 1);
+    count(c, (uint32_t)n);
     if (n >> 32) return shim_return(c, 0);
     const uint32_t p = heap::alloc(*c.mem, (uint32_t)n);
     if (p) std::memset(c.mem->ptr(p), 0, (size_t)n);
@@ -169,6 +226,7 @@ void imp_realloc(Context& c) {
     const uint32_t have = heap::size_of(*c.mem, old);
     if (!have) fatal("realloc(%08x): not an allocated block", old);
     if (n <= have) return shim_return(c, old);
+    count(c, n);
     const uint32_t p = heap::alloc(*c.mem, n);
     if (p) {
         std::memcpy(c.mem->ptr(p), c.mem->ptr(old), have);

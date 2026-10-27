@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(scimitar_recomp LANGUAGES C CXX)
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -79,11 +82,19 @@ add_library(scimitar_platform STATIC platform/src/posix_io.cpp platform/src/libc
             platform/src/objc.cpp platform/src/orbit.cpp platform/src/libc_math.cpp
             platform/src/libc_conv.cpp platform/src/libc_process.cpp platform/src/stdio.cpp
             platform/src/posix_fs.cpp platform/src/data_imports.cpp platform/src/bridge.cpp
-            platform/src/cf.cpp)
+            platform/src/cf.cpp platform/src/opengl.cpp platform/src/audio.cpp
+            platform/src/iokit.cpp platform/src/carbon_fork.cpp
+            platform/src/coregraphics.cpp platform/src/bink.cpp)
 target_include_directories(scimitar_platform PUBLIC platform/include)
 if(APPLE)
     find_library(COREFOUNDATION_FRAMEWORK CoreFoundation REQUIRED)
-    target_link_libraries(scimitar_platform PUBLIC ${COREFOUNDATION_FRAMEWORK})
+    find_library(OPENGL_FW OpenGL REQUIRED)
+    find_library(AUDIOTOOLBOX_FW AudioToolbox REQUIRED)
+    find_library(AUDIOUNIT_FW AudioUnit REQUIRED)
+    find_library(COREAUDIO_FW CoreAudio REQUIRED)
+    find_library(APPSERVICES_FW ApplicationServices REQUIRED)
+    target_link_libraries(scimitar_platform PUBLIC ${COREFOUNDATION_FRAMEWORK} ${OPENGL_FW}
+                          ${AUDIOTOOLBOX_FW} ${AUDIOUNIT_FW} ${COREAUDIO_FW} ${APPSERVICES_FW})
 endif()
 target_link_libraries(scimitar_platform PUBLIC scimitar_runtime)
 
@@ -213,6 +224,13 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
     option(SCIMITAR_FULL_IMAGE "Translate and compile every function of AC2" OFF)
     if(SCIMITAR_FULL_IMAGE)
         set(FULL_PARTS 64)
+        # The Mac shell functions games/ac2/shell.mm replaces.
+        set(AC2_SHELL_OVERRIDES)
+        foreach(fn MacApplicationInit MacCreateWindow MacInitializeOpenGL MacSetContextOpenGL
+                   MacUpdateOpenGL MacVSyncOpenGL MacApplicationLoop MacGetMouseState
+                   MacScheduleSwitchMode MacSwitchModeIfNeeded MacGetDisplayID)
+            list(APPEND AC2_SHELL_OVERRIDES --override _${fn})
+        endforeach()
         set(FULL_GEN)
         math(EXPR FULL_LAST "${FULL_PARTS} - 1")
         foreach(k RANGE ${FULL_LAST})
@@ -223,6 +241,7 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
             COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen/full
             COMMAND scimitar-recomp --image "${AC2_BINARY}" --all --parts ${FULL_PARTS}
                     --weak-imports --override __ZN2mg11orbitclient13LibraryLoader15PrivLoadLibraryEv
+                    ${AC2_SHELL_OVERRIDES}
                     --out ${CMAKE_BINARY_DIR}/gen/full/ac2.cpp
             DEPENDS scimitar-recomp "${AC2_BINARY}"
             COMMENT "Translating every function of the local AC2 binary"
@@ -232,8 +251,10 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
         set_source_files_properties(${FULL_GEN} PROPERTIES COMPILE_OPTIONS "-O1")
 
         # The port: the whole game, the platform layer and the entry point.
-        add_executable(ac2 games/ac2/main.cpp games/ac2/overrides.cpp)
-        target_link_libraries(ac2 PRIVATE scimitar_platform
+        add_executable(ac2 games/ac2/main.cpp games/ac2/overrides.cpp games/ac2/shell.mm)
+        find_library(COCOA_FW Cocoa REQUIRED)
+        set_source_files_properties(games/ac2/shell.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_link_libraries(ac2 PRIVATE scimitar_platform ${COCOA_FW}
             "LINKER:-force_load,$<TARGET_FILE:ac2_full>"
             "LINKER:-force_load,$<TARGET_FILE:scimitar_platform>")
         add_dependencies(ac2 ac2_full)

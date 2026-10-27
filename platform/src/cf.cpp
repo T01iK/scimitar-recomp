@@ -108,13 +108,13 @@ void put_fsref(Context& c, uint32_t ref, const std::string& path) {
     c.mem->write<uint32_t>(ref + 4, (uint32_t)g_fs_paths.size());
     g_fs_paths.push_back(path);
 }
+}  // namespace
+
 std::string fsref_path(Context& c, uint32_t ref) {
     std::lock_guard<std::mutex> l(g_fs_lock);
     if (c.mem->read<uint32_t>(ref) != kFSRefMagic) fatal("not an FSRef made by FSPathMakeRef: %08x", ref);
     return g_fs_paths.at(c.mem->read<uint32_t>(ref + 4));
 }
-
-}  // namespace
 
 // ---- allocators ----
 // void* CFAllocatorAllocate(CFAllocatorRef, CFIndex size, CFOptionFlags)

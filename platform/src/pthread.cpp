@@ -13,6 +13,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <condition_variable>
 #include <map>
 #include <memory>
@@ -173,6 +175,9 @@ constexpr uint32_t kAttrMarker = 0x41545452, kDefaultStack = 1u << 20;
 
 uint32_t create(Context& c, bool suspended) {
     const uint32_t out = arg32(c, 0), attr = arg32(c, 1), start = arg32(c, 2), arg = arg32(c, 3);
+    if (std::getenv("SCIMITAR_TRACE_THREADS"))
+        std::fprintf(stderr, "pthread_create%s(start %08x) from %08x\n", suspended ? "_suspended_np" : "", start,
+                     c.mem->read<uint32_t>(c.esp));
     auto t = std::make_shared<GuestThread>();
     t->index = g_next_thread++;
     t->start = start, t->arg = arg, t->suspended = suspended;
@@ -204,6 +209,9 @@ uint32_t create(Context& c, bool suspended) {
         } catch (const ThreadExit& e) {
             result = e.value;
         }
+        // The guest stack goes back to the heap (Wwise starts a thread per read).
+        set_thread_context(nullptr);
+        heap::release(*mem, t->stack);
         std::lock_guard<std::mutex> l(t->m);
         t->result = result;
         t->finished = true;

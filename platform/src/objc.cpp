@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -332,6 +333,12 @@ void send(Context& c, uint32_t self, uint32_t sel_ref, bool fp_result) {
     if (!done)
         fatal("Objective-C message not implemented: %s %s] (from %08x)", who.c_str(), sel.c_str(),
               c.mem->read<uint32_t>(c.esp));
+    static const bool trace = std::getenv("SCIMITAR_TRACE_OBJC") != nullptr;
+    if (trace) {
+        const std::string t = r.fp ? std::to_string(r.d) : bridge::text(c, r.value);
+        std::fprintf(stderr, "objc: %s %s] -> %08x %s (from %08x)\n", who.c_str(), sel.c_str(), r.value,
+                     t.c_str(), c.mem->read<uint32_t>(c.esp));
+    }
     if (fp_result || r.fp) return shim_return_f64(c, r.fp ? r.d : (double)(int32_t)r.value);
     shim_return(c, r.value);
 }

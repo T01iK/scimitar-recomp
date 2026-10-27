@@ -156,6 +156,27 @@ void cpuid(Context& c) {
 
 void set_fatal_hook(FatalHook hook) { g_fatal_hook = hook; }
 
+void print_guest_backtrace(Context& c) {
+    // [esp] is the return address when called from a shim; then the ebp chain:
+    // [ebp] is the caller's ebp, [ebp + 4] the return address.
+    auto name = [](uint32_t a) {
+        const FuncEntry* f = a >= kHostFnBase ? nullptr : find_function_containing(a);
+        return a >= kHostFnBase ? "(host code)" : f ? f->name : "?";
+    };
+    uint32_t top;
+    std::memcpy(&top, c.mem->ptr(c.esp), 4);
+    std::fprintf(stderr, "guest backtrace (esp %08x, ebp %08x, [esp] %08x %s):\n", c.esp, c.ebp, top, name(top));
+    uint32_t ebp = c.ebp;
+    for (int k = 0; k < 40 && ebp && ebp < 0xfffffff0u; k++) {
+        uint32_t ret, next;
+        std::memcpy(&ret, c.mem->ptr(ebp + 4), 4);
+        std::memcpy(&next, c.mem->ptr(ebp), 4);
+        std::fprintf(stderr, "  #%-2d %08x %s\n", k, ret, name(ret));
+        if (next <= ebp) break;
+        ebp = next;
+    }
+}
+
 void fatal(const char* fmt, ...) {
     char msg[1024];
     va_list ap;
@@ -164,21 +185,7 @@ void fatal(const char* fmt, ...) {
     va_end(ap);
     if (g_fatal_hook) g_fatal_hook(msg);
     std::fprintf(stderr, "scimitar runtime: %s\n", msg);
-    if (Context* c = t_context) {
-        // Guest backtrace: [ebp] is the caller's ebp, [ebp + 4] the return address.
-        std::fprintf(stderr, "guest backtrace (esp %08x, ebp %08x):\n", c->esp, c->ebp);
-        uint32_t ebp = c->ebp;
-        for (int k = 0; k < 40 && ebp && ebp < 0xfffffff0u; k++) {
-            uint32_t ret, next;
-            std::memcpy(&ret, c->mem->ptr(ebp + 4), 4);
-            std::memcpy(&next, c->mem->ptr(ebp), 4);
-            const FuncEntry* f = ret >= kHostFnBase ? nullptr : find_function_containing(ret);
-            std::fprintf(stderr, "  #%-2d %08x %s\n", k, ret,
-                         ret >= kHostFnBase ? "(host code)" : f ? f->name : "?");
-            if (next <= ebp) break;
-            ebp = next;
-        }
-    }
+    if (Context* c = t_context) print_guest_backtrace(*c);
     std::abort();
 }
 

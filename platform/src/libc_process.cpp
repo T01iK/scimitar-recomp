@@ -217,6 +217,9 @@ void imp_mach_vm_allocate(Context& c) {
     const uint32_t out = arg32(c, 1);
     const uint64_t size = arg64(c, 2);
     if (size >> 31) return shim_return(c, 3);  // KERN_NO_SPACE
+    if (std::getenv("SCIMITAR_TRACE_BIG_ALLOCS") && size >= (8u << 20))
+        std::fprintf(stderr, "mach_vm_allocate(%llu MB) from %08x\n", (unsigned long long)(size >> 20),
+                     c.mem->read<uint32_t>(c.esp));
     const uint32_t a = heap::alloc(*c.mem, (uint32_t)size, 4096);
     if (!a) return shim_return(c, 3);
     std::memset(c.mem->ptr(a), 0, (size_t)size);
