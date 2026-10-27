@@ -545,9 +545,6 @@ Metal's GPU frame capture (`MTLCaptureManager`) then shows each pass and draw.
       every `glTexImage*`, with the unit's bindings);
     - press F13 in the bad scene; the dump names the empty texture;
     - `SCIMITAR_TRACE_GL_THREADS=1` showed a single GL thread.
-- **Exit code 139 after a long Metal session**, with no crash report. Probably
-  teardown: `exit()` runs static destructors (the backend's) while the render
-  thread still draws. Reproduce with Cmd-Q, and check GL too.
 
 ## Risks and open points
 

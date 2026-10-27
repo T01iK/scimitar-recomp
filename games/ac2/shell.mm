@@ -88,6 +88,23 @@ void scimitar_layout_gl_view();  // below
 - (void)resizeSubviewsWithOldSize:(NSSize)old { scimitar_layout_gl_view(); }
 @end
 
+void scimitar_quit();  // below
+
+// Cmd-Q, the Quit menu item and the window's close button end the game the way
+// the original's applicationWillTerminate: did, not through AppKit's exit().
+@interface ScimitarDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
+@end
+@implementation ScimitarDelegate
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
+    scimitar_quit();
+    return NSTerminateCancel;
+}
+- (BOOL)windowShouldClose:(NSWindow*)sender {
+    scimitar_quit();
+    return NO;
+}
+@end
+
 namespace {
 
 using scimitar::Context;
@@ -98,6 +115,8 @@ constexpr uint32_t kMacUpdateKeyModifiersState = 0x000ee4a0;  // void (bool ctrl
 constexpr uint32_t kMacHandleKeyDown = 0x000ee530;           // void MacHandleKeyDown(unsigned short)
 constexpr uint32_t kMacHandleKeyUp = 0x000ee490;             // void MacHandleKeyUp(unsigned short)
 constexpr uint32_t kMacSetApplicationActive = 0x000eea50;    // void MacSetApplicationActive(bool)
+constexpr uint32_t kMacWriteInputBindings = 0x000f0800;      // void scimitar::MAC_WriteInputBindings()
+constexpr uint32_t kMacWriteConfigFile = 0x000ee460;         // void scimitar::MAC_WriteConfigFile()
 constexpr uint32_t kPadManagerSlot = 0x0278f9b0;  // -> the PadManagerNative* global
 constexpr uint32_t kSelectPad = 0x0023f250;       // void PadManagerNative::SelectPad(unsigned long)
 
@@ -551,7 +570,10 @@ void track_activation(Context& c) {
     scimitar::call_guest(c, kMacSetApplicationActive, {(uint32_t)active});
 }
 
+Context* g_pump_context = nullptr;  // the main thread's guest context, for quitting
+
 void pump(Context& c) {
+    g_pump_context = &c;
     if (g_layout_pending) scimitar_layout_gl_view();
     static bool stats_at_start = std::getenv("SCIMITAR_STATS") != nullptr;
     if (stats_at_start && g.window) stats_at_start = false, toggle_stats();
@@ -662,6 +684,25 @@ void pump(Context& c) {
 
 }  // namespace
 
+// Quitting from the window (Cmd-Q, Quit, the close button), as the original's
+// MacApplicationShutDown: the input bindings and the config file are written,
+// then the process ends at once (std::_Exit, like the game's own exit). The
+// rest of that shutdown (unloading the world) is skipped: it would run on this
+// thread while the render thread draws. AppKit's exit() would run static
+// destructors under the game's running threads, which crashed.
+void scimitar_quit() {
+    static bool quitting = false;
+    if (quitting) return;
+    quitting = true;
+    if (g_pump_context) {
+        scimitar::call_guest(*g_pump_context, kMacWriteInputBindings, {});
+        scimitar::call_guest(*g_pump_context, kMacWriteConfigFile, {});
+    }
+    std::fflush(stdout);
+    std::fprintf(stderr, "ac2: quit\n");
+    std::_Exit(0);
+}
+
 // Letterboxes the GL view to the mode's aspect in the content view, and tells
 // the context (AppKit wants that on the main thread; the lock keeps the render
 // thread's present out meanwhile).
@@ -721,6 +762,8 @@ void f_000fdd70(Context& c) {
         fs.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand;
         view.submenu = view_menu;
         NSApp.mainMenu = bar;
+        static ScimitarDelegate* delegate = [ScimitarDelegate new];
+        NSApp.delegate = delegate;
         [NSApp finishLaunching];
         // Scripted runs leave the keyboard focus where it is: typing elsewhere
         // must not land in the game.
@@ -742,6 +785,7 @@ void f_000fe030(Context& c) {
         g.window.backgroundColor = NSColor.blackColor;
         g.window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
         g.window.contentView = [[ScimitarContentView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600)];
+        g.window.delegate = (ScimitarDelegate*)NSApp.delegate;
         g.view = [[NSView alloc] initWithFrame:g.window.contentView.bounds];
         [g.window.contentView addSubview:g.view];
         if (std::getenv("SCIMITAR_VERBOSE")) {
