@@ -13,6 +13,8 @@
 #include <utime.h>
 
 #include <cerrno>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -113,7 +115,13 @@ std::map<uint32_t, Dir> g_dirs;
 
 }  // namespace
 
-void imp_open(Context& c) { shim_return(c, result(c, ::open(S(c, arg32(c, 0)), (int)arg32(c, 1), (int)arg32(c, 2)))); }
+// With SCIMITAR_TRACE_FILES, opens are printed with their result.
+void imp_open(Context& c) {
+    static const bool trace = std::getenv("SCIMITAR_TRACE_FILES") != nullptr;
+    const int fd = ::open(S(c, arg32(c, 0)), (int)arg32(c, 1), (int)arg32(c, 2));
+    if (trace) std::fprintf(stderr, "open(%s, %#x) = %d\n", S(c, arg32(c, 0)), arg32(c, 1), fd);
+    shim_return(c, result(c, fd));
+}
 void imp_open_UNIX2003(Context& c) { imp_open(c); }
 void imp_close(Context& c) { shim_return(c, result(c, ::close((int)arg32(c, 0)))); }
 void imp_close_UNIX2003(Context& c) { imp_close(c); }

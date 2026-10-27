@@ -154,14 +154,19 @@ Cocoa key handlers (`MacHandleKeyDown` only feeds the debug console); rwlocks th
 another thread may unlock.
 
 Not done yet: Bink videos (stubbed, so FMVs are skipped), game pads, mouse capture
-(motion comes from `NSEvent` deltas), the video language resolves to "ko", one
+(motion comes from `NSEvent` deltas), one
 texture unit samples a colour texture as depth (Apple's GL warns once; shadows may be
 missing).
+
+The startup videos' "ko" directory is the original Mac build's own behaviour, not a
+port bug: `StartupVideoManager::DetectStartupVideosForLanguage` checks
+`videos\en/Warning_Disclaimer.bik` (a Windows separator) with a plain `open`, which
+fails on any Mac, so it falls back to language 12, whose video directory is "ko".
 
 Unattended runs: `SCIMITAR_KEYS="2000:36,2600:36,3200:36,3800:36"` (frame:keycode[:hold])
 presses Return through the menus, `SCIMITAR_EXIT_FRAME`, `SCIMITAR_SCREENSHOT=dir`
 (+`SCIMITAR_SCREENSHOT_EVERY`), `SCIMITAR_SAVE_DIR`; traces: `SCIMITAR_TRACE_GL`,
-`SCIMITAR_TRACE_GL_FRAME=N`, `SCIMITAR_TRACE_INPUT`, `SCIMITAR_TRACE_THREADS`,
+`SCIMITAR_TRACE_GL_FRAME=N`, `SCIMITAR_TRACE_INPUT`, `SCIMITAR_TRACE_FILES`, `SCIMITAR_TRACE_THREADS`,
 `SCIMITAR_TRACE_ALLOCS`, `SCIMITAR_TRACE_OBJC`.
 
 ## Open questions
