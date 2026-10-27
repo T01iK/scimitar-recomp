@@ -86,8 +86,13 @@ propagate as on x86 (ARM's default NaN is positive), float-to-int conversions gi
 `0x80000000` instead of saturating, min/max follow x86's operand rule. rcp/rsqrt are
 exact (as in Unicorn); real CPUs return 12-bit approximations. `ldmxcsr` applies the
 rounding mode and flush-to-zero to the host FPU. MMX registers are not supported.
-Not yet: string instructions, `lock`, `rdtsc`, rotates, `shld`/`shrd`, `bswap`,
-`bsr`/`bsf`, `xchg`, `cwde`/`cbw`, 8/16-bit `mul`/`div`.
+
+Also: string instructions (`movs`/`stos`/`lods`/`cmps`/`scas` with `rep`/`repe`/`repne`
+and the direction flag), `lock` forms of `add`/`sub`/`and`/`or`/`xor`/`inc`/`dec`/`xadd`
+and `xchg` with memory as host atomics (sequentially consistent), rotates, `shld`/`shrd`,
+`bswap`, `bsf`/`bsr`, `cwde`/`cbw`/`cdq`/`cwd`, 8/16-bit `mul`/`imul`/`div`/`idiv`,
+`rdtsc` (a 1 GHz counter from host time), `cpuid` (a fixed SSE3-class CPU), and
+`int3`/`hlt`/`ud2` as fatal errors.
 
 ## Results so far
 
@@ -95,10 +100,10 @@ Not yet: string instructions, `lock`, `rdtsc`, rotates, `shld`/`shrd`, `bswap`,
 |---|---|---|
 | `lzo1x_decompress_safe` fixture | 1 / 431 | 286/286 vectors identical to the original x86 |
 | AC2 forge tables, file read and decompression (`tests/forge`) | 93 / 4142, 5 imports | identical to the original x86 on the real `DataMAC.forge`; decompressed data identical to `liblzo2` |
-| AC2 differential test (`tests/difftest`): 1500 game functions chosen by `--difftest-candidates` to cover every instruction kind (about 80 SSE mnemonics, x87 arithmetic, jump tables), generated inputs, 8 cases each; registers, x87 state and writable memory compared | 2320 / 62218 | 8832 of 8832 cases run identical to Unicorn (1282 functions; 218 had no case that ran: inputs faulted or left the closure) |
+| AC2 differential test (`tests/difftest`): 1500 game functions chosen by `--difftest-candidates` to cover every instruction kind (about 80 SSE mnemonics, x87 arithmetic, jump tables, string, locked and bit instructions), generated inputs, 8 cases each; registers, x87 state and writable memory compared | 2283 / 71867 | 8904 of 8904 cases run identical to Unicorn (1277 functions; 223 had no case that ran: inputs faulted or left the closure) |
 
-Whole image (`--coverage`): 207,486 of 208,730 functions (99.4%) translate on their
-own, 95.5% of the 7.89M instructions control flow reaches. The rest is blocked by
-`rdtsc` (427 functions), string instructions (`cld`, 272), code that falls out of
-its symbol (193), `int3` (73) and a few integer instructions. 791 jump tables
+Whole image (`--coverage`): 208,504 of 208,730 functions (99.9%) translate on their
+own, 99.5% of the 7.89M instructions control flow reaches. The rest: 194 functions
+whose code runs past the end of their symbol, 25 that call into the middle of
+something, 4 with MMX (`cvtpi2ps`), 2 with overlapping instructions. 791 jump tables
 resolve; 5,412 other indirect jumps are tail calls through a pointer.

@@ -1,6 +1,9 @@
 #include "scimitar/runtime.h"
 
+#include <mach/mach_time.h>
+
 #include <algorithm>
+#include <cstring>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -58,6 +61,37 @@ void call_indirect(Context& c, uint32_t target) {
 
 namespace {
 FatalHook g_fatal_hook = nullptr;
+}
+
+uint64_t rdtsc() {
+    static mach_timebase_info_data_t tb = [] {
+        mach_timebase_info_data_t t;
+        mach_timebase_info(&t);
+        return t;
+    }();
+    return mach_absolute_time() * tb.numer / tb.denom;
+}
+
+void cpuid(Context& c) {
+    // A Core 2 class CPU: the game needs no more than SSE3 (it uses fisttp
+    // and haddpd but no SSSE3/SSE4).
+    switch (c.eax) {
+    case 0: {
+        c.eax = 1;
+        const char v[] = "GenuineIntel";
+        std::memcpy(&c.ebx, v, 4), std::memcpy(&c.edx, v + 4, 4), std::memcpy(&c.ecx, v + 8, 4);
+        return;
+    }
+    case 1:
+        c.eax = 0x000006fb;  // family 6, model 15, stepping 11
+        c.ebx = 0x00020800;  // 2 logical processors, CLFLUSH line 64 bytes
+        c.ecx = 0x00000001;  // SSE3
+        c.edx = 0x0789fbff;  // FPU..CMOV, MMX, FXSR, SSE, SSE2, TSC, CX8
+        return;
+    default:
+        c.eax = c.ebx = c.ecx = c.edx = 0;
+        return;
+    }
 }
 
 void set_fatal_hook(FatalHook hook) { g_fatal_hook = hook; }

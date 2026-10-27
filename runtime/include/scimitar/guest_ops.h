@@ -39,6 +39,30 @@ inline void wr80(uint8_t* M, uint32_t a, F80 v) {
     std::memcpy(M + a + 8, &v.se, 2);
 }
 
+// Atomic read-modify-write on guest memory (lock prefix, xchg with memory),
+// sequentially consistent like x86 locked operations. Misaligned addresses
+// (which x86 still handles atomically) fall back to plain accesses.
+template <typename T> inline T atomic_rmw(uint8_t* M, uint32_t a, T v, int op) {
+    T* p = reinterpret_cast<T*>(M + a);
+    if (a % sizeof(T) == 0) {
+        switch (op) {
+        case 0: return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST);
+        case 1: return __atomic_fetch_sub(p, v, __ATOMIC_SEQ_CST);
+        case 2: return __atomic_fetch_and(p, v, __ATOMIC_SEQ_CST);
+        case 3: return __atomic_fetch_or(p, v, __ATOMIC_SEQ_CST);
+        case 4: return __atomic_fetch_xor(p, v, __ATOMIC_SEQ_CST);
+        default: return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST);
+        }
+    }
+    T old;
+    std::memcpy(&old, M + a, sizeof(T));
+    T r = op == 0 ? T(old + v) : op == 1 ? T(old - v) : op == 2 ? T(old & v)
+        : op == 3 ? T(old | v) : op == 4 ? T(old ^ v) : v;
+    std::memcpy(M + a, &r, sizeof(T));
+    return old;
+}
+enum : int { kAtomicAdd = 0, kAtomicSub, kAtomicAnd, kAtomicOr, kAtomicXor, kAtomicXchg };
+
 // x86 PF: set when the low byte of the result has an even number of 1 bits.
 inline bool parity(uint32_t v) { return (__builtin_popcount(v & 0xff) & 1) == 0; }
 

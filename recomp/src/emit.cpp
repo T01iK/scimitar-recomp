@@ -233,6 +233,42 @@ void flag_effects(Insn& i) {
     case ZYDIS_MNEMONIC_DEC:
         i.def = ALL & ~CF;  // CF is preserved
         return;
+    case ZYDIS_MNEMONIC_XADD:
+    case ZYDIS_MNEMONIC_BSF:  // only ZF is defined; the rest are undefined
+    case ZYDIS_MNEMONIC_BSR:
+        i.def = ALL;
+        return;
+    case ZYDIS_MNEMONIC_CMPSB: case ZYDIS_MNEMONIC_CMPSW: case ZYDIS_MNEMONIC_SCASB:
+    case ZYDIS_MNEMONIC_SCASW: case ZYDIS_MNEMONIC_SCASD:
+        // With a rep prefix and ecx == 0 nothing is compared.
+        if (i.in.attributes & (ZYDIS_ATTRIB_HAS_REPE | ZYDIS_ATTRIB_HAS_REPNE)) i.may_def = ALL;
+        else i.def = ALL;
+        return;
+    case ZYDIS_MNEMONIC_CMPSD:  // the string form (the SSE form leaves flags alone)
+        if (i.in.operand_count_visible == 0 ||
+            i.ops[0].type != ZYDIS_OPERAND_TYPE_REGISTER ||
+            ZydisRegisterGetClass(i.ops[0].reg.value) != ZYDIS_REGCLASS_XMM) {
+            if (i.in.attributes & (ZYDIS_ATTRIB_HAS_REPE | ZYDIS_ATTRIB_HAS_REPNE)) i.may_def = ALL;
+            else i.def = ALL;
+        }
+        return;
+    case ZYDIS_MNEMONIC_ROL:
+    case ZYDIS_MNEMONIC_ROR:
+        // CF and OF only; a zero count changes nothing.
+        if (i.ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+            if (i.ops[1].imm.value.u & 31) i.def = CF | OF;
+        } else {
+            i.may_def = CF | OF;
+        }
+        return;
+    case ZYDIS_MNEMONIC_SHLD:
+    case ZYDIS_MNEMONIC_SHRD:
+        if (i.ops[2].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+            if (i.ops[2].imm.value.u & 31) i.def = ALL;
+        } else {
+            i.may_def = ALL;
+        }
+        return;
     case ZYDIS_MNEMONIC_SHL:
     case ZYDIS_MNEMONIC_SHR:
     case ZYDIS_MNEMONIC_SAR:
@@ -428,6 +464,82 @@ public:
         if (popping) line(fmt("x87::pop(%s);", F));
     }
 
+
+
+    // ---- string instructions ----
+    // Element size from the mnemonic's last letter (b, w, d).
+    static unsigned string_size(ZydisMnemonic m) {
+        switch (m) {
+        case ZYDIS_MNEMONIC_MOVSB: case ZYDIS_MNEMONIC_STOSB: case ZYDIS_MNEMONIC_LODSB:
+        case ZYDIS_MNEMONIC_CMPSB: case ZYDIS_MNEMONIC_SCASB:
+            return 8;
+        case ZYDIS_MNEMONIC_MOVSW: case ZYDIS_MNEMONIC_STOSW: case ZYDIS_MNEMONIC_LODSW:
+        case ZYDIS_MNEMONIC_CMPSW: case ZYDIS_MNEMONIC_SCASW:
+            return 16;
+        default:
+            return 32;
+        }
+    }
+
+    void string_op(const Insn& i, uint8_t want) {
+        const auto m = i.in.mnemonic;
+        const unsigned w = string_size(m);
+        const char* T = ctype(w);
+        const bool rep = i.in.attributes &
+                         (ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE | ZYDIS_ATTRIB_HAS_REPNE);
+        const bool repe = i.in.attributes & ZYDIS_ATTRIB_HAS_REPE;
+        const bool repne = i.in.attributes & ZYDIS_ATTRIB_HAS_REPNE;
+        const unsigned bytes = w / 8;
+        line(fmt("const uint32_t step = c.df ? 0u - %uu : %uu;", bytes, bytes));
+        std::string body;
+        bool compares = false;
+        switch (m) {
+        case ZYDIS_MNEMONIC_MOVSB: case ZYDIS_MNEMONIC_MOVSW: case ZYDIS_MNEMONIC_MOVSD:
+            body = fmt("wr%u(M, c.edi, rd%u(M, c.esi)); c.esi += step; c.edi += step;", w, w);
+            break;
+        case ZYDIS_MNEMONIC_STOSB: case ZYDIS_MNEMONIC_STOSW: case ZYDIS_MNEMONIC_STOSD:
+            body = fmt("wr%u(M, c.edi, (%s)c.eax); c.edi += step;", w, T);
+            break;
+        case ZYDIS_MNEMONIC_LODSB: case ZYDIS_MNEMONIC_LODSW: case ZYDIS_MNEMONIC_LODSD:
+            body = w == 32 ? "c.eax = rd32(M, c.esi); c.esi += step;"
+                 : fmt("c.eax = (c.eax & ~0x%xu) | rd%u(M, c.esi); c.esi += step;",
+                       w == 8 ? 0xff : 0xffff, w);
+            break;
+        case ZYDIS_MNEMONIC_CMPSB: case ZYDIS_MNEMONIC_CMPSW: case ZYDIS_MNEMONIC_CMPSD:
+            body = fmt("a = rd%u(M, c.esi); b = rd%u(M, c.edi); c.esi += step; c.edi += step;", w, w);
+            compares = true;
+            break;
+        default:  // scas
+            body = fmt("a = (%s)c.eax; b = rd%u(M, c.edi); c.edi += step;", T, w);
+            compares = true;
+            break;
+        }
+        if (compares) {
+            line(fmt("%s a = 0, b = 0, r = 0;", T));
+            body += fmt(" r = (%s)(a - b);", T);
+        }
+        if (!rep) {
+            line(body);
+        } else {
+            // With ecx == 0 nothing runs and the flags keep their values.
+            if (compares) line("bool ran = false;");
+            line("while (c.ecx) {");
+            line("    " + body);
+            line("    c.ecx--;");
+            if (compares) line("    ran = true;");
+            if (repe && compares) line("    if (r != 0) break;");
+            if (repne && compares) line("    if (r == 0) break;");
+            line("}");
+        }
+        if (compares && (want & ALL)) {
+            const char* in = rep ? "    " : "";
+            if (rep) line("if (ran) {");
+            if (want & CF) line(fmt("%scf = a < b;", in));
+            if (want & OF) line(fmt("%sof = (((a ^ b) & (a ^ r)) >> %u) & 1;", in, w - 1));
+            szp(w, want, in);
+            if (rep) line("}");
+        }
+    }
 
     // ---- SSE ----
 
@@ -630,6 +742,16 @@ public:
     void insn(const Insn& i) {
         if (is_x87(i.in.mnemonic)) return x87(i);
         if (is_sse(i.in.mnemonic) && sse(i, (i.def | i.may_def) & i.live_out)) return;
+        switch (i.in.mnemonic) {
+        case ZYDIS_MNEMONIC_MOVSB: case ZYDIS_MNEMONIC_MOVSW: case ZYDIS_MNEMONIC_MOVSD:
+        case ZYDIS_MNEMONIC_STOSB: case ZYDIS_MNEMONIC_STOSW: case ZYDIS_MNEMONIC_STOSD:
+        case ZYDIS_MNEMONIC_LODSB: case ZYDIS_MNEMONIC_LODSW: case ZYDIS_MNEMONIC_LODSD:
+        case ZYDIS_MNEMONIC_CMPSB: case ZYDIS_MNEMONIC_CMPSW: case ZYDIS_MNEMONIC_CMPSD:
+        case ZYDIS_MNEMONIC_SCASB: case ZYDIS_MNEMONIC_SCASW: case ZYDIS_MNEMONIC_SCASD:
+            return string_op(i, (i.def | i.may_def) & i.live_out);
+        default:
+            break;
+        }
         const auto m = i.in.mnemonic;
         const auto* o = i.ops;
         const unsigned n = i.in.operand_count_visible;
@@ -730,11 +852,18 @@ public:
         case ZYDIS_MNEMONIC_CMP: {
             const bool add = m == ZYDIS_MNEMONIC_ADD || m == ZYDIS_MNEMONIC_ADC;
             const bool carry_in = m == ZYDIS_MNEMONIC_ADC || m == ZYDIS_MNEMONIC_SBB;
-            line(fmt("%s a = %s;", T, read(o[0]).c_str()));
+            const bool locked = i.in.attributes & ZYDIS_ATTRIB_HAS_LOCK;
+            if (locked && (carry_in || o[0].type != ZYDIS_OPERAND_TYPE_MEMORY))
+                die("unsupported locked form at %08x: %s", i.addr, i.text.c_str());
             line(fmt("%s b = %s;", T, read(o[1], w).c_str()));
+            if (locked)
+                line(fmt("%s a = atomic_rmw<%s>(M, %s, b, %s);", T, T, ea(o[0]).c_str(),
+                         add ? "kAtomicAdd" : "kAtomicSub"));
+            else
+                line(fmt("%s a = %s;", T, read(o[0]).c_str()));
             line(fmt("uint32_t ci = %s;", carry_in ? "cf" : "0"));
             line(fmt("%s r = (%s)(a %c b %c ci);", T, T, add ? '+' : '-', add ? '+' : '-'));
-            if (m != ZYDIS_MNEMONIC_CMP) line(write(o[0], "r"));
+            if (m != ZYDIS_MNEMONIC_CMP && !locked) line(write(o[0], "r"));
             if (want & CF)
                 line(add ? fmt("cf = (((uint64_t)a + b + ci) >> %u) & 1;", w)
                          : "cf = (uint64_t)a < (uint64_t)b + ci;");
@@ -749,9 +878,17 @@ public:
         case ZYDIS_MNEMONIC_XOR:
         case ZYDIS_MNEMONIC_TEST: {
             const char op = m == ZYDIS_MNEMONIC_OR ? '|' : m == ZYDIS_MNEMONIC_XOR ? '^' : '&';
-            line(fmt("%s r = (%s)(%s %c %s);", T, T, read(o[0]).c_str(), op,
-                     read(o[1], w).c_str()));
-            if (m != ZYDIS_MNEMONIC_TEST) line(write(o[0], "r"));
+            if (i.in.attributes & ZYDIS_ATTRIB_HAS_LOCK) {
+                if (o[0].type != ZYDIS_OPERAND_TYPE_MEMORY) die("locked form at %08x", i.addr);
+                line(fmt("%s b = %s;", T, read(o[1], w).c_str()));
+                line(fmt("%s a = atomic_rmw<%s>(M, %s, b, %s);", T, T, ea(o[0]).c_str(),
+                         op == '|' ? "kAtomicOr" : op == '^' ? "kAtomicXor" : "kAtomicAnd"));
+                line(fmt("%s r = (%s)(a %c b);", T, T, op));
+            } else {
+                line(fmt("%s r = (%s)(%s %c %s);", T, T, read(o[0]).c_str(), op,
+                         read(o[1], w).c_str()));
+                if (m != ZYDIS_MNEMONIC_TEST) line(write(o[0], "r"));
+            }
             if (want & CF) line("cf = false;");
             if (want & OF) line("of = false;");
             szp(w, want);
@@ -760,9 +897,16 @@ public:
         case ZYDIS_MNEMONIC_INC:
         case ZYDIS_MNEMONIC_DEC: {
             const bool inc = m == ZYDIS_MNEMONIC_INC;
-            line(fmt("%s a = %s;", T, read(o[0]).c_str()));
-            line(fmt("%s r = (%s)(a %c 1);", T, T, inc ? '+' : '-'));
-            line(write(o[0], "r"));
+            if (i.in.attributes & ZYDIS_ATTRIB_HAS_LOCK) {
+                if (o[0].type != ZYDIS_OPERAND_TYPE_MEMORY) die("locked form at %08x", i.addr);
+                line(fmt("%s a = atomic_rmw<%s>(M, %s, (%s)1, %s);", T, T, ea(o[0]).c_str(), T,
+                         inc ? "kAtomicAdd" : "kAtomicSub"));
+                line(fmt("%s r = (%s)(a %c 1);", T, T, inc ? '+' : '-'));
+            } else {
+                line(fmt("%s a = %s;", T, read(o[0]).c_str()));
+                line(fmt("%s r = (%s)(a %c 1);", T, T, inc ? '+' : '-'));
+                line(write(o[0], "r"));
+            }
             if (want & OF)
                 line(fmt("of = %s == (%s)0x%xu;", inc ? "r" : "a", T, 1u << (w - 1)));
             szp(w, want);
@@ -779,9 +923,30 @@ public:
         case ZYDIS_MNEMONIC_MUL:
         case ZYDIS_MNEMONIC_IMUL: {
             const bool sgn = m == ZYDIS_MNEMONIC_IMUL;
+            if (n == 1 && w != 32) {
+                // ax = al * src8, or dx:ax = ax * src16.
+                const char* U = w == 8 ? "uint8_t" : "uint16_t";
+                const char* S = w == 8 ? "int8_t" : "int16_t";
+                if (sgn) line(fmt("int32_t p = (int32_t)(%s)c.eax * (int32_t)(%s)%s;", S, S, read(o[0]).c_str()));
+                else line(fmt("int32_t p = (int32_t)((uint32_t)(%s)c.eax * (uint32_t)%s);", U, read(o[0]).c_str()));
+                if (w == 8) {
+                    line("c.eax = (c.eax & ~0xffffu) | ((uint32_t)p & 0xffffu);");
+                    if (want & (CF | OF))
+                        line(sgn ? "cf = of = p != (int32_t)(int8_t)p;" : "cf = of = ((uint32_t)p >> 8 & 0xff) != 0;");
+                } else {
+                    line("c.eax = (c.eax & ~0xffffu) | ((uint32_t)p & 0xffffu);");
+                    line("c.edx = (c.edx & ~0xffffu) | ((uint32_t)p >> 16 & 0xffffu);");
+                    if (want & (CF | OF))
+                        line(sgn ? "cf = of = p != (int32_t)(int16_t)p;" : "cf = of = ((uint32_t)p >> 16) != 0;");
+                }
+                if (want & (ZF | SF | PF)) {
+                    line(fmt("%s r = (%s)p;", U, U));
+                    szp(w, want);
+                }
+                return;
+            }
             if (n == 1) {
-                // edx:eax = eax * src (32-bit operands only).
-                if (w != 32) die("8/16-bit one-operand %s at %08x", sgn ? "imul" : "mul", i.addr);
+                // edx:eax = eax * src.
                 if (sgn) line(fmt("int64_t p = (int64_t)(int32_t)c.eax * (int32_t)%s;",
                                   read(o[0]).c_str()));
                 else line(fmt("uint64_t p = (uint64_t)c.eax * %s;", read(o[0]).c_str()));
@@ -809,9 +974,30 @@ public:
         }
         case ZYDIS_MNEMONIC_DIV:
         case ZYDIS_MNEMONIC_IDIV: {
-            // edx:eax / src -> quotient in eax, remainder in edx (32-bit only).
-            // x86 raises #DE on a zero divisor or an overflowing quotient.
-            if (w != 32) die("8/16-bit division at %08x", i.addr);
+            // edx:eax / src -> quotient in eax, remainder in edx (ax / src8 ->
+            // al, ah; dx:ax / src16 -> ax, dx). x86 raises #DE on a zero divisor
+            // or an overflowing quotient.
+            if (w != 32) {
+                const bool sg = m == ZYDIS_MNEMONIC_IDIV;
+                line(fmt("int32_t d = (int32_t)(%s)%s;", sg ? (w == 8 ? "int8_t" : "int16_t")
+                                                             : (w == 8 ? "uint8_t" : "uint16_t"),
+                         read(o[0]).c_str()));
+                line(fmt("if (d == 0) fatal(\"division by zero at %08x\");", i.addr));
+                if (w == 8)
+                    line(sg ? "int32_t n = (int16_t)c.eax;" : "int32_t n = (int32_t)(c.eax & 0xffffu);");
+                else
+                    line(sg ? "int32_t n = (int32_t)((c.edx & 0xffffu) << 16 | (c.eax & 0xffffu));"
+                            : "int64_t n = (int64_t)((c.edx & 0xffffu) << 16 | (c.eax & 0xffffu));");
+                line("int64_t q = (int64_t)n / d, rm = (int64_t)n % d;");
+                const long lo = sg ? -(1L << (w - 1)) : 0, hi = sg ? (1L << (w - 1)) - 1 : (1L << w) - 1;
+                line(fmt("if (q < %ld || q > %ld) fatal(\"division overflow at %08x\");", lo, hi, i.addr));
+                if (w == 8) line("c.eax = (c.eax & ~0xffffu) | ((uint32_t)q & 0xffu) | ((uint32_t)rm & 0xffu) << 8;");
+                else {
+                    line("c.eax = (c.eax & ~0xffffu) | ((uint32_t)q & 0xffffu);");
+                    line("c.edx = (c.edx & ~0xffffu) | ((uint32_t)rm & 0xffffu);");
+                }
+                return;
+            }
             line(fmt("uint32_t d = %s;", read(o[0]).c_str()));
             line(fmt("if (d == 0) fatal(\"division by zero at %08x\");", i.addr));
             line("uint64_t n = (uint64_t)c.edx << 32 | c.eax;");
@@ -858,6 +1044,122 @@ public:
             line("}");
             return;
         }
+        case ZYDIS_MNEMONIC_CWDE:
+            line("c.eax = (uint32_t)(int32_t)(int16_t)c.eax;");
+            return;
+        case ZYDIS_MNEMONIC_CBW:
+            line("c.eax = (c.eax & ~0xffffu) | (uint16_t)(int16_t)(int8_t)c.eax;");
+            return;
+        case ZYDIS_MNEMONIC_CDQ:
+            line("c.edx = (uint32_t)((int32_t)c.eax >> 31);");
+            return;
+        case ZYDIS_MNEMONIC_CWD:
+            line("c.edx = (c.edx & ~0xffffu) | ((int16_t)c.eax < 0 ? 0xffffu : 0u);");
+            return;
+        case ZYDIS_MNEMONIC_ROL:
+        case ZYDIS_MNEMONIC_ROR: {
+            const bool left = m == ZYDIS_MNEMONIC_ROL;
+            line(fmt("%s a = %s;", T, read(o[0]).c_str()));
+            line(fmt("uint32_t n = (uint32_t)%s & 31;", read(o[1]).c_str()));
+            line("if (n) {");
+            line(fmt("    uint32_t k = n %% %u;", w));
+            line(fmt("    %s r = k ? (%s)(%s) : a;", T, T,
+                     left ? fmt("(uint32_t)a << k | (uint32_t)a >> (%u - k)", w).c_str()
+                          : fmt("(uint32_t)a >> k | (uint32_t)a << (%u - k)", w).c_str()));
+            line("    " + write(o[0], "r"));
+            if (left) {
+                if (want & (CF | OF)) line("    cf = r & 1;");
+                if (want & OF) line(fmt("    of = ((r >> %u) & 1) ^ cf;", w - 1));
+            } else {
+                if (want & CF) line(fmt("    cf = (r >> %u) & 1;", w - 1));
+                if (want & OF) line(fmt("    of = ((r >> %u) ^ (r >> %u)) & 1;", w - 1, w - 2));
+            }
+            line("}");
+            return;
+        }
+        case ZYDIS_MNEMONIC_SHLD:
+        case ZYDIS_MNEMONIC_SHRD: {
+            if (w != 32) die("16-bit %s at %08x", m == ZYDIS_MNEMONIC_SHLD ? "shld" : "shrd", i.addr);
+            const bool left = m == ZYDIS_MNEMONIC_SHLD;
+            line(fmt("uint32_t a = %s, s = %s;", read(o[0]).c_str(), read(o[1]).c_str()));
+            line(fmt("uint32_t n = (uint32_t)%s & 31;", read(o[2]).c_str()));
+            line("if (n) {");
+            line(left ? "    uint32_t r = a << n | s >> (32 - n);" : "    uint32_t r = a >> n | s << (32 - n);");
+            line("    " + write(o[0], "r"));
+            if (want & CF) line(left ? "    cf = (a >> (32 - n)) & 1;" : "    cf = (a >> (n - 1)) & 1;");
+            if (want & OF) line("    of = ((r ^ a) >> 31) & 1;");
+            szp(32, want, "    ");
+            line("}");
+            return;
+        }
+        case ZYDIS_MNEMONIC_XCHG:
+            if (o[0].type == ZYDIS_OPERAND_TYPE_MEMORY || o[1].type == ZYDIS_OPERAND_TYPE_MEMORY) {
+                // xchg with memory is always atomic on x86.
+                const auto& mo = o[0].type == ZYDIS_OPERAND_TYPE_MEMORY ? o[0] : o[1];
+                const auto& ro = o[0].type == ZYDIS_OPERAND_TYPE_MEMORY ? o[1] : o[0];
+                line(fmt("%s old = atomic_rmw<%s>(M, %s, %s, kAtomicXchg);", T, T, ea(mo).c_str(),
+                         read(ro).c_str()));
+                line(write(ro, "old"));
+            } else {
+                line(fmt("%s a = %s, b = %s;", T, read(o[0]).c_str(), read(o[1]).c_str()));
+                line(write(o[0], "b"));
+                line(write(o[1], "a"));
+            }
+            return;
+        case ZYDIS_MNEMONIC_XADD: {
+            const bool locked = i.in.attributes & ZYDIS_ATTRIB_HAS_LOCK;
+            line(fmt("%s b = %s;", T, read(o[1]).c_str()));
+            if (locked) {
+                if (o[0].type != ZYDIS_OPERAND_TYPE_MEMORY) die("locked xadd at %08x", i.addr);
+                line(fmt("%s a = atomic_rmw<%s>(M, %s, b, kAtomicAdd);", T, T, ea(o[0]).c_str()));
+            } else {
+                line(fmt("%s a = %s;", T, read(o[0]).c_str()));
+            }
+            line(fmt("%s r = (%s)(a + b);", T, T));
+            line(write(o[1], "a"));
+            if (!locked) line(write(o[0], "r"));
+            if (want & CF) line(fmt("cf = (((uint64_t)a + b) >> %u) & 1;", w));
+            if (want & OF) line(fmt("of = (((a ^ r) & (b ^ r)) >> %u) & 1;", w - 1));
+            szp(w, want);
+            return;
+        }
+        case ZYDIS_MNEMONIC_BSWAP:
+            line(write(o[0], fmt("__builtin_bswap32(%s)", read(o[0]).c_str())));
+            return;
+        case ZYDIS_MNEMONIC_BSF:
+        case ZYDIS_MNEMONIC_BSR:
+            // A zero source sets ZF and leaves the destination unchanged.
+            line(fmt("%s v = %s;", T, read(o[1]).c_str()));
+            line(fmt("if (v) { %s }", write(o[0], m == ZYDIS_MNEMONIC_BSF
+                                                     ? "(uint32_t)__builtin_ctz(v)"
+                                                     : fmt("%uu - (uint32_t)__builtin_clz((uint32_t)v)",
+                                                           31).c_str()).c_str()));
+            if (want & ZF) line("zf = v == 0;");
+            if (want & (CF | OF | SF | PF)) line("cf = of = sf = pf = false;");
+            return;
+        case ZYDIS_MNEMONIC_RDTSC:
+            line("uint64_t t = rdtsc();");
+            line("c.eax = (uint32_t)t;");
+            line("c.edx = (uint32_t)(t >> 32);");
+            return;
+        case ZYDIS_MNEMONIC_CPUID:
+            line("cpuid(c);");
+            return;
+        case ZYDIS_MNEMONIC_CLD:
+            line("c.df = 0;");
+            return;
+        case ZYDIS_MNEMONIC_STD:
+            line("c.df = 1;");
+            return;
+        case ZYDIS_MNEMONIC_EMMS:
+            return;  // no MMX state is modelled
+        case ZYDIS_MNEMONIC_INT3:
+            line(fmt("fatal(\"int3 (breakpoint) at %08x\");", i.addr));
+            return;
+        case ZYDIS_MNEMONIC_HLT:
+        case ZYDIS_MNEMONIC_UD2:
+            line(fmt("fatal(\"%s at %08x\");", m == ZYDIS_MNEMONIC_HLT ? "hlt" : "ud2", i.addr));
+            return;
         default:
             break;
         }

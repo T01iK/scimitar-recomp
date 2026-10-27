@@ -62,10 +62,30 @@ std::string feature_of(const Insn& i) {
     switch (m) {
     case ZYDIS_MNEMONIC_MUL: case ZYDIS_MNEMONIC_IMUL: case ZYDIS_MNEMONIC_DIV:
     case ZYDIS_MNEMONIC_IDIV:
-        return std::string("muldiv:") + ZydisMnemonicGetString(m);
+        return std::string("muldiv:") + ZydisMnemonicGetString(m) +
+               (i.in.operand_count_visible == 1 && i.ops[0].size < 32 ? "8/16" : "");
+    // Results depend on the host or stop the program: not comparable.
+    case ZYDIS_MNEMONIC_RDTSC: case ZYDIS_MNEMONIC_CPUID: case ZYDIS_MNEMONIC_INT3:
+    case ZYDIS_MNEMONIC_HLT: case ZYDIS_MNEMONIC_UD2:
+        return "nondeterministic";
+    case ZYDIS_MNEMONIC_ROL: case ZYDIS_MNEMONIC_ROR: case ZYDIS_MNEMONIC_SHLD:
+    case ZYDIS_MNEMONIC_SHRD: case ZYDIS_MNEMONIC_CWDE: case ZYDIS_MNEMONIC_CBW:
+    case ZYDIS_MNEMONIC_CDQ: case ZYDIS_MNEMONIC_CWD: case ZYDIS_MNEMONIC_XCHG:
+    case ZYDIS_MNEMONIC_XADD: case ZYDIS_MNEMONIC_BSWAP: case ZYDIS_MNEMONIC_BSF:
+    case ZYDIS_MNEMONIC_BSR: case ZYDIS_MNEMONIC_CLD: case ZYDIS_MNEMONIC_STD:
+    case ZYDIS_MNEMONIC_MOVSB: case ZYDIS_MNEMONIC_MOVSW: case ZYDIS_MNEMONIC_STOSB:
+    case ZYDIS_MNEMONIC_STOSW: case ZYDIS_MNEMONIC_STOSD: case ZYDIS_MNEMONIC_LODSB:
+    case ZYDIS_MNEMONIC_LODSW: case ZYDIS_MNEMONIC_LODSD: case ZYDIS_MNEMONIC_CMPSB:
+    case ZYDIS_MNEMONIC_CMPSW: case ZYDIS_MNEMONIC_SCASB: case ZYDIS_MNEMONIC_SCASW:
+    case ZYDIS_MNEMONIC_SCASD: case ZYDIS_MNEMONIC_MOVSD: case ZYDIS_MNEMONIC_CMPSD:
+        return std::string("int:") + ZydisMnemonicGetString(m) +
+               (i.in.attributes & ZYDIS_ATTRIB_HAS_LOCK ? "-lock" : "") +
+               (i.in.attributes & (ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE |
+                                   ZYDIS_ATTRIB_HAS_REPNE) ? "-rep" : "");
     default:
         break;
     }
+    if (i.in.attributes & ZYDIS_ATTRIB_HAS_LOCK) return std::string("int:lock-") + ZydisMnemonicGetString(m);
     if (m >= ZYDIS_MNEMONIC_CMOVB && m <= ZYDIS_MNEMONIC_CMOVZ) return "cmov";
     return "";
 }
@@ -189,6 +209,7 @@ int difftest_candidates(const Image& image, size_t max, size_t max_closure,
             if (!t.ok) { good = false; break; }
             for (const auto& imp : t.imports)
                 if (!allowed.count(imp)) good = false;
+            if (t.features.count("nondeterministic")) { good = false; break; }
             c.insns += t.insns;
             c.features.insert(t.features.begin(), t.features.end());
             for (uint32_t x : t.callees) work.push_back(x);

@@ -38,6 +38,11 @@ constexpr uint32_t kHostFnStride = 16;
 uint32_t register_host_function(GuestFn fn, const char* name);
 uint32_t host_function_count();
 
+// rdtsc: a 1 GHz time-stamp counter (host monotonic time in nanoseconds).
+uint64_t rdtsc();
+// cpuid: a fixed SSE3-class Intel CPU (leaf in eax, results in eax..edx).
+void cpuid(Context& c);
+
 [[noreturn]] void fatal(const char* fmt, ...);
 
 // Called by `fatal` with the formatted message before it aborts. Test harnesses
