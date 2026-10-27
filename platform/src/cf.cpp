@@ -415,9 +415,12 @@ void imp_CFUserNotificationDisplayAlert(Context& c) {
 // ---- Carbon: FSRef paths and the process bundle ----
 // OSStatus FSPathMakeRef(const UInt8* path, FSRef* ref, Boolean* isDirectory)
 void imp_FSPathMakeRef(Context& c) {
-    const std::string path = (const char*)c.mem->ptr(arg32(c, 0));
+    const std::string path = host_path((const char*)c.mem->ptr(arg32(c, 0)));
     struct stat st;
-    if (::stat(path.c_str(), &st) != 0) return shim_return(c, (uint32_t)-43);  // fnfErr
+    static const bool trace = std::getenv("SCIMITAR_TRACE_FILES") != nullptr;
+    const bool found = ::stat(path.c_str(), &st) == 0;
+    if (trace) std::fprintf(stderr, "FSPathMakeRef(%s) = %d\n", path.c_str(), found ? 0 : -43);
+    if (!found) return shim_return(c, (uint32_t)-43);  // fnfErr
     put_fsref(c, arg32(c, 1), path);
     if (arg32(c, 2)) c.mem->write<uint8_t>(arg32(c, 2), S_ISDIR(st.st_mode) ? 1 : 0);
     shim_return(c, 0);

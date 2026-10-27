@@ -20,7 +20,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
+#include <cmath>
 #include <map>
+#include <string>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -56,6 +59,31 @@ AudioUnit unit(uint32_t h) {
     auto it = g_units.find(h);
     if (it == g_units.end()) fatal("not an AudioUnit handle: %08x", h);
     return it->second;
+}
+
+// SCIMITAR_TRACE_AUDIO=1: every call with its result, the stream formats set
+// and read, and the first render callbacks.
+const bool g_trace = std::getenv("SCIMITAR_TRACE_AUDIO") != nullptr;
+std::string fourcc(uint32_t v) {
+    std::string s;
+    for (int k = 24; k >= 0; k -= 8) {
+        const char ch = (char)(v >> k);
+        s += ch >= 32 && ch < 127 ? ch : '?';
+    }
+    return s;
+}
+void trace_format(const char* what, const void* p, uint32_t size) {
+    if (!g_trace || size < sizeof(AudioStreamBasicDescription)) return;
+    const AudioStreamBasicDescription& f = *(const AudioStreamBasicDescription*)p;
+    std::fprintf(stderr, "audio:   %s: %.0f Hz '%s' flags 0x%x, %u bytes/packet, %u frames/packet, %u bytes/frame, "
+                 "%u channels, %u bits\n", what, f.mSampleRate, fourcc(f.mFormatID).c_str(), (unsigned)f.mFormatFlags,
+                 (unsigned)f.mBytesPerPacket, (unsigned)f.mFramesPerPacket, (unsigned)f.mBytesPerFrame,
+                 (unsigned)f.mChannelsPerFrame, (unsigned)f.mBitsPerChannel);
+}
+// Returns an OSStatus to the guest, traced.
+void done(Context& c, const char* fn, OSStatus r) {
+    if (g_trace) std::fprintf(stderr, "audio: %s -> %d%s\n", fn, (int)r, r ? (" '" + fourcc((uint32_t)r) + "'").c_str() : "");
+    shim_return(c, (uint32_t)r);
 }
 
 // A guest render callback: proc(refCon, ioActionFlags*, const AudioTimeStamp*,
@@ -109,6 +137,21 @@ OSStatus render(void* ref, AudioUnitRenderActionFlags* flags, const AudioTimeSta
     }
     t.c.esp = ((t.stack + (1u << 20)) & ~15u) - 12;
     const OSStatus r = (OSStatus)call_guest(t.c, cb->proc, {cb->refcon, gflags, gts, bus, frames, io ? glist : 0});
+    static std::atomic<uint64_t> calls{0};
+    const uint64_t n = calls++;
+    if (g_trace && (n < 3 || n % 500 == 0)) {
+        // The loudest sample the guest wrote (float samples, as Wwise renders).
+        float peak = 0;
+        for (UInt32 k = 0; io && k < io->mNumberBuffers; k++) {
+            const uint32_t b = glist + 4 + 12 * k;
+            const float* x = (const float*)m.ptr(m.read<uint32_t>(b + 8));
+            for (uint32_t i = 0; i < m.read<uint32_t>(b + 4) / 4; i++) peak = std::max(peak, std::fabs(x[i]));
+        }
+        std::fprintf(stderr, "audio: render #%llu: bus %u, %u frames, %u buffers (%u channels, %u bytes) -> %d, peak %.4f\n",
+                     (unsigned long long)n, (unsigned)bus, (unsigned)frames, io ? (unsigned)io->mNumberBuffers : 0,
+                     io && io->mNumberBuffers ? (unsigned)io->mBuffers[0].mNumberChannels : 0,
+                     io && io->mNumberBuffers ? (unsigned)io->mBuffers[0].mDataByteSize : 0, (int)r, peak);
+    }
     if (flags) *flags = m.read<uint32_t>(gflags);
     if (io)
         for (UInt32 k = 0; k < io->mNumberBuffers; k++) {
@@ -135,7 +178,7 @@ void imp_NewAUGraph(Context& c) {
         g_graphs[g_next] = g;
         c.mem->write<uint32_t>(arg32(c, 0), g_next++);
     }
-    shim_return(c, (uint32_t)r);
+    done(c, "NewAUGraph", (OSStatus)r);
 }
 // OSStatus AUGraphAddNode(AUGraph, const AudioComponentDescription*, AUNode* out)
 void imp_AUGraphAddNode(Context& c) {
@@ -148,19 +191,21 @@ void imp_AUGraphAddNode(Context& c) {
         d.componentSubType = kAudioUnitSubType_RemoteIO;
 #endif
     const OSStatus r = AUGraphAddNode(graph(arg32(c, 0)), &d, &n);
+    if (g_trace) std::fprintf(stderr, "audio:   node '%s' '%s' '%s'\n", fourcc(d.componentType).c_str(),
+                              fourcc(d.componentSubType).c_str(), fourcc(d.componentManufacturer).c_str());
     c.mem->write<uint32_t>(arg32(c, 2), (uint32_t)n);
-    shim_return(c, (uint32_t)r);
+    done(c, "AUGraphAddNode", (OSStatus)r);
 }
-void imp_AUGraphOpen(Context& c) { shim_return(c, (uint32_t)AUGraphOpen(graph(arg32(c, 0)))); }
-void imp_AUGraphClose(Context& c) { shim_return(c, (uint32_t)AUGraphClose(graph(arg32(c, 0)))); }
-void imp_AUGraphInitialize(Context& c) { shim_return(c, (uint32_t)AUGraphInitialize(graph(arg32(c, 0)))); }
-void imp_AUGraphStart(Context& c) { shim_return(c, (uint32_t)AUGraphStart(graph(arg32(c, 0)))); }
-void imp_AUGraphStop(Context& c) { shim_return(c, (uint32_t)AUGraphStop(graph(arg32(c, 0)))); }
+void imp_AUGraphOpen(Context& c) { done(c, "AUGraphOpen", (OSStatus)AUGraphOpen(graph(arg32(c, 0)))); }
+void imp_AUGraphClose(Context& c) { done(c, "AUGraphClose", (OSStatus)AUGraphClose(graph(arg32(c, 0)))); }
+void imp_AUGraphInitialize(Context& c) { done(c, "AUGraphInitialize", (OSStatus)AUGraphInitialize(graph(arg32(c, 0)))); }
+void imp_AUGraphStart(Context& c) { done(c, "AUGraphStart", (OSStatus)AUGraphStart(graph(arg32(c, 0)))); }
+void imp_AUGraphStop(Context& c) { done(c, "AUGraphStop", (OSStatus)AUGraphStop(graph(arg32(c, 0)))); }
 void imp_DisposeAUGraph(Context& c) {
     const OSStatus r = DisposeAUGraph(graph(arg32(c, 0)));
     std::lock_guard<std::mutex> l(g_lock);
     g_graphs.erase(arg32(c, 0));
-    shim_return(c, (uint32_t)r);
+    done(c, "DisposeAUGraph", (OSStatus)r);
 }
 // OSStatus AUGraphNodeInfo(AUGraph, AUNode, AudioComponentDescription* out, AudioUnit* out)
 void imp_AUGraphNodeInfo(Context& c) {
@@ -168,11 +213,11 @@ void imp_AUGraphNodeInfo(Context& c) {
     const OSStatus r = AUGraphNodeInfo(graph(arg32(c, 0)), (AUNode)arg32(c, 1),
                                        arg32(c, 2) ? (AudioComponentDescription*)c.mem->ptr(arg32(c, 2)) : nullptr, &u);
     if (arg32(c, 3)) c.mem->write<uint32_t>(arg32(c, 3), u ? handle_for_unit(u) : 0);
-    shim_return(c, (uint32_t)r);
+    done(c, "AUGraphNodeInfo", (OSStatus)r);
 }
 // OSStatus AUGraphConnectNodeInput(AUGraph, AUNode src, UInt32 srcOut, AUNode dst, UInt32 dstIn)
 void imp_AUGraphConnectNodeInput(Context& c) {
-    shim_return(c, (uint32_t)AUGraphConnectNodeInput(graph(arg32(c, 0)), (AUNode)arg32(c, 1), arg32(c, 2),
+    done(c, "AUGraphConnectNodeInput", (OSStatus)AUGraphConnectNodeInput(graph(arg32(c, 0)), (AUNode)arg32(c, 1), arg32(c, 2),
                                                      (AUNode)arg32(c, 3), arg32(c, 4)));
 }
 // OSStatus AUGraphSetNodeInputCallback(AUGraph, AUNode, UInt32 bus, const AURenderCallbackStruct*)
@@ -184,18 +229,23 @@ void imp_AUGraphSetNodeInputCallback(Context& c) {
         std::lock_guard<std::mutex> l(g_lock);
         g_callbacks.push_back(std::move(cb));
     }
-    shim_return(c, (uint32_t)AUGraphSetNodeInputCallback(graph(arg32(c, 0)), (AUNode)arg32(c, 1), arg32(c, 2), &host));
+    done(c, "AUGraphSetNodeInputCallback", (OSStatus)AUGraphSetNodeInputCallback(graph(arg32(c, 0)), (AUNode)arg32(c, 1), arg32(c, 2), &host));
 }
 
 // OSStatus AudioUnitSetProperty(AudioUnit, AudioUnitPropertyID, scope, element, const void*, UInt32)
 void imp_AudioUnitSetProperty(Context& c) {
     const AudioUnitPropertyID id = arg32(c, 1);
+    if (g_trace) {
+        std::fprintf(stderr, "audio:   set property %u, scope %u, element %u, %u bytes\n", (unsigned)id, arg32(c, 2),
+                     arg32(c, 3), arg32(c, 5));
+        if (id == kAudioUnitProperty_StreamFormat && arg32(c, 4)) trace_format("format set", c.mem->ptr(arg32(c, 4)), arg32(c, 5));
+    }
     if (id == kAudioUnitProperty_SetRenderCallback) fatal("AudioUnitSetProperty: render callback property");
 #if TARGET_OS_IPHONE
     constexpr AudioUnitPropertyID kCurrentDevice = 2000;  // kAudioOutputUnitProperty_CurrentDevice (HAL units)
-    if (id == kCurrentDevice) return shim_return(c, 0);
+    if (id == kCurrentDevice) return done(c, "AudioUnitSetProperty", 0);
 #endif
-    shim_return(c, (uint32_t)AudioUnitSetProperty(unit(arg32(c, 0)), id, arg32(c, 2), arg32(c, 3),
+    done(c, "AudioUnitSetProperty", (OSStatus)AudioUnitSetProperty(unit(arg32(c, 0)), id, arg32(c, 2), arg32(c, 3),
                                                   arg32(c, 4) ? c.mem->ptr(arg32(c, 4)) : nullptr, arg32(c, 5)));
 }
 // OSStatus AudioUnitGetProperty(AudioUnit, AudioUnitPropertyID, scope, element, void*, UInt32* ioSize)
@@ -204,10 +254,15 @@ void imp_AudioUnitGetProperty(Context& c) {
     const OSStatus r = AudioUnitGetProperty(unit(arg32(c, 0)), arg32(c, 1), arg32(c, 2), arg32(c, 3),
                                             c.mem->ptr(arg32(c, 4)), &size);
     c.mem->write<uint32_t>(arg32(c, 5), size);
-    shim_return(c, (uint32_t)r);
+    if (g_trace) {
+        std::fprintf(stderr, "audio:   get property %u, scope %u, element %u, %u bytes\n", arg32(c, 1), arg32(c, 2),
+                     arg32(c, 3), (unsigned)size);
+        if (arg32(c, 1) == kAudioUnitProperty_StreamFormat && !r) trace_format("format read", c.mem->ptr(arg32(c, 4)), size);
+    }
+    done(c, "AudioUnitGetProperty", (OSStatus)r);
 }
-void imp_AudioUnitUninitialize(Context& c) { shim_return(c, (uint32_t)AudioUnitUninitialize(unit(arg32(c, 0)))); }
-void imp_AudioOutputUnitStop(Context& c) { shim_return(c, (uint32_t)AudioOutputUnitStop(unit(arg32(c, 0)))); }
+void imp_AudioUnitUninitialize(Context& c) { done(c, "AudioUnitUninitialize", (OSStatus)AudioUnitUninitialize(unit(arg32(c, 0)))); }
+void imp_AudioOutputUnitStop(Context& c) { done(c, "AudioOutputUnitStop", (OSStatus)AudioOutputUnitStop(unit(arg32(c, 0)))); }
 
 #if TARGET_OS_IPHONE
 // OSStatus AudioObjectGetPropertyDataSize(AudioObjectID, const AudioObjectPropertyAddress*,
@@ -234,6 +289,12 @@ bool device_property(uint32_t object, uint32_t selector, std::vector<uint8_t>* o
         out->assign((const uint8_t*)r, (const uint8_t*)r + sizeof r);
         return true;
     }
+    case 'srnd': {  // preferred channel layout: stereo, as a Mac's built-in output answers
+        // (Wwise sets up its speakers from it, and mixes silence without it)
+        const uint32_t layout[13] = {0 /* use descriptions */, 0, 2, 1 /* left */, 0, 0, 0, 0, 2 /* right */, 0, 0, 0, 0};
+        out->assign((const uint8_t*)layout, (const uint8_t*)layout + sizeof layout);
+        return true;
+    }
     case 'ltnc': case 'saft': return put((uint32_t)0);  // latency, safety offset
     case 'alv?': case 'goin': return put((uint32_t)1);   // alive, running somewhere
     }
@@ -253,21 +314,22 @@ void imp_AudioObjectGetPropertyDataSize(Context& c) {
     std::vector<uint8_t> v;
     if (!device_property(arg32(c, 0), c.mem->read<uint32_t>(arg32(c, 1)), &v)) {
         unknown_property(c, "AudioObjectGetPropertyDataSize");
-        return shim_return(c, (uint32_t)kUnknownProperty);
+        return done(c, "AudioObjectGetPropertyDataSize", (OSStatus)kUnknownProperty);
     }
     c.mem->write<uint32_t>(arg32(c, 4), (uint32_t)v.size());
-    shim_return(c, 0);
+    done(c, "AudioObjectGetPropertyDataSize", 0);
 }
 void imp_AudioObjectGetPropertyData(Context& c) {
+    if (g_trace) std::fprintf(stderr, "audio:   device property '%s'\n", fourcc(c.mem->read<uint32_t>(arg32(c, 1))).c_str());
     std::vector<uint8_t> v;
     if (!device_property(arg32(c, 0), c.mem->read<uint32_t>(arg32(c, 1)), &v)) {
         unknown_property(c, "AudioObjectGetPropertyData");
-        return shim_return(c, (uint32_t)kUnknownProperty);
+        return done(c, "AudioObjectGetPropertyData", (OSStatus)kUnknownProperty);
     }
     const uint32_t size = std::min<uint32_t>((uint32_t)v.size(), c.mem->read<uint32_t>(arg32(c, 4)));
     std::memcpy(c.mem->ptr(arg32(c, 5)), v.data(), size);
     c.mem->write<uint32_t>(arg32(c, 4), size);
-    shim_return(c, 0);
+    done(c, "AudioObjectGetPropertyData", 0);
 }
 
 #else
@@ -278,7 +340,7 @@ void imp_AudioObjectGetPropertyDataSize(Context& c) {
     const OSStatus r = AudioObjectGetPropertyDataSize(arg32(c, 0), (const AudioObjectPropertyAddress*)c.mem->ptr(arg32(c, 1)),
                                                       arg32(c, 2), arg32(c, 3) ? c.mem->ptr(arg32(c, 3)) : nullptr, &size);
     c.mem->write<uint32_t>(arg32(c, 4), size);
-    shim_return(c, (uint32_t)r);
+    done(c, "AudioObjectGetPropertyDataSize", (OSStatus)r);
 }
 // OSStatus AudioObjectGetPropertyData(AudioObjectID, const AudioObjectPropertyAddress*,
 //                                     UInt32 qualifierSize, const void* qualifier, UInt32* ioSize, void* out)
@@ -290,7 +352,13 @@ void imp_AudioObjectGetPropertyData(Context& c) {
     const OSStatus r = AudioObjectGetPropertyData(arg32(c, 0), a, arg32(c, 2), arg32(c, 3) ? c.mem->ptr(arg32(c, 3)) : nullptr,
                                                   &size, c.mem->ptr(arg32(c, 5)));
     c.mem->write<uint32_t>(arg32(c, 4), size);
-    shim_return(c, (uint32_t)r);
+    if (g_trace) {
+        std::fprintf(stderr, "audio:   device %u property '%s' scope '%s': %u bytes:", arg32(c, 0), fourcc(a->mSelector).c_str(),
+                     fourcc(a->mScope).c_str(), (unsigned)size);
+        for (UInt32 k = 0; k < size && k < 64; k += 4) std::fprintf(stderr, " %08x", c.mem->read<uint32_t>(arg32(c, 5) + k));
+        std::fprintf(stderr, "\n");
+    }
+    done(c, "AudioObjectGetPropertyData", (OSStatus)r);
 }
 
 #endif

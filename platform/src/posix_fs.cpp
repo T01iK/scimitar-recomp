@@ -18,6 +18,8 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <string>
+#include <TargetConditionals.h>
 #include <vector>
 
 #include "scimitar/guest_heap.h"
@@ -28,7 +30,8 @@ namespace scimitar::imports {
 
 namespace {
 
-const char* S(Context& c, uint32_t a) { return (const char*)c.mem->ptr(a); }
+// A guest path argument, as the host opens it (host_path).
+std::string S(Context& c, uint32_t a) { return host_path((const char*)c.mem->ptr(a)); }
 
 uint32_t result(Context& c, long r) {
     if (r < 0) set_guest_errno(c, errno);
@@ -88,7 +91,7 @@ void put_stat64(Context& c, uint32_t p, const struct stat& s) {
 template <bool Wide, int (*Fn)(const char*, struct stat*)>
 void stat_path(Context& c) {
     struct stat s;
-    const int r = Fn(S(c, arg32(c, 0)), &s);
+    const int r = Fn(S(c, arg32(c, 0)).c_str(), &s);
     if (r == 0) Wide ? put_stat64(c, arg32(c, 1), s) : put_stat(c, arg32(c, 1), s);
     shim_return(c, result(c, r));
 }
@@ -118,8 +121,8 @@ std::map<uint32_t, Dir> g_dirs;
 // With SCIMITAR_TRACE_FILES, opens are printed with their result.
 void imp_open(Context& c) {
     static const bool trace = std::getenv("SCIMITAR_TRACE_FILES") != nullptr;
-    const int fd = ::open(S(c, arg32(c, 0)), (int)arg32(c, 1), (int)arg32(c, 2));
-    if (trace) std::fprintf(stderr, "open(%s, %#x) = %d\n", S(c, arg32(c, 0)), arg32(c, 1), fd);
+    const int fd = ::open(S(c, arg32(c, 0)).c_str(), (int)arg32(c, 1), (int)arg32(c, 2));
+    if (trace) std::fprintf(stderr, "open(%s, %#x) = %d\n", S(c, arg32(c, 0)).c_str(), arg32(c, 1), fd);
     shim_return(c, result(c, fd));
 }
 void imp_open_UNIX2003(Context& c) { imp_open(c); }
@@ -151,10 +154,10 @@ void imp_fstat(Context& c) { stat_fd<false>(c); }
 void imp_stat_INODE64(Context& c) { stat_path<true, host_stat>(c); }
 void imp_stat64(Context& c) { stat_path<true, host_stat>(c); }
 void imp_fstat_INODE64(Context& c) { stat_fd<true>(c); }
-void imp_mkdir(Context& c) { shim_return(c, result(c, ::mkdir(S(c, arg32(c, 0)), (mode_t)arg32(c, 1)))); }
-void imp_rmdir(Context& c) { shim_return(c, result(c, ::rmdir(S(c, arg32(c, 0))))); }
-void imp_unlink(Context& c) { shim_return(c, result(c, ::unlink(S(c, arg32(c, 0))))); }
-void imp_chmod_UNIX2003(Context& c) { shim_return(c, result(c, ::chmod(S(c, arg32(c, 0)), (mode_t)arg32(c, 1)))); }
+void imp_mkdir(Context& c) { shim_return(c, result(c, ::mkdir(S(c, arg32(c, 0)).c_str(), (mode_t)arg32(c, 1)))); }
+void imp_rmdir(Context& c) { shim_return(c, result(c, ::rmdir(S(c, arg32(c, 0)).c_str()))); }
+void imp_unlink(Context& c) { shim_return(c, result(c, ::unlink(S(c, arg32(c, 0)).c_str()))); }
+void imp_chmod_UNIX2003(Context& c) { shim_return(c, result(c, ::chmod(S(c, arg32(c, 0)).c_str(), (mode_t)arg32(c, 1)))); }
 void imp_fsync(Context& c) { shim_return(c, result(c, ::fsync((int)arg32(c, 0)))); }
 // int ftruncate(int fd, off_t length): off_t is 64 bits
 void imp_ftruncate(Context& c) { shim_return(c, result(c, ::ftruncate((int)arg32(c, 0), (off_t)arg64(c, 1)))); }
@@ -171,17 +174,17 @@ void imp_getcwd(Context& c) {
 // int utime(const char*, const struct utimbuf*): i386 utimbuf is two 32-bit times
 void imp_utime(Context& c) {
     const uint32_t t = arg32(c, 1);
-    if (!t) return shim_return(c, result(c, ::utime(S(c, arg32(c, 0)), nullptr)));
+    if (!t) return shim_return(c, result(c, ::utime(S(c, arg32(c, 0)).c_str(), nullptr)));
     utimbuf u{(time_t)(int32_t)c.mem->read<uint32_t>(t), (time_t)(int32_t)c.mem->read<uint32_t>(t + 4)};
-    shim_return(c, result(c, ::utime(S(c, arg32(c, 0)), &u)));
+    shim_return(c, result(c, ::utime(S(c, arg32(c, 0)).c_str(), &u)));
 }
 // int copyfile(const char* from, const char* to, copyfile_state_t, copyfile_flags_t)
 void imp_copyfile(Context& c) {
-    shim_return(c, result(c, ::copyfile(S(c, arg32(c, 0)), S(c, arg32(c, 1)), nullptr, arg32(c, 3))));
+    shim_return(c, result(c, ::copyfile(S(c, arg32(c, 0)).c_str(), S(c, arg32(c, 1)).c_str(), nullptr, arg32(c, 3))));
 }
 
 void imp_opendir(Context& c) {
-    DIR* d = ::opendir(S(c, arg32(c, 0)));
+    DIR* d = ::opendir(S(c, arg32(c, 0)).c_str());
     if (!d) return shim_return(c, result(c, -1) & 0);
     const uint32_t g = heap::alloc(*c.mem, 16), entry = heap::alloc(*c.mem, 1056);
     std::lock_guard<std::mutex> l(g_lock);
@@ -244,6 +247,51 @@ void imp_closedir(Context& c) {
 void imp_closedir_UNIX2003(Context& c) { imp_closedir(c); }
 
 }  // namespace scimitar::imports
+
+namespace scimitar {
+
+std::string host_path(const char* path) {
+#if TARGET_OS_IPHONE
+    if (!path || !*path || ::access(path, F_OK) == 0) return path ? path : "";
+    static std::mutex lock;
+    static std::map<std::string, std::string> resolved;  // directory listings are slow: once per path
+    std::lock_guard<std::mutex> l(lock);
+    auto it = resolved.find(path);
+    if (it != resolved.end()) return it->second;
+    std::string out = path[0] == '/' ? "/" : "";
+    const char* p = path;
+    bool missing = false;  // a component was not found: the rest stays as written
+    while (*p) {
+        while (*p == '/') p++;
+        const char* e = p;
+        while (*e && *e != '/') e++;
+        if (e == p) break;
+        std::string comp(p, e);
+        if (!missing && comp != "." && comp != "..") {
+            const std::string as_is = out + comp;
+            if (::access(as_is.c_str(), F_OK) != 0) {
+                missing = true;
+                if (DIR* d = ::opendir(out.empty() ? "." : out.c_str())) {
+                    while (dirent* de = ::readdir(d))
+                        if (strcasecmp(de->d_name, comp.c_str()) == 0) {
+                            comp = de->d_name, missing = false;
+                            break;
+                        }
+                    ::closedir(d);
+                }
+            }
+        }
+        out += comp;
+        if (*e) out += '/';
+        p = e;
+    }
+    return resolved[path] = out;
+#else
+    return path ? path : "";
+#endif
+}
+
+}  // namespace scimitar
 
 namespace scimitar {
 namespace {

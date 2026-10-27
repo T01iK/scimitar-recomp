@@ -111,6 +111,8 @@ void imp_FSOpenFork(Context& c) {
     const int perm = (int8_t)(arg32(c, 3) & 0xff);
     const int flags = (perm & 2) ? ((perm & 1) ? O_RDWR : O_WRONLY) : O_RDONLY;  // fsRdPerm 1, fsWrPerm 2
     const int fd = ::open(path.c_str(), flags);
+    static const bool trace = std::getenv("SCIMITAR_TRACE_FILES") != nullptr;
+    if (trace) std::fprintf(stderr, "FSOpenFork(%s, %d) = %d\n", path.c_str(), perm, fd);
     if (fd < 0) return shim_return(c, (uint32_t)(uint16_t)kFnfErr);
     int16_t ref;
     {

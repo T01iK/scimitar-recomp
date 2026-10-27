@@ -50,7 +50,13 @@ uint32_t opened(Context& c, FILE* f) {
 }
 }  // namespace
 
-void imp_fopen(Context& c) { shim_return(c, opened(c, std::fopen(S(c, arg32(c, 0)), S(c, arg32(c, 1))))); }
+// With SCIMITAR_TRACE_FILES, opens are printed with their result.
+void imp_fopen(Context& c) {
+    static const bool trace = std::getenv("SCIMITAR_TRACE_FILES") != nullptr;
+    FILE* f = std::fopen(host_path(S(c, arg32(c, 0))).c_str(), S(c, arg32(c, 1)));
+    if (trace) std::fprintf(stderr, "fopen(%s, %s) = %s\n", S(c, arg32(c, 0)), S(c, arg32(c, 1)), f ? "ok" : "failed");
+    shim_return(c, opened(c, f));
+}
 void imp_fopen_UNIX2003(Context& c) { imp_fopen(c); }
 void imp_fdopen(Context& c) { shim_return(c, opened(c, ::fdopen((int)arg32(c, 0), S(c, arg32(c, 1))))); }
 void imp_fdopen_UNIX2003(Context& c) { imp_fdopen(c); }

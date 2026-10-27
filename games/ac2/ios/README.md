@@ -18,7 +18,14 @@ What differs from the Mac:
   hardware keyboard (UIKey presses, as Mac key codes); a mouse or trackpad on
   iPad (GCMouse, pointer locked). No touch controls yet.
 - **Audio.** No CoreAudio HAL: Wwise's device questions get a fixed 48 kHz
-  stereo device, and its output unit is RemoteIO (`platform/src/audio.cpp`).
+  stereo device (with a Mac's stereo channel layout), and its output unit is
+  RemoteIO (`platform/src/audio.cpp`).
+- **File names.** iOS file systems are case-sensitive and the game names files
+  as on a Mac's disk (`sounddata/mac/` for `sounddata/Mac/`: without the fix,
+  Wwise loads no sounds and mixes silence). Paths that do not exist as written
+  are resolved ignoring case (`host_path`, `platform/src/posix_fs.cpp`).
+  `SCIMITAR_TRACE_FILES=1` logs opens, `SCIMITAR_TRACE_AUDIO=1` the audio calls
+  and the level the game renders.
 - **Display.** The screen's pixels and refresh rate are the one display mode
   set the game sees (`set_host_display`); the picture is letterboxed to the
   mode's aspect. 120 Hz is allowed on iPhone (`CADisableMinimumFrameDurationOnPhone`).
@@ -54,11 +61,36 @@ The Simulator reads the Mac's copy of the game directly. Environment variables
 (`SCIMITAR_KEYS`, `SCIMITAR_PAD`, `SCIMITAR_STATS`, ...) pass the same way, with
 the `SIMCTL_CHILD_` prefix.
 
-Device: `-DCMAKE_OSX_SYSROOT=iphoneos`, a development identity
-(`-DAC2_SIGN_IDENTITY="Apple Development: ..."`), a provisioning profile for the
-bundle ID with the two memory capabilities (`-DAC2_PROFILE=...`), and the
-entitlements from `ac2.entitlements.in` with the team filled in
-(`-DAC2_ENTITLEMENTS=...`). Both capabilities need a paid developer account:
+Device:
+
+1. A provisioning profile for the bundle ID (`local.scimitar.ac2`, or
+   `-DAC2_BUNDLE_ID=...`) with the two memory capabilities. Xcode's automatic
+   signing makes one when it builds any project with that bundle ID, the team,
+   and an entitlements file holding the two keys
+   (`xcodebuild ... -allowProvisioningUpdates -allowProvisioningDeviceRegistration`
+   on a one-file stub app is enough); it lands in
+   `~/Library/Developer/Xcode/UserData/Provisioning Profiles/`.
+2. Build and sign with it:
+
+   ```bash
+   cmake -S . -B build-ios -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
+         -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_BUILD_TYPE=Release \
+         -DAC2_SIGN_IDENTITY="Apple Development: ..." -DAC2_TEAM_ID=<team> -DAC2_PROFILE=<profile>
+   cmake --build build-ios --target ac2 -j10
+   xcrun devicectl device install app --device <udid> build-ios/ac2.app
+   ```
+
+   `AC2_TEAM_ID` fills in `ac2.entitlements.in`.
+3. The game's files, straight into the app's container (repeat runs skip
+   unchanged files):
+
+   ```bash
+   xcrun devicectl device copy to --device <udid> --domain-type appDataContainer \
+         --domain-identifier local.scimitar.ac2 --source ".../Assassin's Creed 2.app" \
+         --destination "Documents/Assassin's Creed 2.app"
+   ```
+
+Both capabilities need a paid developer account:
 
 - `com.apple.developer.kernel.extended-virtual-addressing`: the guest's 4 GB
   address space (`runtime/src/guest_memory.cpp`);

@@ -36,6 +36,12 @@ struct ShimRegistrar {
 
 // The process arguments the game sees (NSProcessInfo arguments): argv[0] and
 // the game's options. Default: just "scimitar_sf".
+// A guest path as the host should open it. The game names files as on a Mac's
+// case-insensitive disk ("sounddata/mac" for "sounddata/Mac"); on iOS, whose
+// file systems are case-sensitive, a path that does not exist as written is
+// resolved one component at a time, ignoring case. Elsewhere: the path as is.
+std::string host_path(const char* path);
+
 void set_process_arguments(const std::vector<std::string>& args);
 const std::vector<std::string>& process_arguments();
 
