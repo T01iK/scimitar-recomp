@@ -221,6 +221,23 @@ a save lets a run load straight into gameplay with the HUD (`/world:` starts hav
 `SCIMITAR_TRACE_GL_FRAME=N`, `SCIMITAR_TRACE_INPUT`, `SCIMITAR_TRACE_FILES`, `SCIMITAR_TRACE_THREADS`,
 `SCIMITAR_TRACE_ALLOCS`, `SCIMITAR_TRACE_OBJC`.
 
+## Performance (2026-10-27)
+
+Florence (`/nobink /world:Firenze`, `SCIMITAR_BENCH=1200-3600`, M1 Pro): about
+30 fps at first, now about 50-55 fps, with steady frame times (p95 within 2 ms of
+p50). The work that got there: guest registers in locals in the generated code
+(`cache_registers` in `emit.cpp`), `-O2` for the generated code, NEON for packed
+SSE, a hash table for indirect calls, a lock-free mutex cache, Apple's
+multithreaded GL engine, and no driver waits for buffer maps, occlusion queries
+or flushes.
+
+The limit now is Apple's OpenGL-over-Metal driver: its thread spends about 20 ms
+a frame on the engine's ~45k GL calls (3,600-4,200 draws). Resolution and quality
+settings barely change that (1280x720 to 2560x1440, low to max: 44-57 fps; shadows
+off helps most). Going much higher (120 fps) needs a different graphics backend: a
+translation of the game's GL usage (ARB programs, FBOs, VBOs, fixed state) to Metal
+with cached pipelines, instead of Apple's general GL driver.
+
 ## Open questions
 
 - AC2 file data starts with a 0 word; `DecompressBuffer` treats it as "nothing to
