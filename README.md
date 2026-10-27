@@ -30,8 +30,8 @@ See [docs/PLAN.md](docs/PLAN.md) for phases and decisions.
 |---|---|
 | `recomp/` | x86 → C++ translator, Mach-O reader, call-closure analyzer |
 | `runtime/` | guest memory, CPU context, call/unwind support |
-| `platform/` | import shims (so far `read`, `lseek`) and game-function overrides |
-| `games/ac2`, `games/acb` | per-game configuration (jump-table hints, overrides) |
+| `platform/` | native implementations of the game's imports (see `platform/README.md`) and the local Orbit replacement |
+| `games/ac2`, `games/acb` | per-game configuration and code: AC2's entry point, overrides and native Cocoa shell |
 | `fixtures/` | small extracted functions with metadata (see `docs/FIXTURES.md`) |
 | `tests/lzo/` | LZO pilot: synthetic test vectors, Unicorn oracle, recompiled test |
 | `tests/forge/` | forge readers on the real archive (needs the game locally) |
@@ -44,3 +44,23 @@ cmake -S . -B build
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+## Running AC2
+
+The port needs your own copy of the game (the Mac 1.0.1 app), FFmpeg for videos
+(`brew install ffmpeg`; optional) and, to build the whole game, a few minutes of
+compile time:
+
+```bash
+cmake -S . -B build -DSCIMITAR_FULL_IMAGE=ON
+cmake --build build --target ac2
+build/ac2                      # the app at ../steam_depot/33362_5/Assassin's Creed 2.app
+build/ac2 "/path/to/Assassin's Creed 2.app"   # or AC2_APP=...
+```
+
+Run it from the repository root. The game starts full screen at the desktop
+resolution (change it in Options → Graphics; `SCIMITAR_WINDOWED=1` keeps a window),
+captures the mouse while active, and plays with keyboard and mouse; Cmd-Q quits.
+Saves go to `~/Library/Application Support/scimitar-recomp/saves` (or
+`$SCIMITAR_SAVE_DIR`), settings to the game's own `Assassin2.ini`. Game pads are not
+supported yet. Switches for testing and tracing are listed in docs/PLAN.md.
