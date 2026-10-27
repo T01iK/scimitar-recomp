@@ -8,6 +8,10 @@
 // GAME.app defaults to ../steam_depot/33362_5/Assassin's Creed 2.app (or
 // $AC2_APP). Imports the platform layer does not implement yet stop the run
 // with their name, caller and a guest backtrace.
+//
+// Game options (-godmode, -world Firenze, ...; docs/AC2_DEV_OPTIONS.md) are
+// parsed with the engine's own InitializeCommandLineOptions, which the retail
+// Mac build has but never calls.
 
 #include <crt_externs.h>
 #include <unistd.h>
@@ -85,6 +89,15 @@ int main(int argc, char** argv) {
                 inits++;
             }
     std::fprintf(stderr, "ac2: %zu static initializers ran\n", inits);
+
+    // The engine's option parser takes the options as one string.
+    constexpr uint32_t kInitializeCommandLineOptions = 0x000f32a0;  // void (char*)
+    if (args.size() > 1) {
+        std::string line;
+        for (size_t k = 1; k < args.size(); k++) line += (k > 1 ? " " : "") + args[k];
+        call_guest(c, kInitializeCommandLineOptions, {guest_string(mem, line)});
+        std::fprintf(stderr, "ac2: game options: %s\n", line.c_str());
+    }
 
     const uint32_t main_fn = img.symbol("_main");
     if (!main_fn) fatal("no _main in %s", binary.c_str());

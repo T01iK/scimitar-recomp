@@ -1,59 +1,66 @@
 # AC2 developer command-line options
 
-The retail AC2 1.0.1 Mac executable still registers the engine's developer
-command-line options: about 190 `scimitar::CommandLineCallback_*` handlers
-(`ProgramOptions`). The port passes its own arguments through to the game, so they
-are given to `build/ac2` directly:
+The retail AC2 1.0.1 Mac executable still contains the engine's developer
+command-line options: 148 options registered by
+`scimitar::InitializeCommandLineOptions` (`0xf32a0`), each with a
+`CommandLineCallback_*` handler. The retail Mac build never calls that function,
+so on a real Mac the options do nothing. The port calls it itself before the
+game's `main` (`games/ac2/main.cpp`), with its arguments joined into one string.
+
+The syntax is the engine's own, Windows style: `/name`, with the parameter after
+`:` and several parameters separated by `,`. A leading `-` is not accepted (the
+option is skipped).
 
 ```bash
-build/ac2 -godmode -NoFogOfWar
-build/ac2 "/path/to/Assassin's Creed 2.app" -godmode
+build/ac2 /godmode /NoFogOfWar
+build/ac2 /nobink /world:Firenze
+build/ac2 "/path/to/Assassin's Creed 2.app" /nobink /world:0x5b29460a
 ```
 
-Most handlers set one field of `scimitar::CommandLineOptions` (the object behind the
-pointer at `0x278f950`), so whether an option does anything depends on whether
-game code reads that field. The findings below come from static analysis
-(handler size, the field each handler writes, the functions that read it). Except
-where noted, none of these has been tried in play yet.
+Most handlers set one field of `scimitar::CommandLineOptions` (the object behind
+the pointer at `0x278f950`), so whether an option does anything depends on whether
+game code reads that field. The table below comes from static analysis (the field
+each handler writes and the functions that read it). Only `/nobink /world:<name>`
+has been tried in play so far: it loads the world directly.
 
 ## Options with code behind them
 
 | Option | Field | Read by | Likely effect |
 |---|---|---|---|
-| `-godmode` | `+0x1d1d` | `ac2::CSrvPlayerHealth` statechart | invincible player |
-| `-NoFogOfWar` | `+0x207c` | `ac2::MapManager::MapManager` | map revealed |
-| `-pausetimeofday` | `+0x203b` | `ac2::TimeOfDayManager` | time of day frozen |
-| `-initialtimeofdaytransition`, `-pausetimeofdaytransition` | | time of day | |
-| `-world 0x<ID> [...]` | `+0x370` (count), entries of 0x208 bytes | `LoadCommandLineWorld` (`0xfb660`) | loads up to 10 worlds through `EngineContext::LoadWorldAsync`, and turns the save system off (`System::SetUseSaveSystem(false)`) |
-| `-worldarea <name>` | per world entry | `LoadCommandLineWorld` | area within the last `-world` |
-| `-mapmenu` | `+0x2048` | `LoadCommandLineWorld` | goes down the command-line world path even without `-world` (also needs `+0x2031`, see below) |
-| `-E3`, `-E3onstage`, `-gamescom` | `+0x2075`, `+0x2077` | about 19 reads for `E3` | trade-show demo modes |
-| `-fullscreen` | `+0x2073` | | |
-| `-shadows`, `-postfx`, `-msaa`, `-lightmode`, `-fardist`, `-loadingrange`, `-layersDepthBias`, `-brightness` | | renderer | rendering parameters |
-| `-skipmips`, `-skipmipscharacter`, `-skipmipsenvironment` | | textures | lower texture mips |
-| `-language`, `-soundlanguage` | | localisation | text or audio language |
-| `-nosound`, `-nobink` | | | no sound, no videos |
-| `-sound*` (about 15: pools, budgets, streamer, thread priorities) | | Wwise setup | sound engine tuning |
-| `-maxthread`, `-heartbeat`, `-quit`, `-autoprofile`, `-profilerout` | | | threads, heartbeat, automatic quit and profiling |
-| `-memlog`, `-memvalidate`, `-meminfodump`, `-memall`, `-memdebugfreequeue*` | | memory manager | memory diagnostics |
-| `-logfastloadobjects`, `-exportfastload`, `-exportchanges`, `-import` | | data tools | |
-| `-orbit_*`, `-uplay_*` | | Orbit / Uplay | unused by the port (Orbit is replaced) |
+| `/godmode` | `+0x1d1d` | `ac2::CSrvPlayerHealth` statechart | invincible player |
+| `/NoFogOfWar` | `+0x207c` | `ac2::MapManager::MapManager` | map revealed |
+| `/pausetimeofday` | `+0x203b` | `ac2::TimeOfDayManager` | time of day frozen |
+| `/initialtimeofdaytransition`, `/pausetimeofdaytransition` | | time of day | |
+| `/world:<name or 0xID>[,...]` | `+0x370` (count), entries of 0x208 bytes | `LoadCommandLineWorld` (`0xfb660`) | loads up to 10 worlds through `EngineContext::LoadWorldAsync`, and turns the save system off (`System::SetUseSaveSystem(false)`) |
+| `/worldarea:<name>` | per world entry | `LoadCommandLineWorld` | area within the last `/world` |
+| `/mapmenu` | `+0x2048` | `LoadCommandLineWorld` | goes down the command-line world path even without `/world` (also needs `+0x2031`, see below) |
+| `/E3`, `/E3onstage`, `/gamescom` | `+0x2075`, `+0x2077` | about 19 reads for `E3` | trade-show demo modes |
+| `/fullscreen` | `+0x2073` | | |
+| `/shadows`, `/postfx`, `/msaa`, `/lightmode`, `/fardist`, `/loadingrange`, `/layersDepthBias`, `/brightness` | | renderer | rendering parameters |
+| `/skipmips`, `/skipmipscharacter`, `/skipmipsenvironment` | | textures | lower texture mips |
+| `/language`, `/soundlanguage` | | localisation | text or audio language |
+| `/nosound`, `/nobink` | | | no sound, no videos |
+| `/sound*` (about 15: pools, budgets, streamer, thread priorities) | | Wwise setup | sound engine tuning |
+| `/maxthread`, `/heartbeat`, `/quit`, `/autoprofile`, `/profilerout` | | | threads, heartbeat, automatic quit and profiling |
+| `/memlog`, `/memvalidate`, `/meminfodump`, `/memall`, `/memdebugfreequeue*` | | memory manager | memory diagnostics |
+| `/logfastloadobjects`, `/exportfastload`, `/exportchanges`, `/import` | | data tools | |
+| `/orbit_*`, `/uplay_*` | | Orbit / Uplay | unused by the port (Orbit is replaced) |
 
-How `-world` works (`LoadCommandLineWorld`, `0xfb660`, called from
+How `/world` works (`LoadCommandLineWorld`, `0xfb660`, called from
 `scimitar::main`):
-- `main` runs the command-line world block only when options field `+0x2031`
-  is set. That field is off by default and set by `-nobink`, `-walkthrough` and
-  `-memstatdatalayers`. Without one of them, `-world` is parsed and ignored, and
-  the normal title and menu flow runs (as `-world Firenze` alone and `-mapmenu`
-  alone did).
-- An entry containing `0x` is a hex object ID (`StringBuilder::StringToID`).
-  Anything else is looked up by name with `GameBootstrap::GetObjectId`.
+- `main` runs the command-line world block only when options field `+0x2031` is
+  set. That field is off by default and set by `/nobink`, `/walkthrough` and
+  `/memstatdatalayers`. Without one of them `/world` is parsed but ignored, and
+  the normal title and menu flow runs.
+- A parameter containing `0x` is a hex object ID (`StringBuilder::StringToID`).
+  Anything else is looked up by name with `GameBootstrap::GetObjectId`, so the
+  names below work as they are.
 - Each world loads through `EngineContext::LoadWorldAsync`, and
-  `LoadWorldCallback` makes it the current game world. With no `-world`, the same
-  path loads `GameBootstrap`'s default world.
+  `LoadWorldCallback` makes it the current game world. With no `/world`, the
+  same path loads `GameBootstrap`'s default world. `/world` also turns saving
+  off.
 
-So: `build/ac2 -nobink -world Firenze` or `build/ac2 -nobink -world 0x5b29460a`
-(not yet confirmed in play).
+Tried: `build/ac2 /nobink /world:Firenze` starts in Florence.
 
 World objects: each `.forge` archive has a root entry named after it, read from the
 archive's file table (`FILEDATA` records, 16-byte FAT entries: 64-bit offset,
@@ -89,10 +96,10 @@ The LGS worlds are the assassin tombs, each in `DataMAC_<name>.forge`.
 ## Stripped options
 
 The handlers of these are empty (`push ebp; mov ebp, esp; leave; ret`), so they do
-nothing in retail: `-flythrough`, `-startpos`, `-startlookat`, `-walkthroughloading`,
-`-walkthroughGPU`, `-walkthroughGPUScreenShot`, `-infinitewalkthroughloadingworlds`,
-`-loadondemand`, `-nodefrag`, `-nooverlappedregions`, `-testgroup`,
-`-customphysmemalloc`, `-restoreoriginalwwisebehavior`.
+nothing in retail: `/flythrough`, `/startpos`, `/startlookat`, `/walkthroughloading`,
+`/walkthroughGPU`, `/walkthroughGPUScreenShot`, `/infinitewalkthroughloadingworlds`,
+`/loadondemand`, `/nodefrag`, `/nooverlappedregions`, `/testgroup`,
+`/customphysmemalloc`, `/restoreoriginalwwisebehavior`.
 
 About 60 others only set a flag (six instructions). Whether that flag is read
 anywhere has been checked only for the ones in the table above.
