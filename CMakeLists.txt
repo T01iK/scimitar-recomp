@@ -239,9 +239,11 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
                    MacScheduleSwitchMode MacSwitchModeIfNeeded MacGetDisplayID)
             list(APPEND AC2_SHELL_OVERRIDES --override _${fn})
         endforeach()
-        # io_kit::Device's vendor, product and name, for the virtual game pad (overrides.cpp).
+        # io_kit::Device's vendor, product and name, for the virtual game pad, and
+        # the platform name the UI gets, for its button art (overrides.cpp).
         list(APPEND AC2_SHELL_OVERRIDES --override __ZNK6io_kit6Device8vendorIdEv
-             --override __ZNK6io_kit6Device9productIdEv --override __ZNK6io_kit6Device7productEv)
+             --override __ZNK6io_kit6Device9productIdEv --override __ZNK6io_kit6Device7productEv
+             --override __ZN8scimitar15GetPlatformNameENS_8PlatformE)
         set(FULL_GEN)
         math(EXPR FULL_LAST "${FULL_PARTS} - 1")
         foreach(k RANGE ${FULL_LAST})

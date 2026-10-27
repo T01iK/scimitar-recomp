@@ -91,6 +91,8 @@ constexpr uint32_t kMacUpdateKeyModifiersState = 0x000ee4a0;  // void (bool ctrl
 constexpr uint32_t kMacHandleKeyDown = 0x000ee530;           // void MacHandleKeyDown(unsigned short)
 constexpr uint32_t kMacHandleKeyUp = 0x000ee490;             // void MacHandleKeyUp(unsigned short)
 constexpr uint32_t kMacSetApplicationActive = 0x000eea50;    // void MacSetApplicationActive(bool)
+constexpr uint32_t kPadManagerSlot = 0x0278f9b0;  // -> the PadManagerNative* global
+constexpr uint32_t kSelectPad = 0x0023f250;       // void PadManagerNative::SelectPad(unsigned long)
 
 struct Shell {
     NSWindow* window = nil;
@@ -114,6 +116,7 @@ struct Shell {
 };
 Shell g;
 std::atomic<uint64_t> g_frames{0};
+bool g_keys_used = false;  // a key or mouse button went down since the last pump (main thread)
 
 // Mac virtual key code -> HID keyboard usage (page 7), 0 for none.
 uint32_t hid_usage(uint16_t key) {
@@ -274,6 +277,7 @@ void press_scripted_keys(Context& c) {
         scimitar::call_guest(c, kMacUpdateKeyModifiersState, {0u, 0u, 0u});
         scimitar::call_guest(c, kMacHandleKeyDown, {(uint32_t)k});
         scimitar::hid_keyboard_event(hid_usage(k), true);
+        g_keys_used = true;
         held.push_back({now + keys[next].hold, k});
     }
     for (size_t i = 0; i < held.size();)
@@ -366,11 +370,19 @@ std::string probe_gamepad() {
 const bool g_probe_set = (scimitar::set_gamepad_probe(probe_gamepad), true);
 
 // Once per frame: the controller's state and the scripted controls to the pad.
-void poll_gamepad() {
+// Returns whether the pad is in use (a button, or a stick or trigger past half).
+bool poll_gamepad() {
     static std::vector<ScriptedPad> script = scripted_pad();
     static size_t next = 0;
     static std::vector<ScriptedPad> held;
     static bool had_controller = false;
+    // SCIMITAR_PAD_KIND=playstation or xbox: the button art, whatever the controller.
+    static const char* forced_kind = [] {
+        const char* k = std::getenv("SCIMITAR_PAD_KIND");
+        if (k) scimitar::set_gamepad_kind(std::strcmp(k, "playstation") == 0 ? scimitar::GamepadKind::PlayStation
+                                                                             : scimitar::GamepadKind::Xbox);
+        return k;
+    }();
     const uint64_t now = g_frames.load();
     scimitar::GamepadState p;
     @autoreleasepool {
@@ -379,6 +391,11 @@ void poll_gamepad() {
             std::fprintf(stderr, "ac2: controller %s\n", pad ? "connected" : "disconnected");
         had_controller = pad != nil;
         if (GCExtendedGamepad* g = pad.extendedGamepad) {
+            // PlayStation controllers get the PS3 button art, all others the Xbox 360 one.
+            const bool playstation = [pad.productCategory containsString:@"DualShock"] ||
+                                     [pad.productCategory containsString:@"DualSense"];
+            if (!forced_kind)
+                scimitar::set_gamepad_kind(playstation ? scimitar::GamepadKind::PlayStation : scimitar::GamepadKind::Xbox);
             using B = scimitar::GamepadState;
             p.left_x = g.leftThumbstick.xAxis.value, p.left_y = g.leftThumbstick.yAxis.value;
             p.right_x = g.rightThumbstick.xAxis.value, p.right_y = g.rightThumbstick.yAxis.value;
@@ -401,6 +418,44 @@ void poll_gamepad() {
         if (held[i].frame <= now) held.erase(held.begin() + i);
         else apply_control(p, held[i++].control);
     scimitar::hid_gamepad_state(p);
+    const auto far = [](float v) { return std::fabs(v) > 0.5f; };
+    return p.buttons || far(p.left_x) || far(p.left_y) || far(p.right_x) || far(p.right_y) || far(p.left_trigger) ||
+           far(p.right_trigger);
+}
+
+// The game reads only its selected input (PadProxyMac: keyboard and mouse
+// profiles in slots 0-4, pads in 5-7, each slot 0x420 bytes from +0x54c: the
+// selected index, then per slot +0x554 the Pad, +0x558 its type, 2 for pads)
+// and selects a pad only from the options or at startup by the name saved in
+// Assassin2.ini. Here the pad is selected from the first frame on when there is
+// one, and whenever it is used; a key or a click goes back to the keyboard
+// profile it replaced.
+void switch_input(Context& c, bool pad_used) {
+    static bool started = false;
+    static uint32_t keyboard_slot = 0;
+    const bool keys_used = g_keys_used;
+    g_keys_used = false;
+    if (g_frames.load() == 0) return;  // the game reads its saved choice before the first frame
+    const scimitar::GuestMemory& m = *c.mem;
+    const uint32_t manager = m.read<uint32_t>(m.read<uint32_t>(kPadManagerSlot));
+    const uint32_t data = manager ? m.read<uint32_t>(manager + 4) : 0;
+    const uint32_t proxy = data ? m.read<uint32_t>(data) : 0;
+    if (!proxy) return;
+    uint32_t pad_slot = 0;
+    for (uint32_t k = 5; k < 8 && !pad_slot; k++)
+        if (m.read<uint32_t>(proxy + 0x554 + 0x420 * k) && m.read<uint32_t>(proxy + 0x558 + 0x420 * k) == 2) pad_slot = k;
+    if (!pad_slot) return;
+    const uint32_t selected = m.read<uint32_t>(proxy + 0x54c);
+    scimitar::set_gamepad_selected(selected == pad_slot);  // also follows choices made in the options
+    uint32_t want = selected;
+    if ((pad_used || !started) && selected != pad_slot) keyboard_slot = selected < 5 ? selected : 0, want = pad_slot;
+    else if (keys_used && !pad_used && selected == pad_slot) want = keyboard_slot;
+    started = true;
+    if (want == selected) return;
+    if (std::getenv("SCIMITAR_TRACE_INPUT"))
+        std::fprintf(stderr, "ac2: input: %s (slot %u)\n", want == pad_slot ? "pad" : "keyboard and mouse", want);
+    scimitar::call_guest(c, kSelectPad, {manager, want});
+    scimitar::set_gamepad_selected(want == pad_slot);
 }
 
 // The original delegate told the game when the application became active or
@@ -445,7 +500,7 @@ void pump(Context& c) {
     update_stats();
     track_activation(c);
     press_scripted_keys(c);
-    poll_gamepad();
+    switch_input(c, poll_gamepad());
     @autoreleasepool {
         apply_window_mode();
         for (;;) {
@@ -469,6 +524,7 @@ void pump(Context& c) {
                 modifiers(c, e);
                 scimitar::call_guest(c, kMacHandleKeyDown, {(uint32_t)e.keyCode});
                 if (!e.ARepeat) scimitar::hid_keyboard_event(hid_usage(e.keyCode), true);
+                g_keys_used = true;
                 if (std::getenv("SCIMITAR_TRACE_INPUT")) std::fprintf(stderr, "ac2: key %u down\n", e.keyCode);
                 to_app = false;  // no system beep for keys the window does not take
                 break;
@@ -512,6 +568,8 @@ void pump(Context& c) {
             case NSEventTypeRightMouseUp:
             case NSEventTypeOtherMouseDown:
             case NSEventTypeOtherMouseUp: {
+                if (t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown || t == NSEventTypeOtherMouseDown)
+                    g_keys_used = true;
                 std::lock_guard<std::mutex> l(g.lock);
                 g.buttons.push_back({(uint32_t)e.buttonNumber, (uint32_t)t});
                 break;
@@ -570,7 +628,9 @@ void f_000fdd70(Context& c) {
         view.submenu = view_menu;
         NSApp.mainMenu = bar;
         [NSApp finishLaunching];
-        [NSApp activateIgnoringOtherApps:YES];
+        // Scripted runs leave the keyboard focus where it is: typing elsewhere
+        // must not land in the game.
+        if (!std::getenv("SCIMITAR_KEYS") && !std::getenv("SCIMITAR_PAD")) [NSApp activateIgnoringOtherApps:YES];
     }
     shim_return(c, 0);
 }

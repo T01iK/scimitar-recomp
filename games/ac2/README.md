@@ -21,16 +21,22 @@ drives the virtual HID pad in `platform/src/iokit.cpp`, polled once per frame. I
 carries the switches for unattended runs (`SCIMITAR_KEYS`, `SCIMITAR_PAD`,
 `SCIMITAR_EXIT_FRAME`, `SCIMITAR_SCREENSHOT`), see docs/PLAN.md.
 
-`overrides.cpp` holds the other replaced functions: Orbit's library loader, and
+`overrides.cpp` holds the other replaced functions: Orbit's library loader;
 `io_kit::Device::vendorId`/`productId`/`product`, which the Mac build never fills in
-(every pad would be a generic one, with no shipped bindings). For the virtual pad they
+(every pad would be a generic one, with no shipped bindings): for the virtual pad they
 report the Xbox 360 controller (vendor 0x045e, product 0x028e), which the game maps
-with its built-in layout (pad type 6), and the controller's name.
+with its built-in layout (pad type 6), and the controller's name; and
+`GetPlatformName`, so that the in-game HUD, whose movies are the consoles' too, draws
+the controller's buttons (the UI's `PLATFORM` variable is "360" or "PS3" for the HUD
+and the memory start screens while the pad is the selected input; the menus keep
+"PC", which keeps Exit to Desktop and the PC options).
 
 Playing with a controller: connect it (USB or Bluetooth) before starting `build/ac2`;
-the game looks for pads once, at startup. In Options, choose the controller (listed by
-its name) as the input device; the game remembers it in `Assassin2.ini`
-(`[Input] SelectedInput=`) and selects it at the next start when it is connected.
-Without the controller connected the keyboard and mouse profile is used. The layout is
-the Xbox 360 one: A legs, X weapon hand, Y head, B empty hand, RT high profile, d-pad,
-both sticks, LB/RB/LT, Start, Back.
+the game looks for pads once, at startup. The shell then makes it the selected input
+from the first frame, and again whenever it is used; a key press or a click goes back
+to the keyboard and mouse profile (the options still list both). The layout is the
+Xbox 360 one: A legs, X weapon hand, Y head, B empty hand, RT high profile, d-pad, both
+sticks, LB/RB/LT, Start, Back. The HUD shows Xbox buttons, or PlayStation ones for a
+DualShock or DualSense (`SCIMITAR_PAD_KIND=playstation` or `xbox` forces either); it
+picks them when a game loads, so after switching between pad and keyboard the prompts
+follow at the next load.

@@ -1,6 +1,9 @@
 // Hand-written replacements for AC2 functions, linked in place of their
 // translations (scimitar-recomp --override SYMBOL). Each keeps the function's
 // guest calling convention.
+#include <cstdio>
+#include <cstdlib>
+
 #include "scimitar/gamepad.h"
 #include "scimitar/orbit.h"
 #include "scimitar/runtime.h"
@@ -67,6 +70,32 @@ void f_0023a740(scimitar::Context& c) {
         c.mem->write<uint32_t>(self + 0x28 + 4 * n, 0);
     }
     scimitar::shim_return(c, self + 0x28);
+}
+
+// const char* GetPlatformName(Platform) at 0x00162920: an entry of the 8-byte
+// name table at 0x01f42500 (0 "360", 1 "PC", 2 "PC_DX10", 3 "PS3", 4 "LRB",
+// 5 "MAC"). FireItem::GetVariable answers the UI's PLATFORM variable with
+// GetPlatformName(1), "PC". The UI movies are the consoles' too: on "360" and
+// "PS3" they draw the controller's buttons, but the menus also drop what
+// consoles lack (Exit to Desktop, ...). So while the pad is the selected input
+// the in-game HUD (MultiComponentShowingFireItem, which asks once, when a game
+// loads) and the memory start screens (MissionActivatorMenu) get "360", or
+// "PS3" for a PlayStation controller; TitleMenu, PauseMenu and the material
+// cache descriptor, the other caller, keep the real answer.
+void f_00162920(scimitar::Context& c) {
+    constexpr uint32_t kNames = 0x01f42500, kFireGetVariableReturn = 0x0168c6ac;
+    constexpr uint32_t kHudVtable = 0x027e99c8, kMissionActivatorMenuVtable = 0x027eb768;  // __ZTV... + 8
+    uint32_t platform = scimitar::arg32(c, 0);
+    if (c.mem->read<uint32_t>(c.esp) == kFireGetVariableReturn) {
+        // FireItem::GetVariable(this, ...) keeps a frame: its `this` is at [ebp + 8].
+        const uint32_t vtable = c.mem->read<uint32_t>(c.mem->read<uint32_t>(c.ebp + 8));
+        if ((vtable == kHudVtable || vtable == kMissionActivatorMenuVtable) && scimitar::gamepad_selected())
+            platform = scimitar::gamepad_kind() == scimitar::GamepadKind::PlayStation ? 3 : 0;
+        if (std::getenv("SCIMITAR_TRACE_INPUT"))
+            std::fprintf(stderr, "ui: PLATFORM for the FireItem with vtable %08x: %s\n", vtable,
+                         (const char*)c.mem->ptr(kNames + 8 * platform));
+    }
+    scimitar::shim_return(c, kNames + 8 * platform);
 }
 
 }  // namespace generated

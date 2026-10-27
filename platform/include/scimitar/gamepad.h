@@ -34,6 +34,14 @@ void hid_gamepad_state(const GamepadState& s);
 // the name it reports.
 uint32_t hid_gamepad_device();
 std::string hid_gamepad_name();
+
+// Which button art the game's UI should show while the pad is the selected
+// input (set by the shell; read by the AC2 override of GetPlatformName).
+enum class GamepadKind : uint32_t { Xbox, PlayStation };
+void set_gamepad_kind(GamepadKind kind);
+GamepadKind gamepad_kind();
+void set_gamepad_selected(bool selected);  // the game reads the pad, not the keyboard and mouse
+bool gamepad_selected();
 constexpr uint16_t kGamepadVendor = 0x045e, kGamepadProduct = 0x028e;  // Microsoft Xbox 360 Controller
 
 }  // namespace scimitar

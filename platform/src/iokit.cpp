@@ -22,6 +22,7 @@
 // That pad type builds a fresh state from the queue every frame, so each time
 // the game drains the pad's queue it gets every element's current value.
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -313,6 +314,15 @@ void hid_gamepad_state(const GamepadState& s) {
     std::lock_guard<std::mutex> l(imports::g_lock);
     imports::g_pad_state = s;
 }
+
+namespace {
+std::atomic<GamepadKind> g_kind{GamepadKind::Xbox};
+std::atomic<bool> g_selected{false};
+}  // namespace
+void set_gamepad_kind(GamepadKind kind) { g_kind = kind; }
+GamepadKind gamepad_kind() { return g_kind; }
+void set_gamepad_selected(bool selected) { g_selected = selected; }
+bool gamepad_selected() { return g_selected; }
 
 uint32_t hid_gamepad_device() {
     std::lock_guard<std::mutex> l(imports::g_lock);

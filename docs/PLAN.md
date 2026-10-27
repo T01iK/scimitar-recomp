@@ -189,11 +189,20 @@ controller's name. Type 6 reads the 360Controller driver's layout (buttons 1 A, 
 3 X, 4 Y, 5 LB, 6 RB, 7/8 stick clicks, 9 Start, 10 Back, 11 Guide, 12-15 d-pad up,
 down, left, right; sticks on X/Y and Rx/Ry, +-32768; triggers on Z/Rz, pressed when
 above 0) into a fresh state every frame, so the virtual queue hands out every element
-on each drain. Checked by scripted pad runs: the title, the main menu by d-pad and
+on each drain. The shell selects the pad (`PadManagerNative::SelectPad`) from the first
+frame when there is one, and whenever it is used; a key or click returns to the keyboard
+profile. Button prompts: the HUD movies are shared with the consoles and pick their art
+from the UI variable `PLATFORM`, which `FireItem::GetVariable` answers with
+`GetPlatformName(1)` = "PC" (generic action icons). Overriding `GetPlatformName` for
+that caller gives the HUD (`MultiComponentShowingFireItem`, asks once per load) and
+`MissionActivatorMenu` "360" (Xbox buttons) or "PS3" (PlayStation buttons) while the pad
+is selected; `TitleMenu` and `PauseMenu` keep "PC", because on console names they drop
+Exit to Desktop. Checked by scripted pad runs: the title, the main menu by d-pad and
 stick (the game switches its prompts to controller buttons), Story Mode, name entry and
 the opening; in Florence (`/nobink /world:Firenze`) the right stick turns the camera,
 the left stick walks Ezio, Start opens the Animus menu, the d-pad moves in it and B
-closes it. Not checked yet: a real controller (only scripted input so far).
+closes it; loading a save, the HUD shows Y/X/B/A, or triangle/square/circle/cross with
+`SCIMITAR_PAD_KIND=playstation`. The owner played with an Xbox controller.
 
 The startup videos' "ko" directory is the original Mac build's own behaviour, not a
 port bug: `StartupVideoManager::DetectStartupVideosForLanguage` checks
@@ -204,9 +213,10 @@ Unattended runs: `SCIMITAR_KEYS="2000:36,2600:36,3200:36,3800:36"` (frame:keycod
 presses Return through the menus; `SCIMITAR_PAD="2600:a,3200:down,7000:lup:600"`
 (frame:control[:hold], controls a b x y lb rb lt rt ls rs start back guide up down
 left right, and lup ldown lleft lright rup rdown rleft rright for the sticks; any value,
-e.g. `1`, gives the game a pad without a controller) does the same with the pad, which
-must be the selected input (`HOME=/tmp/somewhere` with an `Assassin2.ini` there keeps
-the real settings untouched); `SCIMITAR_EXIT_FRAME`, `SCIMITAR_SCREENSHOT=dir`
+e.g. `1`, gives the game a pad without a controller) does the same with the pad;
+scripted runs do not take the keyboard focus. `SCIMITAR_SAVE_DIR` pointing at a copy of
+a save lets a run load straight into gameplay with the HUD (`/world:` starts have none);
+`SCIMITAR_EXIT_FRAME`, `SCIMITAR_SCREENSHOT=dir`
 (+`SCIMITAR_SCREENSHOT_EVERY`), `SCIMITAR_SAVE_DIR`; traces: `SCIMITAR_TRACE_GL`,
 `SCIMITAR_TRACE_GL_FRAME=N`, `SCIMITAR_TRACE_INPUT`, `SCIMITAR_TRACE_FILES`, `SCIMITAR_TRACE_THREADS`,
 `SCIMITAR_TRACE_ALLOCS`, `SCIMITAR_TRACE_OBJC`.
