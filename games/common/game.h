@@ -18,6 +18,8 @@ struct Info {
     // PadProxyMac: the selected slot's index; slots of 0x420 bytes follow
     // with each slot's Pad* at +8 and its type (2 for pads) at +12.
     uint32_t pad_proxy_selected;
+    // Run once the image is loaded, before its static initializers (may be null).
+    void (*start)() = nullptr;
 };
 
 // The game this executable is built for (games/<id>/game.cpp).

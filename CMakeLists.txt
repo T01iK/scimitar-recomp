@@ -369,6 +369,12 @@ if(SCIMITAR_FULL_IMAGE AND APPLE)
     endif()
 endif()
 
+# AC2 with the Windows release's data: the records that differ converted as
+# they load (games/ac2/pc_data.cpp, docs/PC_DATA.md).
+if(TARGET ac2)
+    target_sources(ac2 PRIVATE games/ac2/pc_data.cpp)
+endif()
+
 # Regenerates tests/lzo/vectors from liblzo2 (optional; vectors are committed).
 if(LZO2_LIBRARY AND LZO2_INCLUDE_DIR)
     add_executable(lzo_gen_vectors tests/lzo/gen_vectors.c)

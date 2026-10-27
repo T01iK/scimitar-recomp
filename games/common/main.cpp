@@ -106,6 +106,8 @@ int game::game_main(int argc, char** argv) {
     c.esp = ((stack + kMainStackSize) & ~15u) - 12;
     set_thread_context(&c);
 
+    if (kInfo.start) kInfo.start();
+
     // Static initializers (__DATA,__mod_init_func), in order, as dyld runs them.
     const recomp::Image& img = *image.image;
     size_t inits = 0;

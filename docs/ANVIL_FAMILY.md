@@ -61,9 +61,11 @@ Outside the repository, next to it:
   voice pack, as ACB Mac does); this AC2 PC copy has no Russian, but Chinese, Korean
   and Polish text instead.
 
-So PC data in the Mac engine would at least need D3D9 shaders translated to Metal.
-That only matters for a Windows executable, though (see below): the Mac AC2 and ACB
-already have their own data.
+So PC data in the Mac engine would at least need D3D9 shaders translated. That is
+done for AC2: the Mac executable runs on the Windows release's archives, see
+[PC_DATA.md](PC_DATA.md). It matters little by itself (the Mac AC2 and ACB already
+have their own data), but the shader translation is a first piece of a Windows
+executable's port (below).
 
 ## Executables compared
 

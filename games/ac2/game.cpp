@@ -2,6 +2,10 @@
 // about it (games/common/game.h).
 #include "game.h"
 
+namespace ac2 {
+void install_pc_data_support();  // pc_data.cpp
+}
+
 const game::Info game::kInfo = {
     .id = "ac2",
     .title = "Assassin's Creed II",
@@ -10,4 +14,5 @@ const game::Info game::kInfo = {
     .default_app = "../steam_depot/33362_5/Assassin's Creed 2.app",
     .saves = "saves",
     .pad_proxy_selected = 0x54c,
+    .start = ac2::install_pc_data_support,
 };
