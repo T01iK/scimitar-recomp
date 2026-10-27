@@ -10,6 +10,7 @@ build/scimitar-recomp --bin CODE.bin --addr 0xADDR --name NAME --out OUT.cpp
 # or 0xADDR; a roots file has one per line); --parts N splits the output:
 build/scimitar-recomp --image scimitar_sf --root SYMBOL... [--roots-file FILE] \
     [--override SYMBOL]... [--no-vtables] [--parts N] --out OUT.cpp
+# --weak-imports: a weak stub that calls fatal() for every import (real shims win).
 # Every function of the image (functions that cannot be translated become stubs):
 build/scimitar-recomp --image scimitar_sf --all --parts 64 --out build/gen/full/ac2.cpp
 
@@ -47,8 +48,10 @@ Image-mode output contains translated game code: it goes to `build/gen/`, never 
   function right after a call ends the function quietly; the generated code calls
   `fatal` if execution ever gets there.
 - `discover_functions` (run by every tool) splits a symbol's extent where a direct
-  call lands inside it: code without a symbol, such as stripped static helpers in the
-  statically linked libstdc++ (39 in AC2).
+  call lands inside it, or where code takes the address of a spot its container never
+  reaches that starts with the game's prologue (`push %ebp; mov %esp, %ebp`): code
+  without a symbol, such as stripped static helpers in the statically linked
+  libstdc++ (40 in AC2).
 - `emit.cpp` emits `void f_XXXXXXXX(scimitar::Context& c)` per function:
   - registers in `c`, guest memory via `M = c.mem->base()` and `rd*/wr*`;
   - internal branches as `goto`;
@@ -66,7 +69,11 @@ Image-mode output contains translated game code: it goes to `build/gen/`, never 
 - Each emitted block carries the original instruction as a comment.
 - Image mode follows vtables: when translated code refers to an address inside a
   `__ZTV…` symbol (typically a constructor installing it), every function that
-  vtable points to joins the closure. Those functions may hold code the translator
+  vtable points to joins the closure. Likewise a function whose address the code
+  takes (callbacks, `pthread_once` routines, thread entries). References count when
+  they are absolute, relative to a PIC base (`call next; pop`, in the bundled
+  libstdc++), or through a pointer slot bound to the image's own weak definition (how
+  vtables of inline classes are reached). Those functions may hold code the translator
   does not support yet; they become stubs that call `fatal` if ever executed. Anything
   reachable from the roots through direct calls must translate, or the build fails.
 

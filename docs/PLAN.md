@@ -71,14 +71,20 @@ Rough estimates assume one experienced developer; they are guesses, not measurem
    replacement the game cannot save. The boundary is narrow (22 C functions), and
    `MgOrbitdllGetFakeSession` suggests an offline path worth tracing.
    **Decided:** Orbit is not ported; saves are local (see Decisions).
+   **Done** (2026-10-28): `platform/src/orbit.cpp` implements the 22 functions
+   (offline session, saves as files), installed by an override of
+   `LibraryLoader::PrivLoadLibrary`. `tests/saves` runs the game's own
+   `scimitar::OrbitClient` code (Initialize, IsOrbitReady, Setup, SaveGameWrite/Read/
+   Delete) recompiled against it: the game starts offline instead of quitting with
+   "launcher not found", and what it saves reads back identically.
 
 ### Revised risk order
 Highest first, by how much each blocks the path to the main menu:
 1. Translator coverage for the full image (switch tables from risk 3, then x87 float
    returns and SSE, see the census below): blocks phase 2. Virtual tail calls,
    `cmov`, `mul`/`imul` and `div`/`idiv` are done.
-2. Local saves in place of Orbit (risk 6): small to write, but it blocks a playable
-   game, and the game must accept an offline session for saving to work.
+2. ~~Local saves in place of Orbit (risk 6)~~: done, the game's own save code works
+   offline against local files.
 3. Memory ordering (risk 5): unknown until the game runs threaded.
 4. Shaders from `.forge` data (rest of risk 1).
 5. Exceptions (risk 2) and build size (risk 4): low.

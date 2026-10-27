@@ -5,6 +5,8 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <string>
 
 #include "scimitar/imports.h"
 
@@ -24,15 +26,22 @@ void trace(const char* fmt, ...) {
     import_trace().emplace_back(buf);
 }
 
-const ImportShim kShims[] = {
+const ImportShim kPosixIo[] = {
     {"_read$UNIX2003", imports::imp_read_UNIX2003},
     {"_lseek", imports::imp_lseek},
-    {"_memcpy", imports::imp_memcpy},
-    {"_memmove", imports::imp_memmove},
-    {"_free", imports::imp_free},
 };
+SCIMITAR_REGISTER_SHIMS(kPosixIo);
+
+std::map<std::string, const ImportShim*>& registry() {
+    static std::map<std::string, const ImportShim*> r;
+    return r;
+}
 
 }  // namespace
+
+ShimRegistrar::ShimRegistrar(const ImportShim* shims, size_t count) {
+    for (size_t k = 0; k < count; k++) registry()[shims[k].dyld_name] = &shims[k];
+}
 
 void set_import_trace(bool on) { g_trace = on; }
 bool import_trace_enabled() { return g_trace; }
@@ -43,9 +52,8 @@ std::vector<std::string>& import_trace() {
 }
 
 const ImportShim* find_import_shim(const std::string& dyld_name) {
-    for (const ImportShim& s : kShims)
-        if (dyld_name == s.dyld_name) return &s;
-    return nullptr;
+    auto it = registry().find(dyld_name);
+    return it == registry().end() ? nullptr : it->second;
 }
 
 namespace imports {

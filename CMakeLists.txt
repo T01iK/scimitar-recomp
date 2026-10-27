@@ -73,9 +73,17 @@ if(UNICORN_FOUND)
     add_test(NAME x87 COMMAND x87_test)
 endif()
 
-add_library(scimitar_platform STATIC platform/src/posix_io.cpp platform/src/libc_mem.cpp)
+add_library(scimitar_platform STATIC platform/src/posix_io.cpp platform/src/libc_mem.cpp
+            platform/src/guest_heap.cpp platform/src/libc_string.cpp platform/src/libc_printf.cpp
+            platform/src/pthread.cpp platform/src/mach_sync.cpp platform/src/libc_misc.cpp
+            platform/src/objc.cpp platform/src/orbit.cpp)
 target_include_directories(scimitar_platform PUBLIC platform/include)
 target_link_libraries(scimitar_platform PUBLIC scimitar_runtime)
+
+# The local replacement for the Orbit launcher library (saves), as the game drives it.
+add_executable(orbit_test tests/orbit/orbit_test.cpp)
+target_link_libraries(orbit_test PRIVATE scimitar_platform)
+add_test(NAME orbit COMMAND orbit_test)
 
 # Risk check: legacy OpenGL on this Mac must accept the game's ARB assembly programs.
 if(APPLE)
@@ -120,6 +128,34 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
         target_link_libraries(forge_test PRIVATE ${LZO2_LIBRARY})
     endif()
     add_test(NAME forge COMMAND forge_test "${AC2_APP}")
+
+    # Saves through the game's own OrbitClient code with the local Orbit
+    # replacement (games/ac2/overrides.cpp replaces the launcher library loader).
+    set(SAVES_GEN ${CMAKE_BINARY_DIR}/gen/saves.cpp)
+    add_custom_command(
+        OUTPUT ${SAVES_GEN}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen
+        COMMAND scimitar-recomp --image "${AC2_BINARY}" --weak-imports
+                --root __GLOBAL__I__ZN8scimitar11OrbitClient11ms_InstanceE
+                --root __GLOBAL__I__ZN2mg11orbitclient167_GLOBAL__N__Volumes_Work_Projects_AC2_assassin_mac_main_projects_mac_engine_.._.._.._extern_orbit_mac_liborbit_src_mg_orbitclient_OrbitClientBase.cpp_00000000_2A92481D15GetErrLocStringEPKw
+                --root __ZN8scimitar11OrbitClient10InitializeEv
+                --root __ZN8scimitar11OrbitClient11GetInstanceEv
+                --root __ZN8scimitar11OrbitClient12IsOrbitReadyEv
+                --root __ZN8scimitar11OrbitClient5SetupEv
+                --root __ZN8scimitar11OrbitClient13SaveGameWriteEmPhm
+                --root __ZN8scimitar11OrbitClient12SaveGameReadEmRNS_8BigArrayIhNS_21DefaultAllocatorTraitEEE
+                --root __ZN8scimitar11OrbitClient14SaveGameDeleteEm
+                --override __ZN2mg11orbitclient13LibraryLoader15PrivLoadLibraryEv
+                --out ${SAVES_GEN}
+        DEPENDS scimitar-recomp "${AC2_BINARY}"
+        COMMENT "Recompiling the game's save code (OrbitClient)"
+        VERBATIM)
+    add_executable(saves_test tests/saves/saves_test.cpp games/ac2/overrides.cpp ${SAVES_GEN})
+    target_link_libraries(saves_test PRIVATE scimitar_platform)
+    # Shims must win over the generated weak fallbacks.
+    target_link_options(saves_test PRIVATE "LINKER:-force_load,$<TARGET_FILE:scimitar_platform>")
+    set_source_files_properties(${SAVES_GEN} PROPERTIES COMPILE_OPTIONS "-O1")
+    add_test(NAME saves COMMAND saves_test "${AC2_APP}")
 
     # Differential test: game functions chosen by scimitar-analyze (whole
     # closure translatable, only imports with shims) run recompiled and in

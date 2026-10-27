@@ -27,6 +27,21 @@ struct ImportShim {
 // Looks up a shim by its dyld name (e.g. "_lseek"); nullptr if none exists.
 const ImportShim* find_import_shim(const std::string& dyld_name);
 
+// Each shim file registers its table at startup.
+struct ShimRegistrar {
+    ShimRegistrar(const ImportShim* shims, size_t count);
+};
+#define SCIMITAR_REGISTER_SHIMS(table) \
+    static const ::scimitar::ShimRegistrar kShimRegistrar_##table(table, sizeof table / sizeof *table)
+
+// The process arguments the game sees (NSProcessInfo arguments): argv[0] and
+// the game's options. Default: just "scimitar_sf".
+void set_process_arguments(const std::vector<std::string>& args);
+
+// printf-style formatting of a guest format string with arguments from guest
+// va_list `ap` (libc_printf.cpp); the result is UTF-8.
+std::string guest_format(GuestMemory& m, uint32_t fmt, uint32_t ap, bool wide);
+
 // When enabled, every shim call appends a line describing its arguments and
 // result. Tests compare these traces between execution engines.
 void set_import_trace(bool on);

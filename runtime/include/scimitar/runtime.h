@@ -2,6 +2,7 @@
 // Runtime support for generated code: the function registry used by indirect
 // calls, the i386 cdecl helpers used by import shims, and fatal errors.
 #include <cstdint>
+#include <initializer_list>
 
 #include "scimitar/context.h"
 #include "scimitar/guest_ops.h"
@@ -27,6 +28,14 @@ struct FuncRegistrar {
 
 // `call` through a register or memory: the return address is already pushed.
 void call_indirect(Context& c, uint32_t target);
+
+// Calls guest function `fn` (cdecl) from host code that runs on guest thread
+// `c` (an import shim or host function): pushes `args` and a return address
+// below the current stack, runs the function, and returns its eax. Registers
+// other than the callee-saved ones are clobbered, as for any cdecl call.
+uint32_t call_guest(Context& c, uint32_t fn, std::initializer_list<uint32_t> args);
+// A virtual call: `object`'s vtable slot `slot`, with `object` as the first argument.
+uint32_t call_virtual(Context& c, uint32_t object, int slot, std::initializer_list<uint32_t> args);
 
 // Native functions the game can call through pointers (vtables, callbacks).
 // Each gets a guest address in [kHostFnBase, kHostFnBase + kHostFnSpan) and is

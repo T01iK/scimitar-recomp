@@ -395,15 +395,39 @@ DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t en
         if (a < prev_end) fn.errors.push_back(fmt_err("overlapping instructions at %08x", a));
         prev_end = a + i.in.length;
     }
+    // Position-independent code (the bundled libstdc++) addresses data and
+    // functions relative to a PIC base register: count those as references too.
+    std::map<ZydisRegister, uint32_t> pic;
+    for (const auto& [a, i] : fn.insns)
+        if (i.xfer == Xfer::CallNext) {
+            auto it = fn.insns.find(i.target);
+            if (it != fn.insns.end() && it->second.in.mnemonic == ZYDIS_MNEMONIC_POP &&
+                it->second.ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                const ZydisRegister r = reg32(it->second.ops[0].reg.value);
+                if (!pic.count(r)) pic[r] = pic_base(fn, r);
+            }
+        }
+    if (!pic.empty())
+        for (const auto& [a, i] : fn.insns)
+            for (unsigned k = 0; k < i.in.operand_count_visible; k++) {
+                const auto& op = i.ops[k];
+                if (op.type != ZYDIS_OPERAND_TYPE_MEMORY || op.mem.index != ZYDIS_REGISTER_NONE)
+                    continue;
+                auto it = pic.find(reg32(op.mem.base));
+                if (it != pic.end() && it->second)
+                    fn.refs.insert(it->second + static_cast<uint32_t>(op.mem.disp.value));
+            }
     return fn;
 }
 
 size_t discover_functions(Image& image) {
     size_t added = 0;
+    const Section* text = image.text();
     std::vector<uint32_t> todo;
     for (const Function& f : image.functions()) todo.push_back(f.addr);
     while (!todo.empty()) {
         std::vector<uint32_t> targets;
+        std::map<uint32_t, DecodedFunction> decoded;
         for (uint32_t a : todo) {
             const Function* f = image.function_at(a);
             if (!f) continue;
@@ -413,11 +437,33 @@ size_t discover_functions(Image& image) {
                 if (i.in.mnemonic == ZYDIS_MNEMONIC_CALL && i.xfer == Xfer::None && i.target &&
                     !image.stubs().count(i.target))
                     targets.push_back(i.target);
+            // An address taken in code (absolute or PIC-relative) that lies in
+            // __text, outside the code its container reaches, and starts with
+            // the prologue every function of the game has (push %ebp; mov
+            // %esp, %ebp): a function without a symbol that is only called
+            // through a pointer.
+            for (uint32_t r : fn.refs)
+                if (text && r >= text->addr && r + 3 <= text->addr + text->size &&
+                    !image.function_at(r)) {
+                    const uint8_t* b = image.at(r, 3);
+                    if (b && b[0] == 0x55 && b[1] == 0x89 && b[2] == 0xe5)
+                        targets.push_back(r | 0x80000000u);  // marked: check reach
+                }
         }
         todo.clear();
         for (uint32_t t : targets) {
+            const bool by_ref = t & 0x80000000u;
+            t &= 0x7fffffffu;
             const Function* g = image.function_containing(t);
-            if (!g) continue;
+            if (!g || g->addr == t) continue;
+            if (by_ref) {
+                DecodedFunction owner = decode_function(image.at(g->addr, g->end - g->addr),
+                                                        g->addr, g->end, &image);
+                bool covered = false;
+                for (const auto& [ia, i] : owner.insns)
+                    if (t >= ia && t < ia + i.in.length) covered = true;
+                if (covered) continue;
+            }
             const uint32_t owner = g->addr;
             if (image.split_function(t)) {
                 added++;

@@ -5,15 +5,17 @@
 //
 // Image mode (functions from the game executable and everything they call):
 //   scimitar-recomp --image BINARY --root SYMBOL... [--roots-file FILE] [--override SYMBOL]...
-//                   [--no-vtables] [--parts N] --out OUT.cpp
+//                   [--no-vtables] [--weak-imports] [--parts N] --out OUT.cpp
 //   scimitar-recomp --image BINARY --all [--parts N] --out OUT.cpp   (the whole image)
 //
 // Roots are symbols or 0xADDR; a roots file holds one per line ('#' comments).
 // Image mode follows direct calls and tail calls from the roots and translates
 // every function reached, except overrides (provided by hand-written code under
 // the same f_XXXXXXXX name), and, unless --no-vtables, every function in a vtable
-// the translated code refers to. With --parts N the output is split into
-// OUT_0.cpp .. OUT_{N-1}.cpp of about equal size. Calls to external imports become calls to
+// the translated code refers to and every function whose address it takes. With --parts N the output is split into
+// OUT_0.cpp .. OUT_{N-1}.cpp of about equal size. --weak-imports adds a weak
+// stub for every import that calls fatal(); a real shim linked in replaces it
+// (link the platform library with -force_load so the linker sees its shims). Calls to external imports become calls to
 // scimitar::imports::imp_* shims. The output registers every translated
 // function for indirect calls. It contains translated game code: build output
 // only, never commit it.
@@ -68,7 +70,7 @@ static int fixture_mode(const std::string& bin, uint32_t base, const std::string
 
 static int image_mode(const std::string& path, std::vector<std::string> roots,
                       const std::vector<std::string>& overrides, bool follow_vtables,
-                      size_t parts, const std::string& out_path) {
+                      bool weak_imports, size_t parts, const std::string& out_path) {
     Image image(path);
     discover_functions(image);  // code without symbols that direct calls reach
     const bool all = roots.size() == 1 && roots[0] == "--all";
@@ -136,12 +138,27 @@ static int image_mode(const std::string& path, std::vector<std::string> roots,
         // a vtable (typically a constructor installing it), translate every
         // function the vtable points to.
         if (follow_vtables)
-            for (uint32_t ref : fn.refs)
-                for (uint32_t t : image.vtable_functions(ref))
-                    if (!bodies.count(t) && !overridden.count(t)) {
-                        work.push_back(t);
-                        via_vtables.insert(t);
+            for (uint32_t ref : fn.refs) {
+                // Weak definitions (vtables of inline classes...) are reached
+                // through a pointer slot bound to the image's own copy.
+                std::vector<uint32_t> targets{ref};
+                auto slot = image.pointer_slots().find(ref);
+                if (slot != image.pointer_slots().end() && slot->second.internal)
+                    targets.push_back(slot->second.internal);
+                for (uint32_t a : targets) {
+                    for (uint32_t t : image.vtable_functions(a))
+                        if (!bodies.count(t) && !overridden.count(t)) {
+                            work.push_back(t);
+                            via_vtables.insert(t);
+                        }
+                    // A function whose address the code takes (a callback, a
+                    // pthread_once routine, a thread entry) is called indirectly.
+                    if (image.function_at(a) && !bodies.count(a) && !overridden.count(a)) {
+                        work.push_back(a);
+                        via_vtables.insert(a);
                     }
+                }
+            }
     }
 
     // Everything reachable from the roots through direct calls must have
@@ -188,6 +205,14 @@ static int image_mode(const std::string& path, std::vector<std::string> roots,
         out += "namespace scimitar::imports {\n";
         for (const auto& n : imports)
             out += "void " + import_symbol(n) + "(scimitar::Context& c);  // " + n + "\n";
+        if (weak_imports) {
+            // Imports without a shim yet fail loudly if called; a shim linked
+            // in (strong definition) replaces the stub.
+            for (const auto& n : imports)
+                out += "[[gnu::weak]] void " + import_symbol(n) +
+                       "(scimitar::Context& c) { scimitar::fatal(\"import " + n +
+                       " is not implemented (called from %08x)\", c.mem->read<uint32_t>(c.esp)); }\n";
+        }
         out += "}  // namespace scimitar::imports\n\nnamespace generated {\n";
         out += "using namespace scimitar::imports;\n\n";
         for (uint32_t a : declared)
@@ -216,7 +241,7 @@ static int image_mode(const std::string& path, std::vector<std::string> roots,
     }
 
     std::fprintf(stderr, "translated %zu functions (%zu instructions, %d indirect call sites, "
-                         "%zu reached through vtables); imports:",
+                         "%zu reached through vtables or taken addresses); imports:",
                  bodies.size(), insns, indirect_calls, via_vtables.size());
     for (const auto& n : imports) std::fprintf(stderr, " %s", n.c_str());
     std::fprintf(stderr, "\n");
@@ -233,12 +258,16 @@ int main(int argc, char** argv) {
     std::string bin, image, name, out;
     uint32_t addr = 0;
     std::vector<std::string> roots, overrides;
-    bool follow_vtables = true;
+    bool follow_vtables = true, weak_imports = false;
     size_t parts = 1;
     for (int k = 1; k < argc; k++) {
         const std::string a = argv[k];
         if (a == "--no-vtables") {
             follow_vtables = false;
+            continue;
+        }
+        if (a == "--weak-imports") {
+            weak_imports = true;
             continue;
         }
         if (a == "--all") {
@@ -268,6 +297,6 @@ int main(int argc, char** argv) {
     }
     if (out.empty()) usage();
     if (!bin.empty() && addr && !name.empty()) return fixture_mode(bin, addr, name, out);
-    if (!image.empty() && !roots.empty()) return image_mode(image, roots, overrides, follow_vtables, parts, out);
+    if (!image.empty() && !roots.empty()) return image_mode(image, roots, overrides, follow_vtables, weak_imports, parts, out);
     usage();
 }

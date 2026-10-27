@@ -3,7 +3,9 @@
 #include <mach/mach_time.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
+#include <mutex>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -13,45 +15,87 @@ namespace scimitar {
 
 namespace {
 
+// Translated functions register at static initialisation (before any guest
+// thread runs); the table is sorted once, on the first lookup, and only read
+// afterwards. Host functions may be registered at any time from any thread,
+// so they live in a separate fixed table indexed by address.
 std::vector<FuncEntry>& registry() {
     static std::vector<FuncEntry> r;
     return r;
 }
-bool sorted = false;
+std::once_flag g_sorted;
+
+constexpr uint32_t kHostSlots = kHostFnSpan / kHostFnStride;
+FuncEntry g_host[kHostSlots];
+std::atomic<uint32_t> g_host_count{0};
+std::atomic<uint32_t> g_host_published{0};  // entries [0, published) are complete
+std::mutex g_host_lock;
 
 }  // namespace
 
 void register_functions(const FuncEntry* entries, size_t count) {
     registry().insert(registry().end(), entries, entries + count);
-    sorted = false;
 }
 
 const FuncEntry* find_function(uint32_t addr) {
+    if (addr >= kHostFnBase && addr < kHostFnBase + kHostFnSpan) {
+        const uint32_t k = (addr - kHostFnBase) / kHostFnStride;
+        if ((addr - kHostFnBase) % kHostFnStride || k >= g_host_published.load(std::memory_order_acquire))
+            return nullptr;
+        return &g_host[k];
+    }
     auto& r = registry();
-    if (!sorted) {
+    std::call_once(g_sorted, [&] {
         std::sort(r.begin(), r.end(),
                   [](const FuncEntry& a, const FuncEntry& b) { return a.addr < b.addr; });
-        sorted = true;
-    }
+    });
     auto it = std::lower_bound(r.begin(), r.end(), addr,
                                [](const FuncEntry& e, uint32_t a) { return e.addr < a; });
     return it != r.end() && it->addr == addr ? &*it : nullptr;
 }
 
-namespace {
-uint32_t g_host_count = 0;
-}
-
 uint32_t register_host_function(GuestFn fn, const char* name) {
-    const uint32_t addr = kHostFnBase + g_host_count * kHostFnStride;
-    if (g_host_count * kHostFnStride >= kHostFnSpan) fatal("too many host functions");
-    g_host_count++;
-    const FuncEntry e{addr, fn, name};
-    register_functions(&e, 1);
+    std::lock_guard<std::mutex> l(g_host_lock);
+    const uint32_t k = g_host_count.load();
+    if (k >= kHostSlots) fatal("too many host functions");
+    const uint32_t addr = kHostFnBase + k * kHostFnStride;
+    g_host[k] = FuncEntry{addr, fn, name};
+    g_host_count.store(k + 1);
+    g_host_published.store(k + 1, std::memory_order_release);
     return addr;
 }
 
 uint32_t host_function_count() { return g_host_count; }
+
+namespace {
+
+uint32_t call_with(Context& c, uint32_t fn, const uint32_t* args, size_t n) {
+    constexpr uint32_t kReturnToHost = 0xfffffff0;  // never executed: the callee returns to us
+    const FuncEntry* f = find_function(fn);
+    if (!f) fatal("call_guest: %08x is not a recompiled function", fn);
+    const uint32_t esp = c.esp;
+    c.esp -= 4 * (uint32_t)n;
+    for (size_t k = 0; k < n; k++) c.mem->write<uint32_t>(c.esp + 4 * (uint32_t)k, args[k]);
+    c.esp -= 4;
+    c.mem->write<uint32_t>(c.esp, kReturnToHost);
+    f->fn(c);
+    c.esp = esp;  // cdecl: the caller pops the arguments (also covers callee-pops)
+    return c.eax;
+}
+
+}  // namespace
+
+uint32_t call_guest(Context& c, uint32_t fn, std::initializer_list<uint32_t> args) {
+    return call_with(c, fn, args.begin(), args.size());
+}
+
+uint32_t call_virtual(Context& c, uint32_t object, int slot, std::initializer_list<uint32_t> args) {
+    const uint32_t vtable = c.mem->read<uint32_t>(object);
+    const uint32_t fn = c.mem->read<uint32_t>(vtable + 4 * (uint32_t)slot);
+    std::vector<uint32_t> all{object};
+    all.insert(all.end(), args.begin(), args.end());
+    return call_with(c, fn, all.data(), all.size());
+}
 
 void call_indirect(Context& c, uint32_t target) {
     const FuncEntry* f = find_function(target);
