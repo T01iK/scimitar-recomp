@@ -239,10 +239,15 @@ off helps most). Going much higher (120 fps) needs a different graphics backend:
 translation of the game's GL usage (ARB programs, FBOs, VBOs, fixed state) to Metal
 with cached pipelines, instead of Apple's general GL driver.
 
-That backend is designed in [METAL.md](METAL.md). Its first part, the ARB → MSL
-translator, is done: all 24,911 forge programs and the executable's 126 translate,
-and Metal compiles every distinct translation and builds it into a pipeline
-(`tests/metal/arb_msl_test.mm`). The game still renders through GL.
+That backend is designed in [METAL.md](METAL.md), and it runs the game with
+`SCIMITAR_RENDERER=metal`:
+- The ARB → MSL translator handles all 24,911 forge programs and the
+  executable's 126 (`tests/metal/arb_msl_test.mm`).
+- The title screen matches the GL path's, and Florence renders completely.
+- Unoptimized, Florence benchmarks at about 60 fps against GL's 51. The render
+  thread itself is now the limit, more than half of it the game's own code.
+
+GL stays the default until the Metal path has been checked further.
 
 ## Open questions
 

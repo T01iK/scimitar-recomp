@@ -1,0 +1,33 @@
+#pragma once
+// The Metal rendering backend (docs/METAL.md): the game's GL calls on Metal,
+// selected with SCIMITAR_RENDERER=metal. The GL path (platform/src/opengl.cpp)
+// stays the default.
+//
+// The GL import shims forward to the backend (platform/src/metal/shims.h); the
+// shell gives the backend its layer and drives presentation.
+#include <cstdint>
+#include <vector>
+
+#include "scimitar/guest_memory.h"
+
+namespace scimitar::metal {
+
+// SCIMITAR_RENDERER=metal.
+bool requested();
+
+// Shell side. `layer` is a CAMetalLayer*; the backend creates the device and
+// queue and sets the layer up. width/height: the default framebuffer.
+void attach_layer(void* layer, GuestMemory* mem, int width, int height);
+// The game's mode size: the default framebuffer is resized (contents lost).
+void set_default_size(int width, int height);
+// The drawable's pixel size (the view's backing size), applied at the next present.
+void set_drawable_size(int width, int height);
+void set_vsync(bool on);
+// Ends the frame: the default framebuffer drawn into the layer, presented.
+void present();
+// The default framebuffer as RGB rows, bottom row first (screenshots).
+bool read_default(int* width, int* height, std::vector<uint8_t>* rgb);
+// Counts of the frame for SCIMITAR_TRACE_GL (stderr).
+void trace_frame();
+
+}  // namespace scimitar::metal

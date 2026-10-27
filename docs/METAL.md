@@ -1,10 +1,16 @@
 # Metal rendering backend (design)
 
-Status (2026-10-27): milestone 1 is done. The ARB → MSL translator
-(`platform/src/arb_msl.cpp`, `scimitar/arb_msl.h`) translates every program
-the game has, and Metal compiles all of them. Nothing in the game uses it yet:
-the GL path (`platform/src/opengl.cpp`) stays the default until the Metal path
-renders correctly.
+Status (2026-10-27): milestones 1 and 2 are done, and Florence already renders.
+- The ARB → MSL translator (`platform/src/arb_msl.cpp`, `scimitar/arb_msl.h`)
+  translates every program the game has, and Metal compiles all of them.
+- The backend (`platform/src/metal/`) runs the game with
+  `SCIMITAR_RENDERER=metal`. The title screen matches the GL path's, and
+  Florence renders completely (lighting, shadows, characters, post-processing).
+- Unoptimized, it benchmarks at 60-61 fps in Florence against GL's 51
+  (see Milestones).
+
+The GL path (`platform/src/opengl.cpp`) stays the default until the Metal path
+has been checked further (milestone 3).
 
 ## Why
 
@@ -68,12 +74,19 @@ guest GL call ─▶ platform/src/opengl.cpp shim ─▶ GL driver            (d
                                           └────▶ metal::Gl (state, encode) ─▶ Metal
 ```
 
-- **Selection**: `SCIMITAR_RENDERER=metal`. The shims stay where they are.
-  Each shim that matters gets a single branch to the Metal backend's entry,
-  `if (g_metal) return metal::glDrawElements(c);`. That keeps one import table and
-  one place for the guest-pointer rules. The Metal code lives in
-  `platform/src/metal/*.mm`. The shell picks the presentation path (see
-  Presentation) from the same switch.
+- **Selection**: `SCIMITAR_RENDERER=metal`. The recompiled code links its
+  imports directly to the `imp_*` shims, so the switch is inside them. Each GL
+  shim in `opengl.cpp` starts with `METAL(name)`, which forwards to
+  `metal::m_<name>` when the Metal renderer is on. The list of names is one
+  X-macro, `SCIMITAR_METAL_GL` in `platform/src/metal/shims.h`, so every GL
+  import has a Metal twin. The CGL and `gluErrorString` shims are shared.
+- **Code**:
+  - `platform/src/metal/shims.mm`: guest arguments to host values, plus the
+    simple state setters.
+  - `platform/src/metal/backend.{h,mm}`: memory, objects, passes, pipelines,
+    draws, queries and presentation.
+  - The shell (`games/ac2/shell.mm`) picks the presentation path from the same
+    switch (see Presentation).
 - **Threading**: guest GL calls come from whichever thread holds the context:
   the main thread at startup, then the render thread. The backend has no
   locks on its hot path. It asserts that calls stay serialized, as GL's one
@@ -393,19 +406,49 @@ lock-free ring, and a worker thread replays them into the encoder.
      programs and the 126 in the executable translate. All 10,598 distinct
      translations compile, and all of them also build as render pipelines
      (`--pipelines`, 38.5 s).
-2. **Title screen on Metal**:
-   - backend skeleton: switch, device, layer and present pass;
-   - buffers in the guest arena, textures with the formats the title uses;
-   - programs, state and pipelines, framebuffers and passes, draws.
+2. **Title screen on Metal** (done). Everything in this document is in place,
+   except the pipeline archive and the encoding thread.
+   - Title screen: it goes through the same sequence as on GL (gray loading
+     clear, white fade-in, the logo assembling), and the settled screen
+     matches.
+   - Frame numbers differ between runs, because loading runs on other threads
+     and the animation follows the wall clock. Compare states, not frame
+     numbers.
+   - Florence (`/nobink /world:Firenze`, `SCIMITAR_BENCH=1200-3600`, M1 Pro,
+     2560x1440) also renders completely:
 
-   Done when the title screen renders like the GL path's screenshot at frame 300
-   (`/nobink`).
-3. **Florence correct**: queries, shadows, MRT, quads, polygon offset, dynamic
-   textures, pipeline archive. Compare screenshots against the GL path at the
-   same frames.
-4. **Florence fast**: benchmark with `bench.sh`, profile, add the encoding
-   thread if needed, tune rings and passes. Make Metal the default once it is
-   both correct and faster.
+     | | fps | p50 | p95 |
+     |---|---:|---:|---:|
+     | Metal | 59.6-61.3 | 16.2-16.7 ms | 17.5-18.7 ms |
+     | GL | 51.1 | 19.4 ms | 21.3 ms |
+
+   - A Florence frame: ~3,400 draws, ~32 render passes, 6-8 clears, ~30 buffer
+     renames, ~1 command-buffer split (a query polled twice within its frame).
+     About 220 pipelines are built for the whole run.
+   - Simplified for now:
+     - multisampled renderbuffers are single-sampled;
+     - immediate mode and draws without programs are skipped (none seen);
+     - depth texture uploads with data are ignored;
+     - `glReadPixels` reads only 8-bit colour targets;
+     - render targets use shared storage;
+     - depth bias is not calibrated.
+3. **Florence correct**: compare screenshots against the GL path in the same
+   game states (menus, videos, a save loaded, night, interiors), check the
+   shadow bias, and look at a Metal GPU capture for wrong passes.
+4. **Florence fast**: the render thread is now the limit; it is busy all the
+   time.
+   - In a sample, about 54% of it is the game's own recompiled code. The rest
+     is the backend and the Metal driver: draw, constants, encoder calls and
+     Objective-C messaging.
+   - Next steps:
+     - move encoding to a worker thread (see Performance);
+     - set only the state that changed, using dirty bits instead of per-draw
+       pipeline keys;
+     - keep render targets private;
+     - add the pipeline archive.
+   - Make Metal the default once it is correct and faster everywhere.
+   - `SCIMITAR_VSYNC=0` keeps the layer from waiting for the display. The game
+     turns vsync off itself, so it makes no difference in the benchmark.
 
 A useful tool from milestone 2 on is a **frame capture and replay**: dump one
 frame's GL calls plus the buffer, texture and program data they reference. The

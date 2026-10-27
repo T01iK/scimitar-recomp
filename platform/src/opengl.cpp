@@ -26,10 +26,16 @@
 #include "scimitar/guest_heap.h"
 #include "scimitar/imports.h"
 #include "scimitar/runtime.h"
+#include "metal/shims.h"
 
 namespace scimitar::imports {
 
 namespace {
+
+// SCIMITAR_RENDERER=metal: the shims below hand their calls to the Metal backend.
+const bool g_metal = metal::requested();
+#define METAL(N) \
+    if (g_metal) return metal::m_##N(c);
 
 const void* P(Context& c, uint32_t a) { return a ? c.mem->ptr(a) : nullptr; }
 void* W(Context& c, uint32_t a) { return a ? c.mem->ptr(a) : nullptr; }
@@ -71,9 +77,22 @@ const void* PO(Context& c, uint32_t a, GLenum binding) {
 bool g_trace = std::getenv("SCIMITAR_TRACE_GL") != nullptr;
 std::atomic<uint64_t> g_draws{0}, g_clears{0}, g_tex{0}, g_programs{0}, g_program_errors{0}, g_fbo_binds{0};
 // With SCIMITAR_TRACE_GL_FRAME=N every GL call of frame N is printed with its
-// first argument words.
-const uint64_t g_log_frame = std::getenv("SCIMITAR_TRACE_GL_FRAME") ? std::strtoull(std::getenv("SCIMITAR_TRACE_GL_FRAME"), nullptr, 0) : 0;
-std::atomic<bool> g_log{false};
+// first argument words; =A-B prints frames A to B (0: from startup).
+struct LogFrames {
+    uint64_t first = 0, last = 0;
+    bool on = false;
+};
+const LogFrames g_log_frames = [] {
+    LogFrames r;
+    if (const char* s = std::getenv("SCIMITAR_TRACE_GL_FRAME")) {
+        char* end = nullptr;
+        r.first = r.last = std::strtoull(s, &end, 0);
+        if (end && *end == '-') r.last = std::strtoull(end + 1, nullptr, 0);
+        r.on = true;
+    }
+    return r;
+}();
+std::atomic<bool> g_log{g_log_frames.on && g_log_frames.first == 0};
 void log_call(const char* name, Context& c, int nargs) {
     if (!g_log.load(std::memory_order_relaxed)) return;
     std::fprintf(stderr, "  %s(", name + 4);
@@ -243,14 +262,14 @@ template <typename F> void draw_with_shadow_fallback(F draw) {
 
 }  // namespace
 
-#define V0(N) void imp_##N(Context& c) { log_call(__func__, c, 0); N(); shim_return(c, 0); }
-#define V1(N) void imp_##N(Context& c) { log_call(__func__, c, 1); N(arg32(c, 0)); shim_return(c, 0); }
-#define V2(N) void imp_##N(Context& c) { log_call(__func__, c, 2); N(arg32(c, 0), arg32(c, 1)); shim_return(c, 0); }
-#define V3(N) void imp_##N(Context& c) { log_call(__func__, c, 3); N(arg32(c, 0), arg32(c, 1), arg32(c, 2)); shim_return(c, 0); }
-#define V4(N) void imp_##N(Context& c) { log_call(__func__, c, 4); N(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3)); shim_return(c, 0); }
-#define V5(N) void imp_##N(Context& c) { log_call(__func__, c, 5); N(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3), arg32(c, 4)); shim_return(c, 0); }
+#define V0(N) void imp_##N(Context& c) { METAL(N) log_call(__func__, c, 0); N(); shim_return(c, 0); }
+#define V1(N) void imp_##N(Context& c) { METAL(N) log_call(__func__, c, 1); N(arg32(c, 0)); shim_return(c, 0); }
+#define V2(N) void imp_##N(Context& c) { METAL(N) log_call(__func__, c, 2); N(arg32(c, 0), arg32(c, 1)); shim_return(c, 0); }
+#define V3(N) void imp_##N(Context& c) { METAL(N) log_call(__func__, c, 3); N(arg32(c, 0), arg32(c, 1), arg32(c, 2)); shim_return(c, 0); }
+#define V4(N) void imp_##N(Context& c) { METAL(N) log_call(__func__, c, 4); N(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3)); shim_return(c, 0); }
+#define V5(N) void imp_##N(Context& c) { METAL(N) log_call(__func__, c, 5); N(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3), arg32(c, 4)); shim_return(c, 0); }
 // (GLsizei n, GLuint* ids) in or out
-#define VNP(N) void imp_##N(Context& c) { log_call(__func__, c, 2); N((GLsizei)arg32(c, 0), (GLuint*)W(c, arg32(c, 1))); shim_return(c, 0); }
+#define VNP(N) void imp_##N(Context& c) { METAL(N) log_call(__func__, c, 2); N((GLsizei)arg32(c, 0), (GLuint*)W(c, arg32(c, 1))); shim_return(c, 0); }
 
 V1(glBegin)
 V2(glBindRenderbufferEXT)
@@ -272,22 +291,22 @@ VNP(glGenProgramsARB) VNP(glGenQueries) VNP(glGenRenderbuffersEXT) VNP(glGenText
 #undef V5
 #undef VNP
 
-void imp_glBindFramebufferEXT(Context& c) { log_call(__func__, c, 4);
+void imp_glBindFramebufferEXT(Context& c) { METAL(glBindFramebufferEXT) log_call(__func__, c, 4);
     g_fbo_binds++;
     glBindFramebufferEXT(arg32(c, 0), arg32(c, 1));
     shim_return(c, 0);
 }
-void imp_glClear(Context& c) { log_call(__func__, c, 4);
+void imp_glClear(Context& c) { METAL(glClear) log_call(__func__, c, 4);
     g_clears++;
     glClear(arg32(c, 0));
     shim_return(c, 0);
 }
-void imp_glDrawArrays(Context& c) { log_call(__func__, c, 4);
+void imp_glDrawArrays(Context& c) { METAL(glDrawArrays) log_call(__func__, c, 4);
     g_draws++;
     draw_with_shadow_fallback([&] { glDrawArrays(arg32(c, 0), arg32(c, 1), arg32(c, 2)); });
     shim_return(c, 0);
 }
-void imp_glBindBuffer(Context& c) { log_call(__func__, c, 2);
+void imp_glBindBuffer(Context& c) { METAL(glBindBuffer) log_call(__func__, c, 2);
     if (GLuint* slot = buffer_slot(arg32(c, 0))) {
         if (g_filter && *slot == arg32(c, 1)) {
             g_filtered++;
@@ -298,7 +317,7 @@ void imp_glBindBuffer(Context& c) { log_call(__func__, c, 2);
     glBindBuffer(arg32(c, 0), arg32(c, 1));
     shim_return(c, 0);
 }
-void imp_glBindBufferARB(Context& c) { log_call(__func__, c, 2);
+void imp_glBindBufferARB(Context& c) { METAL(glBindBufferARB) log_call(__func__, c, 2);
     if (GLuint* slot = buffer_slot(arg32(c, 0))) {
         if (g_filter && *slot == arg32(c, 1)) {
             g_filtered++;
@@ -310,7 +329,7 @@ void imp_glBindBufferARB(Context& c) { log_call(__func__, c, 2);
     shim_return(c, 0);
 }
 // Deleting a bound buffer unbinds it.
-void imp_glDeleteBuffersARB(Context& c) { log_call(__func__, c, 2);
+void imp_glDeleteBuffersARB(Context& c) { METAL(glDeleteBuffersARB) log_call(__func__, c, 2);
     const GLsizei n = (GLsizei)arg32(c, 0);
     const GLuint* ids = (const GLuint*)W(c, arg32(c, 1));
     for (GLsizei k = 0; k < n && ids; k++) {
@@ -324,22 +343,22 @@ void imp_glDeleteBuffersARB(Context& c) { log_call(__func__, c, 2);
     glDeleteBuffersARB(n, ids);
     shim_return(c, 0);
 }
-void imp_glActiveTexture(Context& c) { log_call(__func__, c, 1);
+void imp_glActiveTexture(Context& c) { METAL(glActiveTexture) log_call(__func__, c, 1);
     g_unit = (arg32(c, 0) - GL_TEXTURE0) & 31;
     glActiveTexture(arg32(c, 0));
     shim_return(c, 0);
 }
-void imp_glBindTexture(Context& c) { log_call(__func__, c, 2);
+void imp_glBindTexture(Context& c) { METAL(glBindTexture) log_call(__func__, c, 2);
     if (arg32(c, 0) == GL_TEXTURE_2D) g_bound[g_unit] = arg32(c, 1);
     glBindTexture(arg32(c, 0), arg32(c, 1));
     shim_return(c, 0);
 }
-void imp_glBindProgramARB(Context& c) { log_call(__func__, c, 2);
+void imp_glBindProgramARB(Context& c) { METAL(glBindProgramARB) log_call(__func__, c, 2);
     if (arg32(c, 0) == GL_FRAGMENT_PROGRAM_ARB) g_fragment_program = arg32(c, 1);
     glBindProgramARB(arg32(c, 0), arg32(c, 1));
     shim_return(c, 0);
 }
-void imp_glViewport(Context& c) {
+void imp_glViewport(Context& c) { METAL(glViewport)
     log_call(__func__, c, 4);
     static std::atomic<int> empty{0};
     if (g_trace && (!arg32(c, 2) || !arg32(c, 3)) && empty++ == 0) {
@@ -349,53 +368,53 @@ void imp_glViewport(Context& c) {
     glViewport(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3));
     shim_return(c, 0);
 }
-void imp_glAlphaFunc(Context& c) { log_call(__func__, c, 2);
+void imp_glAlphaFunc(Context& c) { METAL(glAlphaFunc) log_call(__func__, c, 2);
     if (!same_scalar(1, {arg32(c, 0), arg32(c, 1), 0, 0})) glAlphaFunc(arg32(c, 0), F(c, 1));
     shim_return(c, 0);
 }
-void imp_glBlendFunc(Context& c) { log_call(__func__, c, 2);
+void imp_glBlendFunc(Context& c) { METAL(glBlendFunc) log_call(__func__, c, 2);
     if (!same_scalar(2, {arg32(c, 0), arg32(c, 1), 0, 0})) glBlendFunc(arg32(c, 0), arg32(c, 1));
     shim_return(c, 0);
 }
-void imp_glDepthFunc(Context& c) { log_call(__func__, c, 1);
+void imp_glDepthFunc(Context& c) { METAL(glDepthFunc) log_call(__func__, c, 1);
     if (!same_scalar(3, {arg32(c, 0), 0, 0, 0})) glDepthFunc(arg32(c, 0));
     shim_return(c, 0);
 }
-void imp_glPolygonMode(Context& c) { log_call(__func__, c, 2);
+void imp_glPolygonMode(Context& c) { METAL(glPolygonMode) log_call(__func__, c, 2);
     if (!same_scalar(4, {arg32(c, 0), arg32(c, 1), 0, 0})) glPolygonMode(arg32(c, 0), arg32(c, 1));
     shim_return(c, 0);
 }
-void imp_glStencilMask(Context& c) { log_call(__func__, c, 1);
+void imp_glStencilMask(Context& c) { METAL(glStencilMask) log_call(__func__, c, 1);
     if (!same_scalar(5, {arg32(c, 0), 0, 0, 0})) glStencilMask(arg32(c, 0));
     shim_return(c, 0);
 }
-void imp_glStencilOp(Context& c) { log_call(__func__, c, 3);
+void imp_glStencilOp(Context& c) { METAL(glStencilOp) log_call(__func__, c, 3);
     if (!same_scalar(6, {arg32(c, 0), arg32(c, 1), arg32(c, 2), 0})) glStencilOp(arg32(c, 0), arg32(c, 1), arg32(c, 2));
     shim_return(c, 0);
 }
-void imp_glPopAttrib(Context& c) { log_call(__func__, c, 0);
+void imp_glPopAttrib(Context& c) { METAL(glPopAttrib) log_call(__func__, c, 0);
     glPopAttrib();
     forget_state();
     shim_return(c, 0);
 }
-void imp_glBlendColor(Context& c) { log_call(__func__, c, 4);
+void imp_glBlendColor(Context& c) { METAL(glBlendColor) log_call(__func__, c, 4);
     if (!same_scalar(7, {arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3)})) glBlendColor(F(c, 0), F(c, 1), F(c, 2), F(c, 3));
     shim_return(c, 0);
 }
-void imp_glClearColor(Context& c) { log_call(__func__, c, 4); glClearColor(F(c, 0), F(c, 1), F(c, 2), F(c, 3)); shim_return(c, 0); }
-void imp_glClearDepth(Context& c) { log_call(__func__, c, 4); glClearDepth(arg_f64(c, 0)); shim_return(c, 0); }
-void imp_glDepthRange(Context& c) { log_call(__func__, c, 4); glDepthRange(arg_f64(c, 0), arg_f64(c, 2)); shim_return(c, 0); }
-void imp_glColorMask(Context& c) { log_call(__func__, c, 4); glColorMask(B(c, 0), B(c, 1), B(c, 2), B(c, 3)); shim_return(c, 0); }
-void imp_glDepthMask(Context& c) { log_call(__func__, c, 1);
+void imp_glClearColor(Context& c) { METAL(glClearColor) log_call(__func__, c, 4); glClearColor(F(c, 0), F(c, 1), F(c, 2), F(c, 3)); shim_return(c, 0); }
+void imp_glClearDepth(Context& c) { METAL(glClearDepth) log_call(__func__, c, 4); glClearDepth(arg_f64(c, 0)); shim_return(c, 0); }
+void imp_glDepthRange(Context& c) { METAL(glDepthRange) log_call(__func__, c, 4); glDepthRange(arg_f64(c, 0), arg_f64(c, 2)); shim_return(c, 0); }
+void imp_glColorMask(Context& c) { METAL(glColorMask) log_call(__func__, c, 4); glColorMask(B(c, 0), B(c, 1), B(c, 2), B(c, 3)); shim_return(c, 0); }
+void imp_glDepthMask(Context& c) { METAL(glDepthMask) log_call(__func__, c, 1);
     if (!same_scalar(8, {arg32(c, 0) & 0xff, 0, 0, 0})) glDepthMask(B(c, 0));
     shim_return(c, 0);
 }
-void imp_glPolygonOffset(Context& c) { log_call(__func__, c, 4); glPolygonOffset(F(c, 0), F(c, 1)); shim_return(c, 0); }
-void imp_glRotatef(Context& c) { log_call(__func__, c, 4); glRotatef(F(c, 0), F(c, 1), F(c, 2), F(c, 3)); shim_return(c, 0); }
-void imp_glTranslatef(Context& c) { log_call(__func__, c, 4); glTranslatef(F(c, 0), F(c, 1), F(c, 2)); shim_return(c, 0); }
-void imp_glVertex3f(Context& c) { log_call(__func__, c, 4); glVertex3f(F(c, 0), F(c, 1), F(c, 2)); shim_return(c, 0); }
-void imp_glTexCoord2f(Context& c) { log_call(__func__, c, 4); glTexCoord2f(F(c, 0), F(c, 1)); shim_return(c, 0); }
-void imp_glTexEnvf(Context& c) { log_call(__func__, c, 4);
+void imp_glPolygonOffset(Context& c) { METAL(glPolygonOffset) log_call(__func__, c, 4); glPolygonOffset(F(c, 0), F(c, 1)); shim_return(c, 0); }
+void imp_glRotatef(Context& c) { METAL(glRotatef) log_call(__func__, c, 4); glRotatef(F(c, 0), F(c, 1), F(c, 2), F(c, 3)); shim_return(c, 0); }
+void imp_glTranslatef(Context& c) { METAL(glTranslatef) log_call(__func__, c, 4); glTranslatef(F(c, 0), F(c, 1), F(c, 2)); shim_return(c, 0); }
+void imp_glVertex3f(Context& c) { METAL(glVertex3f) log_call(__func__, c, 4); glVertex3f(F(c, 0), F(c, 1), F(c, 2)); shim_return(c, 0); }
+void imp_glTexCoord2f(Context& c) { METAL(glTexCoord2f) log_call(__func__, c, 4); glTexCoord2f(F(c, 0), F(c, 1)); shim_return(c, 0); }
+void imp_glTexEnvf(Context& c) { METAL(glTexEnvf) log_call(__func__, c, 4);
     const uint64_t key = (uint64_t)g_unit << 48 | (uint64_t)(arg32(c, 0) & 0xffff) << 32 | arg32(c, 1);
     if (g_filter) {
         auto it = g_texenv.find(key);
@@ -408,35 +427,35 @@ void imp_glTexEnvf(Context& c) { log_call(__func__, c, 4);
     glTexEnvf(arg32(c, 0), arg32(c, 1), F(c, 2));
     shim_return(c, 0);
 }
-void imp_glTexParameterfv(Context& c) { log_call(__func__, c, 4);
+void imp_glTexParameterfv(Context& c) { METAL(glTexParameterfv) log_call(__func__, c, 4);
     glTexParameterfv(arg32(c, 0), arg32(c, 1), (const GLfloat*)P(c, arg32(c, 2)));
     shim_return(c, 0);
 }
-void imp_glGetError(Context& c) { log_call(__func__, c, 4); shim_return(c, glGetError()); }
-void imp_glGetBooleanv(Context& c) { log_call(__func__, c, 4); glGetBooleanv(arg32(c, 0), (GLboolean*)W(c, arg32(c, 1))); shim_return(c, 0); }
-void imp_glGetFloatv(Context& c) { log_call(__func__, c, 4); glGetFloatv(arg32(c, 0), (GLfloat*)W(c, arg32(c, 1))); shim_return(c, 0); }
-void imp_glGetIntegerv(Context& c) { log_call(__func__, c, 4); glGetIntegerv(arg32(c, 0), (GLint*)W(c, arg32(c, 1))); shim_return(c, 0); }
+void imp_glGetError(Context& c) { METAL(glGetError) log_call(__func__, c, 4); shim_return(c, glGetError()); }
+void imp_glGetBooleanv(Context& c) { METAL(glGetBooleanv) log_call(__func__, c, 4); glGetBooleanv(arg32(c, 0), (GLboolean*)W(c, arg32(c, 1))); shim_return(c, 0); }
+void imp_glGetFloatv(Context& c) { METAL(glGetFloatv) log_call(__func__, c, 4); glGetFloatv(arg32(c, 0), (GLfloat*)W(c, arg32(c, 1))); shim_return(c, 0); }
+void imp_glGetIntegerv(Context& c) { METAL(glGetIntegerv) log_call(__func__, c, 4); glGetIntegerv(arg32(c, 0), (GLint*)W(c, arg32(c, 1))); shim_return(c, 0); }
 // glFlush: one context, and presenting flushes; a flush would only make the
 // render thread wait for the GL thread.
-void imp_glFlush(Context& c) { log_call(__func__, c, 0);
+void imp_glFlush(Context& c) { METAL(glFlush) log_call(__func__, c, 0);
     static const bool keep = std::getenv("SCIMITAR_GL_FLUSH") && std::getenv("SCIMITAR_GL_FLUSH")[0] == '1';
     if (keep) glFlush();
     shim_return(c, 0);
 }
-void imp_glBeginQuery(Context& c) { log_call(__func__, c, 2);
+void imp_glBeginQuery(Context& c) { METAL(glBeginQuery) log_call(__func__, c, 2);
     const GLuint id = arg32(c, 1);
     g_queries[id] = {};
     g_active_query = id;
     glBeginQuery(arg32(c, 0), id);
     shim_return(c, 0);
 }
-void imp_glEndQuery(Context& c) { log_call(__func__, c, 1);
+void imp_glEndQuery(Context& c) { METAL(glEndQuery) log_call(__func__, c, 1);
     glEndQuery(arg32(c, 0));
     if (g_active_query) g_pending_queries.push_back({g_active_query, g_frame});
     g_active_query = 0;
     shim_return(c, 0);
 }
-void imp_glGetQueryObjectiv(Context& c) { log_call(__func__, c, 4);
+void imp_glGetQueryObjectiv(Context& c) { METAL(glGetQueryObjectiv) log_call(__func__, c, 4);
     const GLuint id = arg32(c, 0);
     const GLenum pname = arg32(c, 1);
     GLint* out = (GLint*)W(c, arg32(c, 2));
@@ -482,9 +501,9 @@ void imp_glGetQueryObjectiv(Context& c) { log_call(__func__, c, 4);
     }
     shim_return(c, 0);
 }
-void imp_glCheckFramebufferStatusEXT(Context& c) { log_call(__func__, c, 4); shim_return(c, glCheckFramebufferStatusEXT(arg32(c, 0))); }
+void imp_glCheckFramebufferStatusEXT(Context& c) { METAL(glCheckFramebufferStatusEXT) log_call(__func__, c, 4); shim_return(c, glCheckFramebufferStatusEXT(arg32(c, 0))); }
 // glBlitFramebufferEXT(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter)
-void imp_glBlitFramebufferEXT(Context& c) { log_call(__func__, c, 4);
+void imp_glBlitFramebufferEXT(Context& c) { METAL(glBlitFramebufferEXT) log_call(__func__, c, 4);
     glBlitFramebufferEXT(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3), arg32(c, 4), arg32(c, 5),
                          arg32(c, 6), arg32(c, 7), arg32(c, 8), arg32(c, 9));
     shim_return(c, 0);
@@ -492,18 +511,18 @@ void imp_glBlitFramebufferEXT(Context& c) { log_call(__func__, c, 4);
 
 // ---- buffers ----
 // glBufferDataARB(target, GLsizeiptrARB size, const void* data, usage): sizes are 32 bits
-void imp_glBufferDataARB(Context& c) { log_call(__func__, c, 4);
+void imp_glBufferDataARB(Context& c) { METAL(glBufferDataARB) log_call(__func__, c, 4);
     if (GLuint* slot = buffer_slot(arg32(c, 0)))
         if (*slot) g_buffer_size[*slot] = arg32(c, 1);
     glBufferDataARB(arg32(c, 0), (GLsizeiptrARB)arg32(c, 1), P(c, arg32(c, 2)), arg32(c, 3));
     shim_return(c, 0);
 }
-void imp_glBufferSubData(Context& c) { log_call(__func__, c, 4);
+void imp_glBufferSubData(Context& c) { METAL(glBufferSubData) log_call(__func__, c, 4);
     glBufferSubData(arg32(c, 0), (GLintptr)arg32(c, 1), (GLsizeiptr)arg32(c, 2), P(c, arg32(c, 3)));
     shim_return(c, 0);
 }
 // void* glMapBufferARB(target, access) -> a guest copy of the mapped range
-void imp_glMapBufferARB(Context& c) { log_call(__func__, c, 4);
+void imp_glMapBufferARB(Context& c) { METAL(glMapBufferARB) log_call(__func__, c, 4);
     const GLenum target = arg32(c, 0), access = arg32(c, 1);
     static const bool staged = !(std::getenv("SCIMITAR_GL_STAGED_MAPS") && std::getenv("SCIMITAR_GL_STAGED_MAPS")[0] == '0');
     if (access == GL_WRITE_ONLY_ARB && staged) {
@@ -533,7 +552,7 @@ void imp_glMapBufferARB(Context& c) { log_call(__func__, c, 4);
     g_maps[target] = {host, g, (uint32_t)size, access};
     shim_return(c, g);
 }
-void imp_glUnmapBufferARB(Context& c) { log_call(__func__, c, 4);
+void imp_glUnmapBufferARB(Context& c) { METAL(glUnmapBufferARB) log_call(__func__, c, 4);
     const GLenum target = arg32(c, 0);
     Mapping m{};
     {
@@ -553,7 +572,7 @@ void imp_glUnmapBufferARB(Context& c) { log_call(__func__, c, 4);
 
 // ---- drawing ----
 // glVertexAttribPointer(index, size, type, normalized, stride, pointer)
-void imp_glVertexAttribPointer(Context& c) { log_call(__func__, c, 4);
+void imp_glVertexAttribPointer(Context& c) { METAL(glVertexAttribPointer) log_call(__func__, c, 4);
     if (g_filter) {
         const std::array<uint32_t, 6> a = {arg32(c, 1), arg32(c, 2), arg32(c, 3) & 0xff, arg32(c, 4), arg32(c, 5), g_array_buffer};
         auto it = g_attrib.find(arg32(c, 0));
@@ -568,7 +587,7 @@ void imp_glVertexAttribPointer(Context& c) { log_call(__func__, c, 4);
     shim_return(c, 0);
 }
 // glDrawElements(mode, count, type, indices)
-void imp_glDrawElements(Context& c) { log_call(__func__, c, 4);
+void imp_glDrawElements(Context& c) { METAL(glDrawElements) log_call(__func__, c, 4);
     g_draws++;
     const void* indices = PO(c, arg32(c, 3), GL_ELEMENT_ARRAY_BUFFER_BINDING);
     draw_with_shadow_fallback([&] { glDrawElements(arg32(c, 0), (GLsizei)arg32(c, 1), arg32(c, 2), indices); });
@@ -576,7 +595,7 @@ void imp_glDrawElements(Context& c) { log_call(__func__, c, 4);
 }
 
 // ---- programs ----
-void imp_glProgramStringARB(Context& c) { log_call(__func__, c, 4);
+void imp_glProgramStringARB(Context& c) { METAL(glProgramStringARB) log_call(__func__, c, 4);
     const GLenum target = arg32(c, 0), format = arg32(c, 1);
     std::string text((const char*)c.mem->ptr(arg32(c, 3)), arg32(c, 2));
     for (size_t p = text.find("vertex.attrib["); p != std::string::npos; p = text.find("vertex.attrib[", p + 1)) {
@@ -601,7 +620,7 @@ void imp_glProgramStringARB(Context& c) { log_call(__func__, c, 4);
     shim_return(c, 0);
 }
 // gl{Env,Local}Parameters4fvEXT(target, index, count, const float*)
-void imp_glProgramEnvParameters4fvEXT(Context& c) { log_call(__func__, c, 4);
+void imp_glProgramEnvParameters4fvEXT(Context& c) { METAL(glProgramEnvParameters4fvEXT) log_call(__func__, c, 4);
     if (g_filter) {
         const GLenum target = arg32(c, 0);
         const uint32_t index = arg32(c, 1), count = arg32(c, 2);
@@ -628,82 +647,82 @@ void imp_glProgramEnvParameters4fvEXT(Context& c) { log_call(__func__, c, 4);
     glProgramEnvParameters4fvEXT(arg32(c, 0), arg32(c, 1), (GLsizei)arg32(c, 2), (const GLfloat*)P(c, arg32(c, 3)));
     shim_return(c, 0);
 }
-void imp_glProgramLocalParameters4fvEXT(Context& c) { log_call(__func__, c, 4);
+void imp_glProgramLocalParameters4fvEXT(Context& c) { METAL(glProgramLocalParameters4fvEXT) log_call(__func__, c, 4);
     glProgramLocalParameters4fvEXT(arg32(c, 0), arg32(c, 1), (GLsizei)arg32(c, 2), (const GLfloat*)P(c, arg32(c, 3)));
     shim_return(c, 0);
 }
 
 // ---- textures and pixels (pointers are offsets with a pixel buffer bound) ----
 #define UNPACK(k) PO(c, arg32(c, k), GL_PIXEL_UNPACK_BUFFER_BINDING)
-void imp_glTexImage1D(Context& c) { log_call(__func__, c, 4);
+void imp_glTexImage1D(Context& c) { METAL(glTexImage1D) log_call(__func__, c, 4);
     glTexImage1D(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3), arg32(c, 4), arg32(c, 5), arg32(c, 6), UNPACK(7));
     shim_return(c, 0);
 }
-void imp_glTexImage2D(Context& c) { log_call(__func__, c, 4);
+void imp_glTexImage2D(Context& c) { METAL(glTexImage2D) log_call(__func__, c, 4);
     g_tex++;
     if (arg32(c, 0) == GL_TEXTURE_2D && arg32(c, 1) == 0) g_depth_texture[g_bound[g_unit]] = is_depth_format((GLint)arg32(c, 2));
     glTexImage2D(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3), arg32(c, 4), arg32(c, 5), arg32(c, 6),
                  arg32(c, 7), UNPACK(8));
     shim_return(c, 0);
 }
-void imp_glTexImage3D(Context& c) { log_call(__func__, c, 4);
+void imp_glTexImage3D(Context& c) { METAL(glTexImage3D) log_call(__func__, c, 4);
     glTexImage3D(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3), arg32(c, 4), arg32(c, 5), arg32(c, 6),
                  arg32(c, 7), arg32(c, 8), UNPACK(9));
     shim_return(c, 0);
 }
-void imp_glTexSubImage1D(Context& c) { log_call(__func__, c, 4);
+void imp_glTexSubImage1D(Context& c) { METAL(glTexSubImage1D) log_call(__func__, c, 4);
     glTexSubImage1D(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3), arg32(c, 4), arg32(c, 5), UNPACK(6));
     shim_return(c, 0);
 }
-void imp_glTexSubImage2D(Context& c) { log_call(__func__, c, 4);
+void imp_glTexSubImage2D(Context& c) { METAL(glTexSubImage2D) log_call(__func__, c, 4);
     glTexSubImage2D(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3), arg32(c, 4), arg32(c, 5), arg32(c, 6),
                     arg32(c, 7), UNPACK(8));
     shim_return(c, 0);
 }
-void imp_glTexSubImage3D(Context& c) { log_call(__func__, c, 4);
+void imp_glTexSubImage3D(Context& c) { METAL(glTexSubImage3D) log_call(__func__, c, 4);
     glTexSubImage3D(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3), arg32(c, 4), arg32(c, 5), arg32(c, 6),
                     arg32(c, 7), arg32(c, 8), arg32(c, 9), UNPACK(10));
     shim_return(c, 0);
 }
-void imp_glCompressedTexImage1DARB(Context& c) { log_call(__func__, c, 4);
+void imp_glCompressedTexImage1DARB(Context& c) { METAL(glCompressedTexImage1DARB) log_call(__func__, c, 4);
     glCompressedTexImage1DARB(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3), arg32(c, 4), arg32(c, 5), UNPACK(6));
     shim_return(c, 0);
 }
-void imp_glCompressedTexImage2DARB(Context& c) { log_call(__func__, c, 4);
+void imp_glCompressedTexImage2DARB(Context& c) { METAL(glCompressedTexImage2DARB) log_call(__func__, c, 4);
     g_tex++;
     glCompressedTexImage2DARB(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3), arg32(c, 4), arg32(c, 5),
                               arg32(c, 6), UNPACK(7));
     shim_return(c, 0);
 }
-void imp_glCompressedTexImage3DARB(Context& c) { log_call(__func__, c, 4);
+void imp_glCompressedTexImage3DARB(Context& c) { METAL(glCompressedTexImage3DARB) log_call(__func__, c, 4);
     glCompressedTexImage3DARB(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3), arg32(c, 4), arg32(c, 5),
                               arg32(c, 6), arg32(c, 7), UNPACK(8));
     shim_return(c, 0);
 }
-void imp_glCompressedTexSubImage1DARB(Context& c) { log_call(__func__, c, 4);
+void imp_glCompressedTexSubImage1DARB(Context& c) { METAL(glCompressedTexSubImage1DARB) log_call(__func__, c, 4);
     glCompressedTexSubImage1DARB(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3), arg32(c, 4), arg32(c, 5), UNPACK(6));
     shim_return(c, 0);
 }
-void imp_glCompressedTexSubImage2DARB(Context& c) { log_call(__func__, c, 4);
+void imp_glCompressedTexSubImage2DARB(Context& c) { METAL(glCompressedTexSubImage2DARB) log_call(__func__, c, 4);
     glCompressedTexSubImage2DARB(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3), arg32(c, 4), arg32(c, 5),
                                  arg32(c, 6), arg32(c, 7), UNPACK(8));
     shim_return(c, 0);
 }
-void imp_glCompressedTexSubImage3DARB(Context& c) { log_call(__func__, c, 4);
+void imp_glCompressedTexSubImage3DARB(Context& c) { METAL(glCompressedTexSubImage3DARB) log_call(__func__, c, 4);
     glCompressedTexSubImage3DARB(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3), arg32(c, 4), arg32(c, 5),
                                  arg32(c, 6), arg32(c, 7), arg32(c, 8), arg32(c, 9), UNPACK(10));
     shim_return(c, 0);
 }
 #undef UNPACK
 // glReadPixels(x, y, w, h, format, type, pixels): an offset with a pack buffer bound
-void imp_glReadPixels(Context& c) { log_call(__func__, c, 4);
+void imp_glReadPixels(Context& c) { METAL(glReadPixels) log_call(__func__, c, 4);
     glReadPixels(arg32(c, 0), arg32(c, 1), arg32(c, 2), arg32(c, 3), arg32(c, 4), arg32(c, 5),
                  bound(GL_PIXEL_PACK_BUFFER_BINDING) ? (void*)(uintptr_t)arg32(c, 6) : W(c, arg32(c, 6)));
     shim_return(c, 0);
 }
 
 // ---- GLU ----
-void imp_gluPerspective(Context& c) { log_call(__func__, c, 4);
+void imp_gluPerspective(Context& c) { METAL(gluPerspective) log_call(__func__, c, 4);
     gluPerspective(arg_f64(c, 0), arg_f64(c, 2), arg_f64(c, 4), arg_f64(c, 6));
     shim_return(c, 0);
 }
@@ -782,8 +801,9 @@ void gl_frame_presented(uint64_t frame) {
                 if (std::getenv("SCIMITAR_VERBOSE")) std::fprintf(stderr, "gl: multithreaded engine %s\n", e ? "unavailable" : "on");
             }
     }
-    imports::g_log = imports::g_log_frame && frame + 1 == imports::g_log_frame;
-    if (imports::g_log_frame && frame == imports::g_log_frame) std::fprintf(stderr, "gl: end of frame %llu\n", (unsigned long long)frame);
+    const auto& lf = imports::g_log_frames;
+    imports::g_log = lf.on && frame + 1 >= lf.first && frame + 1 <= lf.last;
+    if (lf.on && frame >= lf.first && frame <= lf.last) std::fprintf(stderr, "gl: end of frame %llu\n", (unsigned long long)frame);
 }
 
 void gl_trace_frame() {

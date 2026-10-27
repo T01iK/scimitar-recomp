@@ -41,6 +41,7 @@
 #import <GameController/GameController.h>
 #import <OpenGL/OpenGL.h>
 #import <OpenGL/gl.h>
+#import <QuartzCore/CAMetalLayer.h>
 
 #include <algorithm>
 #include <cmath>
@@ -60,6 +61,7 @@
 
 #include "scimitar/gamepad.h"
 #include "scimitar/guest_heap.h"
+#include "scimitar/metal_gl.h"
 #include "scimitar/runtime.h"
 
 namespace scimitar {
@@ -122,6 +124,9 @@ struct Shell {
 Shell g;
 std::atomic<uint64_t> g_frames{0};
 const bool g_hidden = std::getenv("SCIMITAR_HIDDEN") != nullptr;
+// SCIMITAR_RENDERER=metal: the view shows a CAMetalLayer that the Metal backend
+// (platform/src/metal) presents into, instead of an NSOpenGLContext.
+const bool g_metal = scimitar::metal::requested();
 bool g_keys_used = false;  // a key or mouse button went down since the last pump (main thread)
 
 // The GL context belongs to the render thread from MacSetContextOpenGL on; the
@@ -624,6 +629,10 @@ void scimitar_layout_gl_view() {
     const double vw = std::floor(g.aspect_w * scale), vh = std::floor(g.aspect_h * scale);
     g.view.frame = NSMakeRect(std::floor((s.width - vw) / 2), std::floor((s.height - vh) / 2), vw, vh);
     place_stats();
+    if (g_metal) {
+        const NSSize px = [g.view convertSizeToBacking:g.view.bounds.size];
+        scimitar::metal::set_drawable_size((int)px.width, (int)px.height);
+    }
     if (g.gl) {
         g_main_wants_gl = true;
         if (g_gl_frame.try_lock_for(std::chrono::milliseconds(100))) {
@@ -716,6 +725,16 @@ void f_000fe030(Context& c) {
 // buffered, 32-bit colour, 24-bit depth, 8-bit stencil) on the legacy
 // profile, whose GL 2.1 runs the game's ARB programs.
 void f_000fe140(Context& c) {
+    if (g_metal) {
+        @autoreleasepool {
+            CAMetalLayer* layer = [CAMetalLayer layer];
+            g.view.layer = layer;
+            g.view.wantsLayer = YES;
+            scimitar::metal::attach_layer((__bridge void*)layer, c.mem, g.have_w, g.have_h);
+            scimitar_layout_gl_view();
+        }
+        return shim_return(c, 0);
+    }
     @autoreleasepool {
         const NSOpenGLPixelFormatAttribute attrs[] = {
             NSOpenGLPFADoubleBuffer, NSOpenGLPFAColorSize, 32, NSOpenGLPFADepthSize, 24,
@@ -733,6 +752,7 @@ void f_000fe140(Context& c) {
 
 // void MacSetContextOpenGL(void): makes the context current on this thread.
 void f_000fe310(Context& c) {
+    if (g_metal) return shim_return(c, 0);
     if (!t_holds_gl && !NSThread.isMainThread) g_gl_frame.lock(), t_holds_gl = true;
     [g.gl makeCurrentContext];
     shim_return(c, 0);
@@ -787,17 +807,22 @@ void f_000fe590(Context& c) {
         std::fprintf(stderr, "ac2: %llu frames (%.0f fps)\n", (unsigned long long)frames,
                      600 / std::chrono::duration<double>(now - last).count());
         last = now;
-        scimitar::gl_trace_frame();
+        if (g_metal) scimitar::metal::trace_frame();
+        else scimitar::gl_trace_frame();
     }
     static const uint64_t every = std::getenv("SCIMITAR_SCREENSHOT_EVERY") ? std::strtoull(std::getenv("SCIMITAR_SCREENSHOT_EVERY"), nullptr, 0) : 1800;
     static const uint64_t shots_from = std::getenv("SCIMITAR_SCREENSHOT_FROM") ? std::strtoull(std::getenv("SCIMITAR_SCREENSHOT_FROM"), nullptr, 0) : 0;
     if (shots && frames >= shots_from &&
         ((!shots_from && (frames == 60 || frames == 300 || frames == 900)) || (every && frames % every == 0))) {
-        const int w = g.have_w, h = g.have_h;
+        int w = g.have_w, h = g.have_h;
         std::vector<uint8_t> px((size_t)w * h * 3);
-        glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glReadBuffer(GL_BACK);
-        glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+        if (g_metal) {
+            scimitar::metal::read_default(&w, &h, &px);
+        } else {
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadBuffer(GL_BACK);
+            glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+        }
         char path[1024];
         std::snprintf(path, sizeof path, "%s/frame_%llu.ppm", shots, (unsigned long long)frames);
         if (FILE* f = std::fopen(path, "wb")) {
@@ -805,6 +830,10 @@ void f_000fe590(Context& c) {
             for (int y = h - 1; y >= 0; y--) std::fwrite(px.data() + (size_t)y * w * 3, 1, (size_t)w * 3, f);
             std::fclose(f);
         }
+    }
+    if (g_metal) {
+        scimitar::metal::present();
+        return shim_return(c, 0);
     }
     CGLLockContext(g.gl.CGLContextObj);
     [g.gl flushBuffer];
@@ -822,6 +851,10 @@ void f_000fe590(Context& c) {
 // void MacVSyncOpenGL(NSWindow*, bool on)
 void f_000fe600(Context& c) {
     const GLint interval = (arg32(c, 1) & 0xff) ? 1 : 0;
+    if (g_metal) {
+        scimitar::metal::set_vsync(interval != 0);
+        return shim_return(c, 0);
+    }
     [g.gl setValues:&interval forParameter:NSOpenGLContextParameterSwapInterval];
     shim_return(c, 0);
 }
@@ -875,10 +908,14 @@ void f_000fe370(Context& c) {
 void f_000fe3a0(Context& c) {
     if (g.pending_mode && g.want_w > 0 && g.want_h > 0) {
         static const bool windowed = std::getenv("SCIMITAR_WINDOWED") != nullptr;
-        const GLint size[2] = {g.want_w, g.want_h};
-        CGLContextObj cgl = g.gl.CGLContextObj;
-        CGLSetParameter(cgl, kCGLCPSurfaceBackingSize, size);
-        CGLEnable(cgl, kCGLCESurfaceBackingSize);
+        if (g_metal) {
+            scimitar::metal::set_default_size(g.want_w, g.want_h);
+        } else {
+            const GLint size[2] = {g.want_w, g.want_h};
+            CGLContextObj cgl = g.gl.CGLContextObj;
+            CGLSetParameter(cgl, kCGLCPSurfaceBackingSize, size);
+            CGLEnable(cgl, kCGLCESurfaceBackingSize);
+        }
         scimitar::set_display_mode(g.want_w, g.want_h);
         {
             std::lock_guard<std::mutex> l(g.mode_lock);

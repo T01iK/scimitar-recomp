@@ -76,6 +76,10 @@ if(UNICORN_FOUND)
     add_test(NAME x87 COMMAND x87_test)
 endif()
 
+# The Metal backend's ARB -> MSL translator (plain C++, see docs/METAL.md).
+add_library(scimitar_arb_msl STATIC platform/src/arb_msl.cpp)
+target_include_directories(scimitar_arb_msl PUBLIC platform/include)
+
 add_library(scimitar_platform STATIC platform/src/posix_io.cpp platform/src/libc_mem.cpp
             platform/src/guest_heap.cpp platform/src/libc_string.cpp platform/src/libc_printf.cpp
             platform/src/pthread.cpp platform/src/mach_sync.cpp platform/src/libc_misc.cpp
@@ -95,6 +99,14 @@ if(APPLE)
     find_library(APPSERVICES_FW ApplicationServices REQUIRED)
     target_link_libraries(scimitar_platform PUBLIC ${COREFOUNDATION_FRAMEWORK} ${OPENGL_FW}
                           ${AUDIOTOOLBOX_FW} ${AUDIOUNIT_FW} ${COREAUDIO_FW} ${APPSERVICES_FW})
+    # The Metal rendering backend (SCIMITAR_RENDERER=metal).
+    find_library(METAL_FW Metal REQUIRED)
+    find_library(QUARTZCORE_FW QuartzCore REQUIRED)
+    find_library(FOUNDATION_FW Foundation REQUIRED)
+    target_sources(scimitar_platform PRIVATE platform/src/metal/backend.mm platform/src/metal/shims.mm)
+    set_source_files_properties(platform/src/metal/backend.mm platform/src/metal/shims.mm
+                                PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(scimitar_platform PUBLIC scimitar_arb_msl ${METAL_FW} ${QUARTZCORE_FW} ${FOUNDATION_FW})
 endif()
 target_link_libraries(scimitar_platform PUBLIC scimitar_runtime)
 # Bink videos through FFmpeg (optional: without it the game skips its videos).
@@ -119,10 +131,6 @@ if(APPLE)
     add_test(NAME gl_arb COMMAND gl_arb_probe)
 
     # The Metal backend's ARB -> MSL translator, run on the GPU with synthetic programs.
-    add_library(scimitar_arb_msl STATIC platform/src/arb_msl.cpp)
-    target_include_directories(scimitar_arb_msl PUBLIC platform/include)
-    find_library(METAL_FW Metal REQUIRED)
-    find_library(FOUNDATION_FW Foundation REQUIRED)
     add_executable(arb_msl_test tests/metal/arb_msl_test.mm)
     set_source_files_properties(tests/metal/arb_msl_test.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(arb_msl_test PRIVATE scimitar_arb_msl ${METAL_FW} ${FOUNDATION_FW})
