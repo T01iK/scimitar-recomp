@@ -60,15 +60,23 @@ bool is_pad_guid(uint32_t g) {
            (rd(g) == kPadVidPid && rd(g + 4) == 0 && rd(g + 8) == 0x49500000u && rd(g + 12) == 0x44495644u);
 }
 
+// The DirectInput the game made: IDirectInput8A or IDirectInput8W, whose
+// DIDEVICEINSTANCE holds its names as char or WCHAR (580 or 1100 bytes).
+bool g_wide = false;
+uint32_t instance_size() { return g_wide ? 1100 : 580; }
+
 void put_pad_instance(uint32_t di) {
-    std::memset(gptr(di), 0, 580);
-    wr(di, 580);
+    const uint32_t size = instance_size(), chars = g_wide ? 520 : 260;
+    std::memset(gptr(di), 0, size);
+    wr(di, size);
     wr(di + 4, 0x5ca1ab1e);                                       // guidInstance
     wr(di + 20, kPadVidPid), wr(di + 28, 0x49500000u), wr(di + 32, 0x44495644u);  // guidProduct
     wr(di + 36, 0x10215);  // DI8DEVTYPE_GAMEPAD, standard, HID
-    put_str(di + 40, 260, "Controller (XBOX 360 For Windows)");
-    put_str(di + 300, 260, "Controller (XBOX 360 For Windows)");
-    wr16(di + 576, 1), wr16(di + 578, 5);  // HID usage page 1 (generic desktop), usage 5 (game pad)
+    for (uint32_t name : {di + 40, di + 40 + chars}) {  // tszInstanceName, tszProductName
+        if (g_wide) put_wstr(name, 260, u"Controller (XBOX 360 For Windows)");
+        else put_str(name, 260, "Controller (XBOX 360 For Windows)");
+    }
+    wr16(di + 40 + 2 * chars + 16, 1), wr16(di + 40 + 2 * chars + 18, 5);  // HID usage page 1, usage 5 (game pad)
 }
 
 void in_CreateDevice(Context& c) {
@@ -92,7 +100,7 @@ void in_EnumDevices(Context& c) {
     trace("DirectInput EnumDevices(type %u, flags %x)", type, arg(c, 4));
     PadState p;
     if ((type == 0 || type == 4) && cb && pad_state(&p)) {
-        const uint32_t di = galloc(580);
+        const uint32_t di = galloc(instance_size());
         put_pad_instance(di);
         call_guest(c, cb, {di, ref});
         gfree(di);
@@ -125,6 +133,7 @@ void dv_SetProperty(Context& c) {
 void dv_GetProperty(Context& c) {
     Device* d = as<Device>(arg(c, 0));
     const uint32_t prop = arg(c, 1), header = arg(c, 2);
+    trace("DirectInput GetProperty(%s, %u)", d->joystick ? "pad" : d->keyboard ? "keyboard" : "mouse", prop);
     if (prop == 1) wr(header + 16, d->buffer_size);              // DIPROP_BUFFERSIZE
     if (prop == 24) wr(header + 16, d->joystick ? kPadVidPid : 0);  // DIPROP_VIDPID
     if (prop == 4) wr(header + 16, 0), wr(header + 20, 65535);   // DIPROP_RANGE
@@ -204,16 +213,20 @@ void dv_SetDataFormat(Context& c) {
 void dv_SetEventNotification(Context& c) { ret(c, DI_OK, 2); }
 void dv_SetCooperativeLevel(Context& c) { ret(c, DI_OK, 3); }
 void dv_Poll(Context& c) { ret(c, DI_OK, 1); }
-void dv_EnumObjects(Context& c) { ret(c, DI_OK, 4); }
+void dv_EnumObjects(Context& c) {
+    trace("DirectInput EnumObjects(flags %x)", arg(c, 3));
+    ret(c, DI_OK, 4);
+}
 
 void dv_GetDeviceInfo(Context& c) {
     Device* d = as<Device>(arg(c, 0));
     const uint32_t info = arg(c, 1);
     const uint32_t size = rd(info);
+    trace("DirectInput GetDeviceInfo(%s, size %u)", d->joystick ? "pad" : d->keyboard ? "keyboard" : "mouse", size);
     std::memset(gptr(info + 4), 0, size - 4);
     if (d->joystick) {
-        const uint32_t n = std::min<uint32_t>(size, 580);
-        const uint32_t tmp = galloc(580);
+        const uint32_t n = std::min<uint32_t>(size, instance_size());
+        const uint32_t tmp = galloc(instance_size());
         put_pad_instance(tmp);
         std::memcpy(gptr(info + 4), gptr(tmp + 4), n - 4);
         gfree(tmp);
@@ -255,7 +268,8 @@ using namespace scimitar::win32;
 W32(dinput8, DirectInput8Create) {
     // (hinst, version, riid, out, outer)
     dinput::make_vtables();
-    trace("DirectInput8Create(version %x)", arg(c, 1));
+    dinput::g_wide = rd(arg(c, 2)) == 0xbf798031u;  // IID_IDirectInput8W (A: ...30)
+    trace("DirectInput8Create(version %x, %s)", arg(c, 1), dinput::g_wide ? "wide" : "ANSI");
     wr(arg(c, 3), com::create(dinput::g_vt_input, new dinput::Input));
     ret(c, 0, 5);
 }
