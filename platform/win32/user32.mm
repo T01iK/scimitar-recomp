@@ -107,6 +107,11 @@ std::string lower(std::string s) {
 
 void post(uint32_t hwnd, uint32_t msg, uint32_t w, uint32_t l) {
     std::lock_guard<std::mutex> lk(g_lock);
+    // Windows keeps one WM_MOUSEMOVE pending: a newer one replaces it.
+    if (msg == 0x0200 && !g_queue.empty() && g_queue.back().message == 0x0200 && g_queue.back().hwnd == hwnd) {
+        g_queue.back() = {hwnd, msg, w, l};
+        return;
+    }
     g_queue.push_back({hwnd, msg, w, l});
 }
 
@@ -126,6 +131,8 @@ uint32_t send(Context& c, uint32_t hwnd, uint32_t msg, uint32_t w, uint32_t l) {
 // screen: the cursor is hidden and stays put, and DirectInput reads the
 // motion. Switching away (Cmd-Tab) gives it back; coming back takes it again.
 // SCIMITAR_NO_MOUSE_CAPTURE=1 leaves the mouse alone.
+std::atomic<bool> g_captured{false};  // the cursor is hidden and moved by the mouse's motion
+
 void capture_mouse() {
     static const bool off = std::getenv("SCIMITAR_NO_MOUSE_CAPTURE") != nullptr;
     if (off || g_hidden) return;
@@ -135,17 +142,66 @@ void capture_mouse() {
         NSNotificationCenter* nc = NSNotificationCenter.defaultCenter;
         [nc addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:nil
                     usingBlock:^(NSNotification*) {
+                        g_captured = false;
                         CGAssociateMouseAndMouseCursorPosition(true);
                         [NSCursor unhide];
                     }];
         [nc addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil
                     usingBlock:^(NSNotification*) {
+                        g_captured = true;
                         CGAssociateMouseAndMouseCursorPosition(false);
                         [NSCursor hide];
                     }];
     }
+    g_captured = true;
     CGAssociateMouseAndMouseCursorPosition(false);
     [NSCursor hide];
+}
+
+// The game's cursor (GetCursorPos, WM_MOUSEMOVE), in its client pixels and
+// inside the client area: moved by the mouse's motion while captured (the
+// window's width in points spans the game's width), else where the pointer
+// is over the picture. Mouse moves and buttons become window messages as on
+// Windows: AC1's menus follow WM_MOUSEMOVE.
+void mouse_message(uint32_t hwnd, NSEvent* e) {
+    int w, h;
+    window_size(hwnd, &w, &h);
+    NSWindow* ns = nil;
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        auto it = g_windows.find(hwnd);
+        if (it != g_windows.end()) ns = it->second.ns;
+    }
+    NSView* game = [ns.contentView isKindOfClass:ScimitarGameView.class] ? ((ScimitarGameView*)ns.contentView).game : ns.contentView;
+    if (!game || w <= 0 || h <= 0) return;
+    const NSSize vs = game.bounds.size;
+    if (vs.width <= 0 || vs.height <= 0) return;
+    int x, y;
+    if (g_captured) {
+        static double fx = -1, fy = -1;  // the position with its fraction
+        cursor_position(&x, &y);
+        if ((int)fx != x || (int)fy != y) fx = x, fy = y;
+        fx = std::clamp(fx + e.deltaX * w / vs.width, 0.0, (double)(w - 1));
+        fy = std::clamp(fy + e.deltaY * h / vs.height, 0.0, (double)(h - 1));
+        x = (int)fx, y = (int)fy;
+    } else {
+        if (e.window != ns) return;
+        const NSPoint p = [game convertPoint:e.locationInWindow fromView:nil];
+        x = std::clamp((int)(p.x / vs.width * w), 0, w - 1);
+        y = std::clamp((int)((vs.height - p.y) / vs.height * h), 0, h - 1);
+    }
+    set_cursor_position(x, y);
+    const NSUInteger pressed = NSEvent.pressedMouseButtons;
+    const uint32_t keys = (pressed & 1 ? 1u : 0) | (pressed & 2 ? 2u : 0);  // MK_LBUTTON, MK_RBUTTON
+    uint32_t msg = 0x0200;  // WM_MOUSEMOVE
+    switch (e.type) {
+    case NSEventTypeLeftMouseDown: msg = 0x0201; break;
+    case NSEventTypeLeftMouseUp: msg = 0x0202; break;
+    case NSEventTypeRightMouseDown: msg = 0x0204; break;
+    case NSEventTypeRightMouseUp: msg = 0x0205; break;
+    default: break;
+    }
+    post(hwnd, msg, keys, (uint32_t)y << 16 | ((uint32_t)x & 0xffff));
 }
 
 void app_init() {
@@ -304,6 +360,7 @@ void pump_cocoa(Context& c) {
             case NSEventTypeRightMouseDown: case NSEventTypeRightMouseUp:
             case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged:
                 mouse_event((int)e.type, e.deltaX, e.deltaY);
+                if (hwnd) mouse_message(hwnd, e);
                 [NSApp sendEvent:e];
                 break;
             case NSEventTypeScrollWheel:
@@ -454,6 +511,7 @@ W32(user32, CreateWindowExA) {
         std::lock_guard<std::mutex> lk(g_lock);
         g_windows[hwnd] = win;
     }
+    set_cursor_position(w / 2, h / 2);
     // CREATESTRUCTA for WM_NCCREATE and WM_CREATE.
     const uint32_t cs = galloc(48);
     wr(cs, param), wr(cs + 4, process().image->image_base()), wr(cs + 8, arg(c, 9)), wr(cs + 12, arg(c, 8));

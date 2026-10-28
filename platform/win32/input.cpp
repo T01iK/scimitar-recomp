@@ -50,7 +50,11 @@ void mouse_event(int type, double dx, double dy) {
     default: break;
     }
     g_mx += dx, g_my += dy;
-    g_cx += (int)dx, g_cy += (int)dy;
+}
+
+void set_cursor_position(int x, int y) {
+    std::lock_guard<std::mutex> l(g_lock);
+    g_cx = x, g_cy = y;
 }
 
 void mouse_wheel(double dy) {

@@ -26,7 +26,10 @@ void window_resized(Context& c, uint32_t hwnd, int w, int h);
 void key_event(unsigned short mac_keycode, bool down);
 void mouse_event(int ns_event_type, double dx, double dy);
 void mouse_wheel(double dy);
+// The cursor in the window's client coordinates (GetCursorPos; the window is
+// the whole screen as the game sees it).
 void cursor_position(int* x, int* y);
+void set_cursor_position(int x, int y);
 // A key pressed or released as if typed in the window (scripted input):
 // DirectInput's state, GetKeyboardState and WM_KEYDOWN/WM_KEYUP.
 void window_key(unsigned short mac_keycode, bool down);
