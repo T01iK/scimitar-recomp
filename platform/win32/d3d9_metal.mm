@@ -165,6 +165,7 @@ Format format_of(uint32_t d3d) {
     case FMT_DXT4: case FMT_DXT5: f.pf = MTLPixelFormatBC3_RGBA, f.block = true, f.bytes = 16; break;
     case 75: case 77: case 71: case 0x5a544e49: f.pf = MTLPixelFormatDepth32Float_Stencil8; break;
     case 80: case 70: case 79: case 82: f.pf = MTLPixelFormatDepth32Float; break;
+    case FMT_NULL: f.pf = MTLPixelFormatInvalid; break;  // no texture: draws write no colour
     default: f.pf = MTLPixelFormatBGRA8Unorm; break;
     }
     return f;
@@ -274,6 +275,7 @@ void upload(id<MTLTexture> tex, const Surface* s, uint32_t level, uint32_t slice
 bool is_render_target(uint32_t usage) { return usage & 3; }  // RENDERTARGET | DEPTHSTENCIL
 
 id<MTLTexture> texture_of(Texture* t) {
+    if (t->format == FMT_NULL) return nil;
     if (!t->tex) {
         const Format f = format_of(t->format);
         const MTLTextureType type = t->cube ? MTLTextureTypeCube : t->volume ? MTLTextureType3D : MTLTextureType2D;
@@ -299,7 +301,7 @@ id<MTLTexture> texture_of(Texture* t) {
 std::map<Texture*, id<MTLTexture>> g_views;
 id<MTLTexture> sampled_view(Texture* t) {
     id<MTLTexture> tex = texture_of(t);
-    if (!is_render_target(t->usage)) return tex;
+    if (!tex || !is_render_target(t->usage)) return tex;
     const Format f = format_of(t->format);
     const MTLTextureSwizzleChannels id_sw = {MTLTextureSwizzleRed, MTLTextureSwizzleGreen, MTLTextureSwizzleBlue,
                                              MTLTextureSwizzleAlpha};
@@ -330,6 +332,7 @@ View view_of(uint32_t surface) {
         if (!t) return {};
         return {texture_of(t), s->level, s->face, t->format == FMT_X8R8G8B8};
     }
+    if (s->format == FMT_NULL) return {};
     if (!s->tex) s->tex = make_texture(MTLTextureType2D, format_of(s->format), s->width, s->height, 1, 1, true);
     return {s->tex, 0, 0, s->format == FMT_X8R8G8B8};
 }
@@ -583,6 +586,9 @@ struct Renderer {
     // Textures the next draw samples while drawing into them: copies to read.
     std::map<Texture*, id<MTLTexture>> feedback;
     std::map<std::pair<NSUInteger, NSUInteger>, std::vector<id<MTLTexture>>> scratch;
+    // Scaled copies (StretchRect, Present): by destination format; samplers point, linear.
+    std::map<MTLPixelFormat, id<MTLRenderPipelineState>> blit;
+    id<MTLSamplerState> blit_samplers[2] = {};
 };
 
 namespace {
@@ -665,6 +671,75 @@ id<MTLRenderCommandEncoder> pass(Device* d) {
     r->pending_clear = false;
     r->enc = [command_buffer(d) renderCommandEncoderWithDescriptor:rp];
     return r->enc;
+}
+
+// A scaled, format-converting copy as a draw: texels (sx, sy, sw, sh) of
+// level `a.level` of a 2D texture into the rectangle (dx, dy, dw, dh) of a
+// render-target view. False when the copy cannot be drawn.
+const char* const kBlitMsl = R"(
+#include <metal_stdlib>
+using namespace metal;
+struct V { float4 pos [[position]]; float2 uv; };
+vertex V blit_vs(uint vid [[vertex_id]], constant float4& src [[buffer(0)]]) {
+    const float2 t = float2(vid & 1, vid >> 1);
+    V o;
+    o.pos = float4(t.x * 2 - 1, 1 - t.y * 2, 0, 1);
+    o.uv = src.xy + t * src.zw;
+    return o;
+}
+fragment float4 blit_fs(V in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler s [[sampler(0)]],
+                        constant float2& opt [[buffer(0)]]) {
+    float4 c = tex.sample(s, in.uv, level(opt.x));
+    if (opt.y != 0) c.a = 1;
+    return c;
+}
+)";
+
+bool draw_scaled(Device* d, id<MTLCommandBuffer> cb, const View& a, NSUInteger sx, NSUInteger sy, NSUInteger sw,
+                 NSUInteger sh, id<MTLTexture> dst, uint32_t dst_level, uint32_t dst_slice, NSUInteger dx,
+                 NSUInteger dy, NSUInteger dw, NSUInteger dh, bool linear) {
+    Renderer* r = d->renderer;
+    if (a.tex.textureType != MTLTextureType2D || !(dst.usage & MTLTextureUsageRenderTarget)) return false;
+    const MTLPixelFormat pf = dst.pixelFormat;
+    if (pf == MTLPixelFormatDepth32Float || pf == MTLPixelFormatDepth32Float_Stencil8 ||
+        a.tex.pixelFormat == MTLPixelFormatDepth32Float || a.tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8)
+        return false;
+    __strong id<MTLRenderPipelineState>& ps = r->blit[pf];
+    if (!ps) {
+        MTLRenderPipelineDescriptor* pd = [[MTLRenderPipelineDescriptor alloc] init];
+        pd.vertexFunction = function_of(kBlitMsl, "blit_vs");
+        pd.fragmentFunction = function_of(kBlitMsl, "blit_fs");
+        pd.colorAttachments[0].pixelFormat = pf;
+        NSError* err = nil;
+        ps = [d->mtl newRenderPipelineStateWithDescriptor:pd error:&err];
+        if (!ps) fatal("d3d9: the copy pipeline does not build: %s", err.localizedDescription.UTF8String);
+    }
+    __strong id<MTLSamplerState>& smp = r->blit_samplers[linear];
+    if (!smp) {
+        MTLSamplerDescriptor* sd = [[MTLSamplerDescriptor alloc] init];
+        sd.minFilter = sd.magFilter = linear ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+        sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
+        smp = [d->mtl newSamplerStateWithDescriptor:sd];
+    }
+    const double W = std::max<NSUInteger>(1, a.tex.width >> a.level), H = std::max<NSUInteger>(1, a.tex.height >> a.level);
+    const float src[4] = {(float)(sx / W), (float)(sy / H), (float)(sw / W), (float)(sh / H)};
+    const float opt[2] = {(float)a.level, a.no_alpha ? 1.0f : 0.0f};
+    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = dst;
+    rp.colorAttachments[0].level = dst_level;
+    rp.colorAttachments[0].slice = dst_slice;
+    rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+    [enc setRenderPipelineState:ps];
+    [enc setViewport:(MTLViewport){(double)dx, (double)dy, (double)dw, (double)dh, 0, 1}];
+    [enc setVertexBytes:src length:sizeof src atIndex:0];
+    [enc setFragmentBytes:opt length:sizeof opt atIndex:0];
+    [enc setFragmentTexture:a.tex atIndex:0];
+    [enc setFragmentSamplerState:smp atIndex:0];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    [enc endEncoding];
+    return true;
 }
 
 uint32_t vertex_count(uint32_t prim, uint32_t prims) {
@@ -1316,13 +1391,20 @@ void r_present(Device* d) {
         id<MTLCommandBuffer> cb = command_buffer(d);
         id<CAMetalDrawable> drawable = d->layer ? [d->layer nextDrawable] : nil;
         if (drawable && r->backbuffer_tex) {
-            id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-            const NSUInteger w = std::min(r->backbuffer_tex.width, drawable.texture.width);
-            const NSUInteger h = std::min(r->backbuffer_tex.height, drawable.texture.height);
-            [bl copyFromTexture:r->backbuffer_tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-                     sourceSize:MTLSizeMake(w, h, 1) toTexture:drawable.texture destinationSlice:0
-               destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
-            [bl endEncoding];
+            id<MTLTexture> bb = r->backbuffer_tex, out = drawable.texture;
+            if (bb.width == out.width && bb.height == out.height && bb.pixelFormat == out.pixelFormat) {
+                id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+                [bl copyFromTexture:bb sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                         sourceSize:MTLSizeMake(bb.width, bb.height, 1) toTexture:out destinationSlice:0
+                   destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+                [bl endEncoding];
+            } else {
+                // The back buffer is not the drawable's size (the game picked
+                // its own mode): scaled to fit.
+                View v;
+                v.tex = bb;
+                draw_scaled(d, cb, v, 0, 0, bb.width, bb.height, out, 0, 0, 0, 0, out.width, out.height, true);
+            }
             [cb presentDrawable:drawable];
         }
         [cb commit];
@@ -1343,24 +1425,54 @@ void r_present(Device* d) {
     }
 }
 
-void r_stretch_rect(Device* d, uint32_t src, uint32_t src_rect, uint32_t dst, uint32_t dst_rect) {
+void r_stretch_rect(Device* d, uint32_t src, uint32_t src_rect, uint32_t dst, uint32_t dst_rect, uint32_t filter) {
     Renderer* r = d->renderer;
     @autoreleasepool {
         View a = view_of(src), b = view_of(dst);
-        if (!a.tex || !b.tex || a.tex.pixelFormat != b.tex.pixelFormat) return;
-        end_pass(r);
-        NSUInteger sx = 0, sy = 0, sw = std::max<NSUInteger>(1, a.tex.width >> a.level), sh = std::max<NSUInteger>(1, a.tex.height >> a.level);
+        auto size = [](const View& v) {
+            return std::make_pair(std::max<NSUInteger>(1, v.tex.width >> v.level),
+                                  std::max<NSUInteger>(1, v.tex.height >> v.level));
+        };
+        if (!a.tex || !b.tex) {
+            trace("StretchRect(%08x -> %08x): a side has no texture", src, dst);
+            return;
+        }
+        const auto [aw, ah] = size(a);
+        const auto [bw, bh] = size(b);
+        NSUInteger sx = 0, sy = 0, sw = aw, sh = ah, dx = 0, dy = 0, dw = bw, dh = bh;
         if (src_rect) sx = rd(src_rect), sy = rd(src_rect + 4), sw = rd(src_rect + 8) - sx, sh = rd(src_rect + 12) - sy;
-        NSUInteger dx = 0, dy = 0;
-        if (dst_rect) dx = rd(dst_rect), dy = rd(dst_rect + 4);
-        const NSUInteger bw = std::max<NSUInteger>(1, b.tex.width >> b.level), bh = std::max<NSUInteger>(1, b.tex.height >> b.level);
-        sw = std::min(sw, bw - std::min(dx, bw)), sh = std::min(sh, bh - std::min(dy, bh));
-        if (!sw || !sh) return;
-        id<MTLBlitCommandEncoder> bl = [command_buffer(d) blitCommandEncoder];
-        [bl copyFromTexture:a.tex sourceSlice:a.slice sourceLevel:a.level sourceOrigin:MTLOriginMake(sx, sy, 0)
-                 sourceSize:MTLSizeMake(sw, sh, 1) toTexture:b.tex destinationSlice:b.slice destinationLevel:b.level
-          destinationOrigin:MTLOriginMake(dx, dy, 0)];
-        [bl endEncoding];
+        if (dst_rect) dx = rd(dst_rect), dy = rd(dst_rect + 4), dw = rd(dst_rect + 8) - dx, dh = rd(dst_rect + 12) - dy;
+        if (sx >= aw || sy >= ah || dx >= bw || dy >= bh) return;
+        sw = std::min(sw, aw - sx), sh = std::min(sh, ah - sy), dw = std::min(dw, bw - dx), dh = std::min(dh, bh - dy);
+        if (!sw || !sh || !dw || !dh) return;
+        end_pass(r);
+        static const uint64_t trace_frame = std::getenv("SCIMITAR_D3D_TRACE_FRAME")
+                                                ? std::strtoull(std::getenv("SCIMITAR_D3D_TRACE_FRAME"), nullptr, 10)
+                                                : ~0ull;
+        if (d->frames == trace_frame)
+            std::fprintf(stderr, "stretch: %lux%lu fmt %lu (%lu,%lu %lux%lu) -> %lux%lu fmt %lu (%lu,%lu %lux%lu)%s\n",
+                         (unsigned long)aw, (unsigned long)ah, (unsigned long)a.tex.pixelFormat, (unsigned long)sx,
+                         (unsigned long)sy, (unsigned long)sw, (unsigned long)sh, (unsigned long)bw, (unsigned long)bh,
+                         (unsigned long)b.tex.pixelFormat, (unsigned long)dx, (unsigned long)dy, (unsigned long)dw,
+                         (unsigned long)dh, dst == d->backbuffer ? " (back buffer)" : "");
+        // The same size and format: a copy, exact (depth and stencil too).
+        if (sw == dw && sh == dh && a.tex.pixelFormat == b.tex.pixelFormat && !(a == b)) {
+            id<MTLBlitCommandEncoder> bl = [command_buffer(d) blitCommandEncoder];
+            [bl copyFromTexture:a.tex sourceSlice:a.slice sourceLevel:a.level sourceOrigin:MTLOriginMake(sx, sy, 0)
+                     sourceSize:MTLSizeMake(sw, sh, 1) toTexture:b.tex destinationSlice:b.slice
+               destinationLevel:b.level destinationOrigin:MTLOriginMake(dx, dy, 0)];
+            [bl endEncoding];
+            return;
+        }
+        // Scaled or converted: drawn (D3DTEXF_LINEAR and above filter).
+        if (a.tex == b.tex && a.level == b.level && a.slice == b.slice) return;
+        if (!draw_scaled(d, command_buffer(d), a, sx, sy, sw, sh, b.tex, b.level, b.slice, dx, dy, dw, dh, filter >= 2)) {
+            static int said = 0;
+            if (said++ < 8)
+                trace("StretchRect: %lu -> %lu (%lux%lu -> %lux%lu) not done", (unsigned long)a.tex.pixelFormat,
+                      (unsigned long)b.tex.pixelFormat, (unsigned long)sw, (unsigned long)sh, (unsigned long)dw,
+                      (unsigned long)dh);
+        }
     }
 }
 

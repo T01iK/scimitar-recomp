@@ -121,10 +121,12 @@ void d3d_GetAdapterDisplayMode(Context& c) {
 void d3d_CheckDeviceType(Context& c) { ret(c, D3D_OK, 6); }
 
 void d3d_CheckDeviceFormat(Context& c) {
-    // (adapter, type, adapterFmt, usage, rtype, fmt): the common formats; not
-    // the vendor tricks (NULL render targets, INTZ/RAWZ depth textures, ATI's
-    // formats), so the game takes its standard paths.
+    // (adapter, type, adapterFmt, usage, rtype, fmt): the common formats and
+    // NULL render targets (games that see an NVIDIA adapter count on them for
+    // depth-only passes); not the other vendor tricks (INTZ/RAWZ depth
+    // textures, ATI's formats), so the game takes its standard paths.
     const uint32_t fmt = arg(c, 6);
+    if (fmt == FMT_NULL && (arg(c, 4) & 1)) return ret(c, D3D_OK, 7);  // D3DUSAGE_RENDERTARGET
     static const uint32_t kOk[] = {21, 22, 23, 25, 26, 28, 50, 51, 60, 63, 34, 35, 31, 75, 77, 80, 71,
                                    111, 112, 113, 114, 115, 116, 0x31545844, 0x33545844, 0x35545844};
     for (uint32_t f : kOk)
@@ -452,7 +454,7 @@ void dv_GetRenderTargetData(Context& c) {
 void dv_GetFrontBufferData(Context& c) { ret(c, D3D_OK, 3); }
 void dv_StretchRect(Context& c) {
     // (src, src rect, dst, dst rect, filter)
-    r_stretch_rect(dev(c), arg(c, 1), arg(c, 2), arg(c, 3), arg(c, 4));
+    r_stretch_rect(dev(c), arg(c, 1), arg(c, 2), arg(c, 3), arg(c, 4), arg(c, 5));
     ret(c, D3D_OK, 6);
 }
 void dv_ColorFill(Context& c) { ret(c, D3D_OK, 4); }
@@ -460,7 +462,7 @@ void dv_ColorFill(Context& c) { ret(c, D3D_OK, 4); }
 void dv_SetRenderTarget(Context& c) {
     Device* d = dev(c);
     const uint32_t k = arg(c, 1);
-    if (k >= 4) return ret(c, D3DERR_INVALIDCALL, 3);
+    if (k >= 4 || (k == 0 && !arg(c, 2))) return ret(c, D3DERR_INVALIDCALL, 3);  // target 0 is never unset
     d->render_targets[k] = arg(c, 2);
     if (k == 0 && arg(c, 2)) {
         if (Surface* s = as<Surface>(arg(c, 2))) {

@@ -20,6 +20,8 @@ constexpr uint32_t D3D_OK = 0, D3DERR_NOTAVAILABLE = 0x8876086a, D3DERR_INVALIDC
                    D3DERR_NOTFOUND = 0x88760866;
 constexpr uint32_t FMT_A8R8G8B8 = 21, FMT_X8R8G8B8 = 22, FMT_R5G6B5 = 23, FMT_D24S8 = 75, FMT_D16 = 80,
                    FMT_D24X8 = 77, FMT_INDEX16 = 101, FMT_INDEX32 = 102;
+// NULL: a render target with no memory (depth-only passes), the vendors' trick.
+constexpr uint32_t FMT_NULL = 0x4c4c554e;
 constexpr uint32_t FMT_DXT1 = 0x31545844, FMT_DXT2 = 0x32545844, FMT_DXT3 = 0x33545844, FMT_DXT4 = 0x34545844,
                    FMT_DXT5 = 0x35545844;
 
@@ -109,7 +111,7 @@ void r_draw_up(Device* d, uint32_t prim, uint32_t prims, uint32_t data, uint32_t
 void r_draw_indexed_up(Device* d, uint32_t prim, uint32_t vertices, uint32_t prims, uint32_t indices,
                        uint32_t index_format, uint32_t data, uint32_t stride);
 void r_present(Device* d);
-void r_stretch_rect(Device* d, uint32_t src, uint32_t src_rect, uint32_t dst, uint32_t dst_rect);
+void r_stretch_rect(Device* d, uint32_t src, uint32_t src_rect, uint32_t dst, uint32_t dst_rect, uint32_t filter);
 void r_read_back(Device* d, uint32_t src, uint32_t dst);  // GetRenderTargetData
 // Guest memory Metal can read in place, for buffers: 16-byte aligned.
 uint32_t r_buffer_memory(uint32_t length, __strong id<MTLBuffer>* buffer, uint32_t* offset);
