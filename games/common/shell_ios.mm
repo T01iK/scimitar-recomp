@@ -12,6 +12,8 @@
 //   mouse (iPad, GCMouse): deltas and buttons for MacGetMouseState, the
 //                      pointer locked to the game while it is active
 //   game pads: shell_common.mm, through the GameController framework
+//   touch: one finger is the mouse on the menus, placing their cursor (hidden
+//                      unless a mouse is connected) and holding the left button
 //   a tap in the screen's top left corner: the statistics overlay, as F6;
 //                      in the top right: a frame dump (Metal's, as F13), in the
 //                      app's temporary folder
@@ -272,23 +274,53 @@ void shell::toggle_stats() {
 // Full screen, landscape, no status bar or home indicator; takes the hardware
 // keyboard and locks the pointer. A tap in the top left corner (88 points
 // square, of the screen, not of the letterboxed picture) shows or hides the
-// statistics overlay, as F6 does.
+// statistics overlay, as F6 does. Other touches are the mouse on the UI: one
+// finger at a time places the menus' cursor and holds the left button.
 @interface ScimitarViewController : UIViewController
 @end
-@implementation ScimitarViewController
+@implementation ScimitarViewController {
+    UITouch* _touch;  // the finger driving the cursor
+}
 - (void)loadView {
     UIView* root = [UIView new];
     root.backgroundColor = UIColor.blackColor;
     self.view = root;
     UITapGestureRecognizer* tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped:)];
+    tap.cancelsTouchesInView = NO;
     [root addGestureRecognizer:tap];
 }
+static constexpr CGFloat kCorner = 88;
+- (BOOL)inCorner:(CGPoint)p {
+    return p.y < kCorner && (p.x < kCorner || p.x > self.view.bounds.size.width - kCorner);
+}
 - (void)tapped:(UITapGestureRecognizer*)tap {
-    constexpr CGFloat kCorner = 88;
     const CGPoint p = [tap locationInView:self.view];
-    if (tap.state != UIGestureRecognizerStateEnded || p.y >= kCorner) return;
+    if (tap.state != UIGestureRecognizerStateEnded || ![self inCorner:p]) return;
     if (p.x < kCorner) toggle_stats();
-    else if (p.x > self.view.bounds.size.width - kCorner) post({InputEvent::Special, kKeyF13});  // frame dump, as F13
+    else post({InputEvent::Special, kKeyF13});  // frame dump, as F13
+}
+- (void)sendTouch:(UITouch*)t phase:(Touch)phase {
+    const CGPoint p = [t locationInView:g.view];
+    const CGSize s = g.view.bounds.size;
+    if (s.width > 0 && s.height > 0) touch(phase, (float)(p.x / s.width), (float)(p.y / s.height));
+}
+- (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    for (UITouch* t in touches) {
+        if (_touch || t.type == UITouchTypeIndirectPointer || [self inCorner:[t locationInView:self.view]]) continue;
+        _touch = t;
+        [self sendTouch:t phase:Touch::Began];
+    }
+}
+- (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (_touch && [touches containsObject:_touch]) [self sendTouch:_touch phase:Touch::Moved];
+}
+- (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (!_touch || ![touches containsObject:_touch]) return;
+    [self sendTouch:_touch phase:Touch::Ended];
+    _touch = nil;
+}
+- (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    [self touchesEnded:touches withEvent:event];
 }
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
@@ -336,6 +368,7 @@ void shell::toggle_stats() {
 @end
 
 // A mouse or trackpad (iPad): raw deltas and buttons, for MacGetMouseState.
+static std::atomic<bool> g_mouse_connected{false};  // the menus show their cursor
 static void watch_mouse(GCMouse* m) {
     GCMouseInput* in = m.mouseInput;
     // The game's y grows downwards, as AppKit's deltaY.
@@ -368,8 +401,18 @@ static void watch_mouse(GCMouse* m) {
                                (double)screen.maximumFramesPerSecond);
 
     for (GCMouse* m in GCMouse.mice) watch_mouse(m);
-    [NSNotificationCenter.defaultCenter addObserverForName:GCMouseDidConnectNotification object:nil queue:nil
-                                                usingBlock:^(NSNotification* note) { watch_mouse(note.object); }];
+    g_mouse_connected = GCMouse.mice.count > 0;
+    [NSNotificationCenter.defaultCenter addObserverForName:GCMouseDidConnectNotification object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification* note) {
+                                                    watch_mouse(note.object);
+                                                    g_mouse_connected = true;
+                                                }];
+    [NSNotificationCenter.defaultCenter addObserverForName:GCMouseDidDisconnectNotification object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification*) {
+                                                    g_mouse_connected = GCMouse.mice.count > 0;
+                                                }];
     layout();
     start_game();
 }
@@ -417,8 +460,12 @@ using scimitar::Context;
 using scimitar::shim_return;
 using namespace shell;
 
-// void MacApplicationInit(void): UIKit is already running.
-void ov_MacApplicationInit(Context& c) { shim_return(c, 0); }
+// void MacApplicationInit(void): UIKit is already running. Touch drives the
+// menus, so their cursor is left out unless a mouse is connected.
+void ov_MacApplicationInit(Context& c) {
+    hide_ui_cursor([] { return !g_mouse_connected.load(); });
+    shim_return(c, 0);
+}
 
 // NSWindow* MacCreateWindow(void): the scene's window, made before the game started.
 void ov_MacCreateWindow(Context& c) { shim_return(c, kWindowHandle); }

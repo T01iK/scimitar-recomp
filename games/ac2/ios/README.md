@@ -16,7 +16,12 @@ What differs from the Mac:
   takes the input UIKit queued.
 - **Input.** Game pads through the GameController framework, as on the Mac; a
   hardware keyboard (UIKey presses, as Mac key codes); a mouse or trackpad on
-  iPad (GCMouse, pointer locked). No touch controls yet.
+  iPad (GCMouse, pointer locked). Touch works the menus: a finger places the
+  UI's cursor and holds the left button (`shell::touch`), and the menus' own
+  cursor (a Flash clip they attach on a PC or Mac) is left out unless a mouse is
+  connected (`hide_ui_cursor`, `games/common/shell_common.mm`). No touch
+  controls for gameplay yet. `SCIMITAR_TRACE_INPUT=1` logs where touches land
+  on the UI's 1280x720 stage.
 - **Audio.** No CoreAudio HAL: Wwise's device questions get a fixed 48 kHz
   stereo device (with a Mac's stereo channel layout), and its output unit is
   RemoteIO (`platform/src/audio.cpp`).

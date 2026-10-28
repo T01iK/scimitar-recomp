@@ -55,6 +55,16 @@ void key_up(Context& c, uint16_t mac_key, bool ctrl, bool alt, bool shift);
 void mouse_motion(float dx, float dy, float dz);
 void mouse_button(uint32_t number, bool down);
 
+// A touch on the game's picture (iOS), at x, y as fractions of its width and
+// height: the UI's mouse cursor goes there (with the next MacGetMouseState),
+// and the left button is down from its start to its end (any thread).
+enum class Touch { Began, Moved, Ended };
+void touch(Touch phase, float x, float y);
+
+// The menus' own mouse cursor (the Flash clip they attach on a PC or Mac) is
+// left out while `hidden` says so. Once the image is loaded, before the UI.
+void hide_ui_cursor(bool (*hidden)());
+
 // Once per pump: scripted keys and pad (SCIMITAR_KEYS, SCIMITAR_PAD), the game
 // pad, and the switch between pad and keyboard input.
 void pump_input(Context& c);

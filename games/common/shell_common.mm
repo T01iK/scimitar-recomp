@@ -69,8 +69,70 @@ struct Mouse {
         bool down;
     };
     std::vector<Button> buttons;
+    bool touched = false;  // a touch moved since the last MacGetMouseState, to tx, ty
+    float tx = 0, ty = 0;
 };
 Mouse g_mouse;
+
+// The UI's cursor (scimitar::g_FireMouseCursorPositionX and Y): what the game
+// sends its Flash movies as the mouse's place, on their 1280x720 stage. Mouse
+// motion moves it (MouseKeyboardPadEmulator::UpdateFireMouse); a touch sets
+// it. The menus' stage is centred on the screen at the scale that fits it
+// (games/ac2/view.cpp, hud.cpp; with SCIMITAR_ASPECT=16:9 the picture is that
+// rectangle), and a movie's viewport origin moves only its drawing.
+void place_ui_cursor(Context& c, float fx, float fy) {
+    static const uint32_t x_at = scimitar::guest_symbol_or_0("__ZN8scimitar26g_FireMouseCursorPositionXE");
+    static const uint32_t y_at = scimitar::guest_symbol_or_0("__ZN8scimitar26g_FireMouseCursorPositionYE");
+    if (!x_at || !y_at) return;
+    const float w = (float)g_mode.have_w, h = (float)g_mode.have_h;
+    const float s = std::min(w / 1280.0f, h / 720.0f);
+    const long x = std::lround((fx * w - (w - 1280.0f * s) * 0.5f) / s);
+    const long y = std::lround((fy * h - (h - 720.0f * s) * 0.5f) / s);
+    c.mem->write<int32_t>(x_at, (int32_t)std::clamp(x, 0L, 1279L));
+    c.mem->write<int32_t>(y_at, (int32_t)std::clamp(y, 0L, 719L));
+    if (std::getenv("SCIMITAR_TRACE_INPUT")) game::log("input: touch at (%ld, %ld) on the UI's stage\n", x, y);
+}
+
+// The menus' mouse cursor: on a PC or Mac (Common.PCUtils.isPC) the title
+// menu and the pop-ups attach the library clip "marker" as "menuCursor" (or
+// "cursor"; MovieClip.attachMovie) and move it to the mouse on every move.
+// Hidden, it is never attached, and the ActionScript moving it moves nothing.
+// The Flash player's MovieClip methods are MovieDispatchProc(NativeInfo*),
+// reached only through its table of natives, so its function table entry is
+// replaced (no re-translation). NativeInfo: +8 the argument count, +0xc the
+// arguments (ScriptAtom, 4 bytes each), +0x1c the method (0 attachMovie: the
+// library name, the new clip's name, its depth). A string atom is a
+// StringRep16* tagged 4 in its low three bits, its characters at +0x10
+// (8-bit) or else at +4 (wchar_t).
+scimitar::GuestFn g_movie_dispatch = nullptr;
+bool (*g_cursor_hidden)() = nullptr;
+
+bool atom_is(const scimitar::GuestMemory& m, uint32_t atom, const char* want) {
+    if ((atom & 7) != 4 || atom < 8) return false;
+    const uint32_t rep = atom & ~7u;
+    const uint32_t chars = m.read<uint32_t>(rep + 0x10), wide = chars ? 0 : m.read<uint32_t>(rep + 4);
+    if (!chars && !wide) return false;
+    for (uint32_t k = 0;; k++) {
+        const uint32_t ch = chars ? m.read<uint8_t>(chars + k) : m.read<uint32_t>(wide + 4 * k);
+        if (ch != (uint8_t)want[k]) return false;
+        if (!ch) return true;
+    }
+}
+
+void movie_dispatch(Context& c) {
+    const scimitar::GuestMemory& m = *c.mem;
+    const uint32_t info = scimitar::arg32(c, 0);
+    if (info && m.read<uint32_t>(info + 0x1c) == 0 && (int32_t)m.read<uint32_t>(info + 8) >= 2 && g_cursor_hidden()) {
+        const uint32_t args = m.read<uint32_t>(info + 0xc);
+        const uint32_t name = args ? m.read<uint32_t>(args + 4) : 0;
+        if (args && atom_is(m, m.read<uint32_t>(args), "marker") &&
+            (atom_is(m, name, "menuCursor") || atom_is(m, name, "cursor"))) {
+            if (std::getenv("SCIMITAR_TRACE_UI")) game::log("ui: menu cursor left out\n");
+            return scimitar::shim_return(c, 0);
+        }
+    }
+    g_movie_dispatch(c);
+}
 
 void modifiers(Context& c, bool ctrl, bool alt, bool shift) {
     scimitar::call_guest(c, game_functions().update_modifiers, {ctrl ? 1u : 0u, alt ? 1u : 0u, shift ? 1u : 0u});
@@ -369,6 +431,22 @@ void mouse_button(uint32_t number, bool down) {
     g_mouse.buttons.push_back({number, down});
 }
 
+void touch(Touch phase, float x, float y) {
+    if (phase == Touch::Began) g_keys_used = true;
+    std::lock_guard<std::mutex> l(g_mouse.lock);
+    g_mouse.touched = true, g_mouse.tx = x, g_mouse.ty = y;
+    if (phase != Touch::Moved) g_mouse.buttons.push_back({0, phase == Touch::Began});
+}
+
+void hide_ui_cursor(bool (*hidden)()) {
+    const uint32_t at = scimitar::guest_symbol_or_0("__Z17MovieDispatchProcP10NativeInfo");
+    auto* entry = at ? const_cast<scimitar::FuncEntry*>(scimitar::find_function(at)) : nullptr;
+    g_cursor_hidden = hidden;
+    if (!entry || g_movie_dispatch) return;
+    g_movie_dispatch = entry->fn;
+    entry->fn = movie_dispatch;
+}
+
 void pump_input(Context& c) {
     press_scripted_keys(c);
     switch_input(c, poll_gamepad());
@@ -521,9 +599,11 @@ using namespace shell;
 // void MacGetMouseState(float* dx, float* dy, float* dz, unsigned short max,
 //                       unsigned* buttons, unsigned* pressed, unsigned short* count)
 // Motion since the last call, and up to `max` button events (button number,
-// and 1 for a press).
+// and 1 for a press). A touch places the UI's cursor first, so that the game
+// sends its movies the move before the press.
 void ov_MacGetMouseState(Context& c) {
     std::lock_guard<std::mutex> l(g_mouse.lock);
+    if (g_mouse.touched) place_ui_cursor(c, g_mouse.tx, g_mouse.ty), g_mouse.touched = false;
     c.mem->write<float>(arg32(c, 0), g_mouse.dx);
     c.mem->write<float>(arg32(c, 1), g_mouse.dy);
     c.mem->write<float>(arg32(c, 2), g_mouse.dz);
