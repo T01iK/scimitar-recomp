@@ -158,6 +158,11 @@ Input, sound and display after that:
   hidden layer does not do: its loading screen ran at 1,400 fps and never
   ended. `D3DPRESENT_INTERVAL_ONE` now paces presents to 60 Hz.
 
+The shared changes (discovery, DirectInput, activation messages, the shader
+path, DirectSound 3D, present pacing) were checked against the other Windows
+ports: AC1 and Revelations built from the same tree (regenerated) run to
+AC1's intro videos and Revelations' main menu, hidden and muted.
+
 Scripted runs: Return presses (`SCIMITAR_KEYS`, Mac key code 36) at frames
 1200-4000, every 400, reach gameplay around frame 8000 with vertical sync on
 (60 fps); W (13) moves, Space (49) jumps.
