@@ -1,0 +1,203 @@
+# Assassin's Creed Revelations (Windows) on this Mac
+
+Can the project run *Assassin's Creed Revelations*, of which only the Windows
+release is at hand (Steam app 201870, `ACRSP.exe`), on arm64 macOS? Started
+2026-10-28. The shared Windows pieces (PE front end, MSVC code in the
+translator, Win32 layer) are built together with the AC1 port
+(`AssassinsCreed_Dx9.exe`); see the git log for who did what.
+
+## The executable
+
+`ACRSP.exe`, 43,674,664 bytes, SHA-1 `3fd192a32e81473a2c8b107d23864cf776272d4e`.
+PE32 i386, GUI subsystem, large-address-aware, `DYNAMIC_BASE` + `NX_COMPAT`,
+preferred base 0x400000. Linker 9.0 (Visual C++ 2008); header timestamp
+2022-11-23 and an Authenticode signature by Ubisoft from 2022 (a re-signed
+re-release; the code is 2011's). PDB path
+`e:\Work\assassin\assassin\acfe\pc\output\win32\exe\scimitar_f.pdb` (not shipped).
+The export directory names the module `scimitar_f.exe`.
+
+| Section | Address | Size | |
+|---|---|---|---|
+| `.text` | 0x00401000 | 0x1f202cf (31.1 MB) | code; MSVC puts switch tables here too |
+| `.rdata` | 0x02322000 | 0x43cb28 | constants, vtables, RTTI, IAT at its start |
+| `.data` | 0x0275f000 | 0x227e00 | |
+| `.tls` | 0x029ff000 | 0x89 | 136 bytes of static TLS template, no callbacks |
+| `.data1` | 0x02a00000 | 0x5f0 | |
+| `.rsrc` | 0x02a01000 | 0x25fedc | icons, dialogs, version |
+| `.reloc` | 0x02c61000 | 0x1bef6e | 862,811 `HIGHLOW` relocations |
+
+Load configuration: a security cookie, and a SafeSEH table of **34,150**
+exception handlers (all code addresses: a free source of function starts). No
+CFG. TLS index at 0x029f004c.
+
+### Relocations
+
+The image can be loaded at its preferred base, so relocations are not needed to
+run it; they matter because they say **which words are addresses**:
+
+| Site → target | Count | What they are |
+|---|---|---|
+| `.text` → `.data` | 257,425 | globals |
+| `.rdata` → `.text` | 244,886 | vtables, SEH tables, function pointer tables |
+| `.text` → `.rdata` | 136,308 | constants, strings, vtables taken in code |
+| `.data` → `.data` | 87,788 | |
+| `.text` → `.text` | 57,600 | code addresses taken in code, and **jump tables inside `.text`** |
+| `.rdata` → `.rdata` | 38,214 | RTTI, nested tables |
+| `.data` → `.text` | 30,506 | callbacks, initialized function pointers |
+
+222,441 distinct code addresses are relocation targets (171,675 referenced from
+data). Without relocations (AC1, Prince of Persia) any data word that falls in
+the code range is a candidate function start, and decoding such words as code is
+what leaves the analyzer with `in`/`out`/`aas`/`iretd` "instructions" (below).
+With them, a code address in data is certain, and relocation sites inside
+`.text` that are not an instruction's operand are data embedded in code (MSVC's
+switch tables), which must not be decoded.
+
+### Imports (322, by DLL)
+
+| DLL | # | Notes |
+|---|---|---|
+| KERNEL32 | 192 | files (incl. overlapped `ReadFileEx`, completion ports), threads, critical sections, events, semaphores, TLS, heaps, `VirtualAlloc`, INI files (`GetPrivateProfile*`), locale/code pages, toolhelp snapshots, `RaiseException`/`RtlUnwind` |
+| USER32 | 31 | one window class, message pump, `SetWindowsHookExA` (keyboard hook), display enumeration, `MessageBox` |
+| WS2_32 | 28 | 27 by ordinal + `WSAIoctl` (Quazal; no servers exist) |
+| ubiorbitapi_r2_loader | 22 | the `mg::orbitclient` C++ client (MSVC `thiscall`): the same methods ACB Mac imports, plus `GetLoginDetails`; saves go through it |
+| binkw32 | 16 | stdcall (`_BinkOpen@8`...); same functions as the Mac build plus `BinkOpenDirectSound`, `BinkSetSoundSystem`, `BinkCopyToBufferRect`, `BinkGetFrameBuffersInfo` |
+| upc_r1_loader | 8 | Uplay R1: `UPLAY_Start`, `Update`, `Quit`, `GetNextEvent`-style overlapped results, product list, `UPLAY_ACH_Write` (achievements) |
+| ole32 | 5 | COM: `CoCreateInstance` for XAudio2 2.7 (its CLSID is in `.rdata`), WMI (`WbemLocator`), DirectSound (Bink) |
+| ADVAPI32, SHELL32 | 4 + 4 | registry reads, `SHGetFolderPathA` (save/settings folder), `ShellExecuteA` |
+| XINPUT1_3 | 3 | by ordinal: `XInputGetState`, `SetState`, `GetCapabilities` |
+| dbghelp | 3 | stack walks for crash reports (stubs) |
+| d3dx9_43 | 2 | `D3DXGetShaderConstantTableEx`, `D3DXCheckTextureRequirements` |
+| OLEAUT32 | 2 | `SysAllocString`, `SysFreeString` (WMI) |
+| d3d9, DINPUT8 | 1 + 1 | `Direct3DCreate9`, `DirectInput8Create`: everything else is COM vtables |
+
+The C runtime is linked statically (no `MSVCR*` import; the `msvcr100d.dll` in
+the folder is not used). Loaded by name at run time: `nvapi.dll`
+(`nvapi_QueryInterface`), `atiadlxx.dll`/`atiadlxy.dll` (`ADL_Main_Control_Create`),
+`dbghelp.dll` (`SymInitialize`, `MiniDumpWriteDump`): all optional GPU and crash
+helpers that may fail.
+
+The executable exports 169 functions, all Wwise (`AK::SoundEngine`,
+`MusicEngine`, `StreamMgr`, `MemoryMgr`...): free names for the sound engine.
+
+### Graphics, audio, input
+
+- **Direct3D 9 only.** `Direct3DCreate9` plus two D3DX helpers; no D3D10/11 or
+  DXGI anywhere in the binary. The archives hold D3D9 shader bytecode, the same
+  kind the AC2 PC-data work translates (`platform/src/d3d9_arb.cpp`).
+- **Audio: XAudio2 2.7** through COM (CLSID `5a508685-…`, also the debug CLSID
+  and `IID_IXAudio2`), which answers the old open question of how these games
+  reach audio without importing a sound DLL. Bink videos use DirectSound.
+- **Input:** DirectInput 8 (keyboard, mouse; `IID_IDirectInput8A/W` in
+  `.rdata`), XInput 1.3 for pads, and a low-level keyboard hook.
+
+### DRM and launcher checks
+
+No Steam API (no `steam_api.dll`, no SteamStub `.bind` section), no packer.
+The checks are Ubisoft's: `UPLAY_Start` through `upc_r1_loader.dll` (Uplay R1;
+the strings `IsUplayEnabled`, `UplayPassport*` suggest the old Uplay Passport
+flow), and the Orbit client, whose `StartLauncher`/`GetInstallationErrorNum`
+are the launcher handshake ACB Mac also makes. Both are imports, so the platform
+layer answers them: an offline Uplay that owns the base game, and the local
+Orbit of `platform/src/orbit.cpp`.
+
+## Route 1: ACR's data through the Mac Brotherhood executable
+
+Tested 2026-10-28 with a bundle of symlinks (the ACB Mac app with ACR's
+`DataPC*.forge` linked as `DataMAC*.forge` and ACR's videos), run hidden and
+muted: `build/acb` starts, opens `DataMAC.forge` and dies in its loading thread
+on the first object, an indirect call through a null vtable slot in
+`FastLoadSerializer::SerializeObject`, reached from `MaterialTemplate::FastLoad`
+→ `MetaOperator` → `LightingStack::FastLoad`. The stream was misread.
+
+Two reasons, each enough on its own:
+
+1. **The objects' layouts differ between the games.** FastLoad records are the
+   fields in order with no tags or versions. The root `World` object of the
+   title-screen archive, ACB PC against ACR PC (the same container, both
+   Windows): the same fields mostly, but ACR drops a 4-byte field at +0x3a,
+   changes one at +0x1d0, adds an object reference at +0x260 and adds fields at
+   the end. Every class Ubisoft changed in that year would need a converter,
+   and classes ACR added have no code in ACB at all.
+2. **The PC records ACB's engine would need rewritten** (as AC2's
+   `pc_data.cpp` does for AC2) **differ from AC2's.** Wired into ACB and run on
+   ACB's own PC data, the AC2 converter fails on the first shader: ACB's
+   `ShaderPermutation` has 25 flag bytes instead of 15, loads each material
+   parameter through its own FastLoad, adds a byte array and ends with
+   `CustomSerializeFastLoad`. (That experiment was reverted.)
+
+Running AC2 on the Windows release's data worked because Mac and PC AC2 are the
+**same build**: every class has the same layout and only platform records
+(shaders, Havok packfiles, one mesh field) differ. Between two games a year
+apart that premise fails. What the AC2 PC-data work does give route 2 is the
+D3D9 bytecode translator and knowledge of the PC formats.
+
+## Route 2: recompiling `ACRSP.exe`
+
+### Function discovery and translator coverage
+
+With the AC1 session's PE front end (in progress, 2026-10-28) the analyzer finds
+199,951 function starts by recursive descent from the entry point, exports,
+RTTI vtables and code addresses found in data, and translates 197,088 of them
+(98.6%; 95.5% of 7.68M instructions) on their own. What stops the rest:
+
+| Blocker | Functions | Real? |
+|---|---|---|
+| cannot decode, overlapping instructions, `in`/`out`/`aas`/`daa`/`iretd`/`insb`/`cli`/`sti`/`salc`/`int1`/`into`/`xlat`/`les`/`lds`/`bound`, segment registers `es`/`ds`/`ss`/`cs` | ~2,400 | no: data decoded as code, from words that only look like code addresses. Relocations remove them |
+| branch leaves the function, call to a non-function address, jump table entry outside | ~260 | partly: functions split at a false start in the middle |
+| `loop`/`loope`/`loopne`/`jecxz`, `enter` | ~190 | yes, in the CRT's assembly (`memcpy`, `strlen`...) and hand-written code; cheap to add |
+| `pextrw`, `pinsrw` | 22 | yes (SSE2) |
+| `fs:` operands | (counted in the census) | yes: 106k accesses, SEH frames (`fs:[0]`) and TLS (`fs:[0x2c]`) |
+
+A linear sweep (docs/ANVIL_FAMILY.md) counts 13.4M instructions: x87 1.2%
+(heavier than the Mac builds' 0.2%, mostly MSVC's float returns and
+conversions), 175k `ret imm` (stdcall/thiscall), 106k `fs:` accesses.
+
+### Matching to ACB Mac (names)
+
+The symbolized ACB Mac binary can name ACR's functions where the two compiled
+the same source. Cheap anchors, measured 2026-10-28:
+
+- **Strings:** ACB's `__cstring`/`__const` hold 12,982 strings, ACR's
+  `.rdata`/`.data` 12,556; 8,723 are in both. A string referenced by exactly one
+  function in each binary pairs those functions: **654** ACR functions.
+- **Immediates** (32-bit constants outside the address ranges, from an
+  `objdump` sweep of both): 7,602 values sit in exactly one function in each;
+  they anchor **1,321** ACR functions, 711 of them by two or more agreeing
+  constants. Most are statechart registrations, fight and navigation code,
+  the AI's `StatechartRegister` functions, and Havok.
+- **Names for free:** 169 Wwise exports, ~300 RTTI type names (libraries),
+  322 imports, and the 22 Orbit methods.
+
+So about 2,000 functions are named from cheap anchors. Propagating along call
+graphs (the n-th call of a matched function to the n-th call of its partner,
+vtable slot k to slot k of a matched vtable) should reach far more, but across
+two compilers it is inexact; it is a tool to build, not a number yet. Names are
+for understanding and for finding the functions the port overrides; the
+translation does not need them.
+
+### Work estimate per piece
+
+Rough guesses for one developer, not measurements; shared pieces (marked *) are
+shared with the AC1 port and counted once for both.
+
+| Piece | Estimate | Notes |
+|---|---|---|
+| PE loader, discovery, relocation-driven code/data separation* | days | AC1's front end exists; relocations and the SafeSEH table are ACR's addition |
+| Translator: `fs:` (fake TIB per thread), thiscall/fastcall/stdcall at host boundaries, `loop`/`jecxz`/`enter`, `pextrw`/`pinsrw`, x87 compares* | 1 week | SEH needs a real dispatcher only if the game raises exceptions; on the Mac nothing threw |
+| Full image translating and compiling | 1-2 days | the AC2/ACB pipeline (64 parts) |
+| Win32: KERNEL32/USER32/ADVAPI32/SHELL32/ole32* | 1-2 weeks | handles, files, threads, sync, heaps, INI files, window + message pump → the Cocoa shell |
+| Direct3D 9 → Metal | 4-8 weeks | the largest piece: device and resource COM objects, render states, D3D9 bytecode → MSL (via the existing ARB path or directly), `D3DXGetShaderConstantTableEx` |
+| XAudio2 2.7 → CoreAudio | 1 week | COM `IXAudio2`, mastering/source/submix voices; Wwise does the mixing |
+| DirectInput 8, XInput → keyboard/mouse/virtual pad | 3-5 days | |
+| Bink (stdcall imports) | 1-2 days | `platform/src/bink.cpp` behind stdcall shims |
+| Orbit (thiscall) and Uplay R1 offline | 2-3 days | over `platform/src/orbit.cpp` |
+| Winsock, nvapi/ADL/dbghelp/WMI | 1-2 days | fail cleanly: offline, no vendor GPU APIs |
+
+First window: about three weeks of the above (translation, Win32 core, window
+creation). First rendered frame: plus the D3D9 device. Playable: two to three
+months.
+
+## Status
+
+See the end of this file for what has been built; updated as work lands.
