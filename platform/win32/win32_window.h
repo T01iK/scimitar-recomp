@@ -21,6 +21,8 @@ void window_size(uint32_t hwnd, int* w, int* h);
 // The window's size changed as Windows changes it for a full-screen device
 // (CreateDevice, Reset): its rectangles follow, and the game gets WM_SIZE.
 void window_resized(Context& c, uint32_t hwnd, int w, int h);
+// Cmd-Q or the close button: WM_CLOSE to the game, then the process ends.
+void request_quit();
 
 // Input, from Cocoa events (Mac virtual key codes, NSEventType values).
 void key_event(unsigned short mac_keycode, bool down);

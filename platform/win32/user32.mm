@@ -9,6 +9,11 @@
 // SCIMITAR_HIDDEN=1 keeps the window on screen but transparent and
 // click-through, with no Dock icon and no focus taken, as the Mac ports do.
 //
+// Quitting (Cmd-Q, the window's close button) sends the game WM_CLOSE, as
+// Alt-F4 does on Windows: the game ends itself (WM_QUIT, ExitProcess). If it
+// has not after two seconds the process ends at once; never through exit(),
+// whose static destructors would run under the game's threads.
+//
 // As in the Mac ports: Cmd-Return or Ctrl-Cmd-F toggles full screen (the
 // picture keeps the game's aspect, letterboxed), and F6 shows or hides a
 // statistics overlay (frame rate, CPU, memory); SCIMITAR_STATS=1 starts with
@@ -17,6 +22,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 
 #include <mach/mach.h>
+#include <unistd.h>
 #include <sys/resource.h>
 
 #include <algorithm>
@@ -34,6 +40,10 @@
 
 // The window's content: the game's Metal view, as large as fits at the game's
 // aspect, centred on black, with the F6 overlay above it.
+// Cmd-Q and the close button, to the game (request_quit).
+@interface ScimitarAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
+@end
+
 @interface ScimitarGameView : NSView
 @property(nonatomic) NSSize aspect;
 @property(nonatomic, strong) NSView* game;
@@ -113,6 +123,11 @@ void post(uint32_t hwnd, uint32_t msg, uint32_t w, uint32_t l) {
         return;
     }
     g_queue.push_back({hwnd, msg, w, l});
+}
+
+ScimitarAppDelegate* app_delegate() {
+    static ScimitarAppDelegate* d = [ScimitarAppDelegate new];
+    return d;
 }
 
 uint32_t send(Context& c, uint32_t hwnd, uint32_t msg, uint32_t w, uint32_t l) {
@@ -220,6 +235,7 @@ void app_init() {
         NSMenu* menu = [[NSMenu alloc] init];
         [menu addItemWithTitle:@"Quit Assassin's Creed" action:@selector(terminate:) keyEquivalent:@"q"];
         app.submenu = menu;
+        NSApp.delegate = app_delegate();
         NSMenuItem* view = [[NSMenuItem alloc] init];
         [bar addItem:view];
         NSMenu* view_menu = [[NSMenu alloc] initWithTitle:@"View"];
@@ -428,7 +444,36 @@ void window_key(unsigned short mac_keycode, bool down) {
     if (hwnd) post(hwnd, down ? 0x100 : 0x101, vk, down ? 1u : 0xc0000001u);
 }
 
+void request_quit() {
+    uint32_t hwnd = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        if (!g_windows.empty()) hwnd = g_windows.begin()->first;
+    }
+    if (hwnd) post(hwnd, 0x0010, 0, 0);  // WM_CLOSE
+    static std::atomic<bool> armed{false};
+    if (armed.exchange(true)) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * (int64_t)NSEC_PER_SEC),
+                   dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+                       std::fflush(nullptr);
+                       _exit(0);
+                   });
+}
+
 }  // namespace scimitar::win32
+
+@implementation ScimitarAppDelegate
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
+    (void)sender;
+    scimitar::win32::request_quit();
+    return NSTerminateCancel;
+}
+- (BOOL)windowShouldClose:(NSWindow*)window {
+    (void)window;
+    scimitar::win32::request_quit();
+    return NO;
+}
+@end
 
 namespace scimitar::imports {
 using namespace scimitar::win32;
@@ -484,6 +529,7 @@ W32(user32, CreateWindowExA) {
                                                        defer:NO];
         ns.contentAspectRatio = NSMakeSize(w, h);
         ns.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+        ns.delegate = app_delegate();
         ns.title = [NSString stringWithUTF8String:wp->title.c_str()] ?: @"Assassin's Creed";
         ns.acceptsMouseMovedEvents = YES;
         ns.backgroundColor = NSColor.blackColor;
