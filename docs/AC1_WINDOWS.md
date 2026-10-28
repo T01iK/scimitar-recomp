@@ -146,12 +146,21 @@ discovery changes).
 -DSCIMITAR_GAMES=ac1`): the C runtime starts, the engine reads its settings, creates
 its threads (job, sound, loader), opens the forge archives, creates DirectSound
 buffers and DirectInput devices, creates its window on an engine thread
-(2560x1440 here), Direct3D 9 and a full-screen device, plays the loading-screen
-video (`videos/LoadingScreen.bik`) through Bink, and with keys pressed
-(`SCIMITAR_KEYS`) reaches the **title screen** ("Press Any Key To Continue") and the
-profile screens ("Create New Profile", name entry), all drawn by the game's own D3D9
-shaders on Metal (about 70 draws a frame, two dozen pipelines). Screenshots of both
-are outside the repository (`../screenshots/ac1`).
+(2560x1440 here), Direct3D 9 and a full-screen device. It plays the Ubisoft logo,
+the intro and loading-screen videos (Bink), shows the **title screen**, the profile
+screens (an unattended run types a name: `SCIMITAR_KEYS` reaches the window as key
+messages), writes the profile (`.hdr` under the port's folder), shows the **main
+menu**, and on New Game loads the present-day room and the memory corridor into the
+Animus tutorial: **gameplay with the HUD** (synchronisation bar, controls, the
+"Puppeteering" tutorial panel), the 3D scene drawn with shadow maps (4096x1024),
+a depth pass and the bloom chain, 900-2,000 draws a frame. All of it by the game's
+own D3D9 shaders on Metal. Screenshots are outside the repository
+(`../screenshots/ac1`).
+
+The Animus tutorial renders correctly (Altaïr, the scholars, shadows, fog, bloom and
+colour grading, the HUD). Not done: the frame rate in 3D is low (roughly 10-25 fps at
+2560x1440, unprofiled: one command buffer waited for per frame, a pipeline key built
+per draw, exact 80-bit x87 arithmetic), and keys must be scripted by frame.
 
 What it took at run time, besides the shims:
 - **Code below a function's entry.** A PE function may jump back to code before
@@ -176,6 +185,11 @@ What it took at run time, besides the shims:
   strong functions (entry, exports, the call graph) count as evidence against weak
   starts; weak starts decoding to instructions a game never runs (I/O, BCD, far
   pointers) are data.
+- **Render targets start black.** Metal leaves new textures undefined, the game reads
+  targets it has not fully drawn (the bloom chain's edges): uninitialised memory made
+  the scene washed out with magenta edges. Targets are cleared when created.
+- **A draw that samples its own render target** (post-processing) reads a copy taken
+  just before it; Metal has no defined result for the feedback.
 - **Render targets as textures**: render-target textures are made without a
   swizzle and sampled through a swizzled view (an L8 target read as red only made the
   menus pink).
