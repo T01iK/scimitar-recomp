@@ -5,11 +5,19 @@
 // memory is carved from the top of the heap and committed in 4 MB steps.
 #include "scimitar/guest_heap.h"
 
+#include <cxxabi.h>
+#include <dlfcn.h>
+
+#include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
 #include <map>
 #include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "scimitar/imports.h"
@@ -99,7 +107,7 @@ namespace {
 uint64_t g_bucket_bytes[33], g_bucket_count[33];  // by power of two of the size
 }
 
-uint32_t alloc(GuestMemory& m, uint32_t size, uint32_t align) {
+uint32_t alloc_block(GuestMemory& m, uint32_t size, uint32_t align) {
     State& s = state();
     std::lock_guard<std::mutex> lock(s.mutex);
     {
@@ -161,6 +169,140 @@ uint32_t alloc(GuestMemory& m, uint32_t size, uint32_t align) {
     return p;
 }
 
+// ---- SCIMITAR_HEAP_REPORT ----
+namespace {
+
+thread_local const Context* t_site = nullptr;
+
+int report_seconds() {
+    static const int secs = std::getenv("SCIMITAR_HEAP_REPORT") ? std::atoi(std::getenv("SCIMITAR_HEAP_REPORT")) : 0;
+    return secs;
+}
+
+// Up to eight guest return addresses, innermost first, or one host address
+// with the top bit set.
+using Origin = std::array<uint64_t, 8>;
+
+struct Tracker {
+    std::mutex mutex;
+    std::map<Origin, uint32_t> ids;
+    std::vector<Origin> origins;
+    std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> live;  // payload -> size, origin
+};
+
+Tracker& tracker() {
+    static Tracker t;
+    return t;
+}
+
+Origin origin_of(GuestMemory& m, const void* host_caller) {
+    Origin o{};
+    const Context* c = t_site;
+    if (!c) {
+        o[0] = reinterpret_cast<uintptr_t>(host_caller) | (1ull << 63);
+        return o;
+    }
+    o[0] = m.read<uint32_t>(c->esp);
+    // The game keeps frame pointers: walk the ebp chain while it stays on
+    // this thread's stack, just above esp.
+    uint32_t f = c->ebp;
+    for (size_t k = 1; k < o.size(); k++) {
+        if (f <= c->esp || f - c->esp > (1u << 20)) break;
+        o[k] = m.read<uint32_t>(f + 4);
+        const uint32_t next = m.read<uint32_t>(f);
+        if (next <= f) break;
+        f = next;
+    }
+    return o;
+}
+
+std::string host_name(uint64_t a) {
+    Dl_info info{};
+    const void* p = reinterpret_cast<const void*>(a & ~(1ull << 63));
+    if (!dladdr(p, &info) || !info.dli_sname) return "host?";
+    int status = 0;
+    char* d = abi::__cxa_demangle(info.dli_sname, nullptr, nullptr, &status);
+    std::string name = status == 0 && d ? d : info.dli_sname;
+    std::free(d);
+    return "host " + name.substr(0, 90);
+}
+
+bool zero_page(const uint8_t* p) {
+    const uint64_t* q = reinterpret_cast<const uint64_t*>(p);
+    for (int i = 0; i < 512; i++)
+        if (q[i]) return false;
+    return true;
+}
+
+void report(GuestMemory& m) {
+    Tracker& t = tracker();
+    std::lock_guard<std::mutex> lock(t.mutex);
+    struct Sum {
+        uint64_t bytes = 0, zero = 0, blocks = 0;
+    };
+    std::vector<Sum> sums(t.origins.size());
+    uint64_t total = 0, total_zero = 0;
+    for (const auto& [p, e] : t.live) {
+        Sum& s = sums[e.second];
+        s.bytes += e.first, s.blocks++;
+        total += e.first;
+        for (uint32_t a = (p + 4095) & ~4095u; a + 4096 <= p + e.first; a += 4096)
+            if (zero_page(m.ptr(a))) s.zero += 4096, total_zero += 4096;
+    }
+    const Usage u = usage();
+    std::fprintf(stderr, "heap-report: %llu MB live in %zu blocks (%llu MB of whole zero pages), %llu MB carved\n",
+                 (unsigned long long)(total >> 20), t.live.size(), (unsigned long long)(total_zero >> 20),
+                 (unsigned long long)(u.carved >> 20));
+    std::vector<uint32_t> order(sums.size());
+    for (uint32_t k = 0; k < order.size(); k++) order[k] = k;
+    std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return sums[a].bytes > sums[b].bytes; });
+    for (uint32_t k : order) {
+        if (sums[k].bytes < (64u << 10)) break;
+        std::string where;
+        const Origin& o = t.origins[k];
+        if (o[0] >> 63) {
+            where = host_name(o[0]);
+        } else {
+            char buf[16];
+            for (uint64_t a : o) {
+                if (!a) break;
+                std::snprintf(buf, sizeof buf, " %08x", (uint32_t)a);
+                where += buf;
+            }
+        }
+        std::fprintf(stderr, "heap-report: %9llu KB %8llu blocks %9llu KB zero |%s\n",
+                     (unsigned long long)(sums[k].bytes >> 10), (unsigned long long)sums[k].blocks,
+                     (unsigned long long)(sums[k].zero >> 10), where.c_str());
+    }
+}
+
+void record(GuestMemory& m, uint32_t p, uint32_t size, const void* host_caller) {
+    const Origin o = origin_of(m, host_caller);
+    Tracker& t = tracker();
+    std::lock_guard<std::mutex> lock(t.mutex);
+    static std::once_flag once;
+    std::call_once(once, [&m] {
+        std::thread([&m] {
+            std::this_thread::sleep_for(std::chrono::seconds(report_seconds()));
+            report(m);
+        }).detach();
+    });
+    auto [it, added] = t.ids.emplace(o, (uint32_t)t.origins.size());
+    if (added) t.origins.push_back(o);
+    t.live[p] = {size, it->second};
+}
+
+}  // namespace
+
+GuestSite::GuestSite(const Context& c) : previous_(t_site) { t_site = &c; }
+GuestSite::~GuestSite() { t_site = previous_; }
+
+uint32_t alloc(GuestMemory& m, uint32_t size, uint32_t align) {
+    const uint32_t p = alloc_block(m, size, align);
+    if (p && report_seconds()) record(m, p, size, __builtin_return_address(0));
+    return p;
+}
+
 Usage usage() {
     State& s = state();
     std::lock_guard<std::mutex> lock(s.mutex);
@@ -174,6 +316,11 @@ uint32_t size_of(GuestMemory& m, uint32_t p) {
 
 void release(GuestMemory& m, uint32_t p) {
     if (!contains(p)) return;
+    if (report_seconds()) {
+        Tracker& t = tracker();
+        std::lock_guard<std::mutex> lock(t.mutex);
+        t.live.erase(p);
+    }
     State& s = state();
     std::lock_guard<std::mutex> lock(s.mutex);
     uint32_t h = p - kHeader;
@@ -217,6 +364,7 @@ void dump_alloc_trace() {
 
 void imp_malloc(Context& c) {
     count(c, arg32(c, 0));
+    heap::GuestSite site(c);
     shim_return(c, heap::alloc(*c.mem, arg32(c, 0)));
 }
 
@@ -224,6 +372,7 @@ void imp_calloc(Context& c) {
     const uint64_t n = (uint64_t)arg32(c, 0) * arg32(c, 1);
     count(c, (uint32_t)n);
     if (n >> 32) return shim_return(c, 0);
+    heap::GuestSite site(c);
     const uint32_t p = heap::alloc(*c.mem, (uint32_t)n);
     if (p) std::memset(c.mem->ptr(p), 0, (size_t)n);
     shim_return(c, p);
@@ -231,6 +380,7 @@ void imp_calloc(Context& c) {
 
 void imp_realloc(Context& c) {
     const uint32_t old = arg32(c, 0), n = arg32(c, 1);
+    heap::GuestSite site(c);
     if (!old) return shim_return(c, heap::alloc(*c.mem, n));
     const uint32_t have = heap::size_of(*c.mem, old);
     if (!have) fatal("realloc(%08x): not an allocated block", old);

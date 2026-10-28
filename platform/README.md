@@ -20,7 +20,7 @@ the game and implementing what the stubs report is how this layer grows.
 |---|---|
 | `src/posix_io.cpp` | `read`, `lseek` (guest file descriptors are host descriptors), `aio_read`/`aio_error`/`aio_return` (Brotherhood; done at once); the shim registry |
 | `src/libc_mem.cpp` | `memcpy`, `memmove` |
-| `src/guest_heap.cpp` | `malloc`, `calloc`, `realloc`, `free`, `malloc_size` on the guest heap (`scimitar/guest_heap.h`: 1.5 GB at `0x80000000`, size classes plus a merging best-fit map, thread-safe) |
+| `src/guest_heap.cpp` | `malloc`, `calloc`, `realloc`, `free`, `malloc_size` on the guest heap (`scimitar/guest_heap.h`: 1.5 GB at `0x80000000`, size classes plus a merging best-fit map, thread-safe); `SCIMITAR_HEAP_REPORT=<seconds>` prints the live blocks by origin (guest call stack or host function) that long after the first allocation, with how much of each is still all zero |
 | `src/libc_string.cpp` | `mem*`, `bzero`, `str*` (incl. `strlcpy`, `strdup`), `__tolower`/`__toupper`, `wcs*`/`wmem*` on 32-bit `wchar_t` |
 | `src/libc_printf.cpp` | `printf`, `sprintf`, `snprintf`, `vsprintf`, `vsnprintf`, `swprintf`, `vswprintf`: formats parsed with arguments from the guest `va_list` (`guest_format`) |
 | `src/pthread.cpp` | guest threads (`pthread_create`, `pthread_create_suspended_np` + `thread_resume`, join, exit, attributes): host threads with their own `Context` and a guest stack; mutexes, condition variables (incl. timed and relative waits), rwlocks, `pthread_once`, thread-specific data, `pthread_self` and Mach thread ports |

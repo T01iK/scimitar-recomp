@@ -6,6 +6,10 @@
 
 #include "scimitar/guest_memory.h"
 
+namespace scimitar {
+struct Context;
+}
+
 namespace scimitar::heap {
 
 constexpr uint32_t kHeapSize = 0x60000000;
@@ -25,5 +29,22 @@ struct Usage {
     uint64_t in_use, carved, size;
 };
 Usage usage();
+
+// SCIMITAR_HEAP_REPORT=<seconds>: every live block remembers where it came
+// from, and that many seconds after the first allocation the live bytes are
+// printed by origin to stderr ("heap-report:" lines), with how much of each
+// origin's blocks is still all zero. The origin is the guest call stack for
+// blocks a guest import allocates while a GuestSite names its caller, and the
+// host function that called alloc otherwise.
+class GuestSite {
+public:
+    explicit GuestSite(const Context& c);
+    ~GuestSite();
+    GuestSite(const GuestSite&) = delete;
+    GuestSite& operator=(const GuestSite&) = delete;
+
+private:
+    const Context* previous_;
+};
 
 }  // namespace scimitar::heap

@@ -37,7 +37,7 @@ What carries over to a new platform:
 | tvOS | Feasible, near-certain | iOS build with the tvOS SDK; storage and saves; Siri Remote excluded | days |
 | Android | Feasible | a new GPU backend (Vulkan, or WebGPU through Dawn); audio; shell; packaging | 2–4 weeks |
 | Emscripten | Feasible on desktop Chrome, with risks | WebGPU backend; threads and file system in the browser; a very large wasm module | 4–8 weeks |
-| PS Vita | Not feasible as a playable game | CPU: about 3–7 fps estimated from measured per-frame CPU; memory: about twice what fits | — |
+| PS Vita | Not feasible as a playable game | CPU: about 3–7 fps estimated from measured per-frame CPU; memory: tight but reachable | — |
 
 Suggested order: tvOS, then a WebGPU-style backend written once for Android and
 the browser, then Android, then Emscripten. Vita only as a boot-to-title curiosity, if at all.
@@ -77,11 +77,15 @@ Blockers:
    - Some of the cost is translation. Even the original source compiled natively
      for the Vita would likely stay in single digits.
    - This scaling is an estimate. The per-frame CPU above is measured.
-2. **Memory.**
+2. **Memory.** This is tight, but not hopeless: most of the excess is PC-specific
+   or our own overhead (see the heap trace below).
    - A Vita app gets roughly 300–365 MB plus 128 MB of video memory.
-   - The game alone needs 536 MB at the lowest settings. ARMv7 code for the
-     translated game adds 120–150 MB, and our side (shader caches, staging) adds more.
-   - So it needs about twice what fits.
+   - Counting only what the game needs, after three cuts that don't touch the
+     assets, Florence comes to roughly 400 MB:
+     - drop the ARB program text;
+     - trim the audio pools;
+     - size our buffers to what is actually used.
+   - The ARMv7 code for the translated game (80–150 MB) is part of that and is the least certain number.
 3. **Lesser problems, all solvable:**
    - A 32-bit host can't reserve a 2 GB guest block. It would need a "Vita
      layout": image and heap in one small window, with guest addresses wrapping
@@ -89,9 +93,48 @@ Blockers:
    - SGX shaders: 10,598 ARB programs would need to be compiled offline to GXP.
      Compiling on the device is too slow.
 
+### Heap trace (measured)
+
+`SCIMITAR_HEAP_REPORT=90` lists every live block by the guest call stack that
+allocated it. The run used the same Florence setup as above, and
+`/tmp/vita/heapsym.py` and `heapcat.py` name and group the stacks.
+- **Totals:** 558 MB live, 150 MB of it in pages that are still all zero.
+- **How sizes are attributed:** Gear's allocators take memory from the heap in
+  chunks and sub-allocate from them, so each chunk counts toward whatever made it
+  grow. The sizes per system are therefore close, not exact.
+
+| What | Live | Note |
+|---|---|---|
+| Our Metal backend's GPU buffer arena | 192 MB | three 64 MB chunks, 110 MB never touched; the game's vertex and index buffers use about 82 MB |
+| Shaders | 115 MB | 13,329 ARB programs as text: 108 MB, counted directly. PC-only data |
+| Textures (`CompiledTextureMap`) | 68 MB | the game's CPU copy of texture data; the GPU holds another copy |
+| Meshes | 46 MB | |
+| Audio (Wwise pools and banks) | 41 MB | pools sized for PC; the `/sound*` options set them |
+| Object preload block | 19 MB | one block, `ObjectBlockAllocator::AllocatePreloadBlock` |
+| Animation, navigation, UI, physics, streaming | 22 MB | |
+| Thread stacks (ours) | 30 MB | almost all zero |
+| Other | 20 MB | |
+
+The executable image adds about 15 MB that a Vita build would still need: 5.6 MB
+of `__DATA` and the constants in `__TEXT`. The x86 code and the symbol table aren't needed.
+
+What this means:
+- **The assets are about 130 MB in all:** textures, meshes, animation and navigation together.
+  Even halving them with console data would save about 65 MB. The bigger savings are elsewhere:
+  - the shader text: 108 MB, which an offline-translated build doesn't need;
+  - our arena and stacks: about 125 MB of the 222 MB is unused or zero;
+  - the audio pools.
+- **Video memory:** the GPU side needs textures (about 90 MB at these settings)
+  plus the buffers (about 82 MB). That is more than the 128 MB of CDRAM, so some
+  of it would sit in main RAM.
+  - The Vita's memory is shared between CPU and GPU, and the game keeps its own
+    copy of the texture data, so a backend could perhaps sample that copy directly instead of making a second.
+  - Whether GXM accepts that layout is untested.
+
 ### Console data (Xbox 360, PS3, Vita)
 
-Console data would address memory, not CPU, and only after a large conversion project:
+Console data could only help memory, and the heap trace shows assets aren't the main
+cost. So it isn't needed now:
 - **Why it can't be used directly:** both versions are big-endian. Their textures
   are tiled (Xenos) or swizzled (RSX), and their shaders are console binaries
   rather than the ARB programs the PC executable translates.
@@ -99,11 +142,8 @@ Console data would address memory, not CPU, and only after a large conversion pr
   serialized object type's data. One approach is the PC executable's own readers
   with a byte-swapping stream, plus converters for textures, vertex formats and
   shaders.
-- **How much it would save is unknown.** AC2's PC textures are largely the
-  consoles' textures. The consoles fit in 512 MB mostly through tighter engine
-  budgets and no second copy of GPU data in system memory, not through smaller
-  assets. Tracing the guest heap by allocation site (`SCIMITAR_TRACE_ALLOCS`)
-  would show which part of the 536 MB is assets.
+- **What it would save:** at most part of the 130 MB of assets, for a conversion
+  project bigger than the three cuts above.
 - **Liberation's Vita data and executable don't help AC2.** It is a different
   game on a later engine branch, written as native code for the Vita's budgets.
   - What Liberation's 20–30 fps shows is what a game designed for three 444 MHz cores
@@ -120,7 +160,7 @@ Console data would address memory, not CPU, and only after a large conversion pr
   1. Cross-compile the generated code with VitaSDK.
   2. Add the 32-bit "Vita layout".
   3. Write a GXM or vitaGL backend with offline-compiled shaders.
-  4. Put the game through a memory diet.
+  4. Make the three memory cuts.
 
   The likely result is the title screen, or a few frames per second in a city, after weeks to months of work.
 
@@ -208,5 +248,6 @@ tvOS-specific problems:
 - **One portable GPU backend:** WebGPU-shaped, written against Dawn or wgpu, with an
   ARB → WGSL translator next to `arb_msl.cpp`. Bring it up on the Mac first, where
   it can be compared with the Metal path frame by frame, then carry it to Android and the browser.
-- **PS Vita:** CPU and memory were measured (see PS Vita). The remaining cheap
-  step is a guest-heap trace by allocation site, to see how much console data could save.
+- **PS Vita:** CPU, memory and the heap's makeup are measured (see PS Vita).
+  Memory can probably be made to fit. The CPU, at an estimated 3–7 fps, remains
+  the blocker.
