@@ -200,6 +200,19 @@ void window_size(uint32_t hwnd, int* w, int* h) {
     *w = it->second.w, *h = it->second.h;
 }
 
+void window_key(unsigned short mac_keycode, bool down) {
+    key_event(mac_keycode, down);
+    const uint8_t vk = vk_of(mac_keycode);
+    if (!vk) return;
+    uint32_t hwnd = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        g_keys[vk] = down ? 0x80 : 0;
+        if (!g_windows.empty()) hwnd = g_windows.begin()->first;
+    }
+    if (hwnd) post(hwnd, down ? 0x100 : 0x101, vk, down ? 1u : 0xc0000001u);
+}
+
 }  // namespace scimitar::win32
 
 namespace scimitar::imports {

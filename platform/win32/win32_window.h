@@ -20,6 +20,9 @@ void key_event(unsigned short mac_keycode, bool down);
 void mouse_event(int ns_event_type, double dx, double dy);
 void mouse_wheel(double dy);
 void cursor_position(int* x, int* y);
+// A key pressed or released as if typed in the window (scripted input):
+// DirectInput's state, GetKeyboardState and WM_KEYDOWN/WM_KEYUP.
+void window_key(unsigned short mac_keycode, bool down);
 // Called once per presented frame: plays SCIMITAR_KEYS.
 void input_frame(uint64_t frame);
 

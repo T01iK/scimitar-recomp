@@ -97,8 +97,8 @@ void input_frame(uint64_t frame) {
         return v;
     }();
     for (const Press& p : script) {
-        if (frame == p.frame) key_event(p.key, true);
-        if (frame == p.frame + p.hold) key_event(p.key, false);
+        if (frame == p.frame) window_key(p.key, true);
+        if (frame == p.frame + p.hold) window_key(p.key, false);
     }
 }
 
