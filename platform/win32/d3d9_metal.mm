@@ -102,9 +102,13 @@ std::vector<std::tuple<uint32_t, id<MTLBuffer>, uint32_t>> g_retired;
 
 namespace {
 
+// Blocks retired during a frame become free once the GPU has finished that
+// frame: one frame later, as one frame may be in flight.
+std::vector<std::tuple<uint32_t, id<MTLBuffer>, uint32_t>> g_retired_prev;
 void recycle_retired() {
     std::lock_guard<std::mutex> l(g_mem_lock);
-    for (auto& [n, b, off] : g_retired) g_free[n].push_back({b, off});
+    for (auto& [n, b, off] : g_retired_prev) g_free[n].push_back({b, off});
+    g_retired_prev = std::move(g_retired);
     g_retired.clear();
 }
 
@@ -542,6 +546,19 @@ MTLSamplerAddressMode address(uint32_t a) {
 
 // ---- the renderer ----
 
+// What a pipeline state depends on (prepare() fills it).
+struct PipelineKey {
+    uint64_t w[11];
+    bool operator==(const PipelineKey& o) const { return std::memcmp(w, o.w, sizeof w) == 0; }
+};
+struct PipelineKeyHash {
+    size_t operator()(const PipelineKey& k) const {
+        uint64_t h = 1469598103934665603ull;
+        for (uint64_t v : k.w) h = (h ^ v) * 1099511628211ull, h ^= h >> 29;
+        return (size_t)h;
+    }
+};
+
 struct Renderer {
     id<MTLCommandBuffer> cmd = nil;
     id<MTLRenderCommandEncoder> enc = nil;
@@ -552,13 +569,15 @@ struct Renderer {
     bool pending_clear = false;
     uint32_t clear_flags = 0, clear_color = 0, clear_stencil = 0;
     float clear_z = 1;
-    std::unordered_map<std::string, id<MTLRenderPipelineState>> pipelines;
+    std::unordered_map<PipelineKey, id<MTLRenderPipelineState>, PipelineKeyHash> pipelines;
     std::unordered_map<uint64_t, id<MTLDepthStencilState>> depth_states;
     std::unordered_map<uint64_t, id<MTLSamplerState>> samplers;
     id<MTLBuffer> zeros = nil;         // attributes the declaration lacks
     id<MTLTexture> white2d = nil, whitecube = nil, white3d = nil;
-    id<MTLBuffer> upload = nil;        // DrawPrimitiveUP data, per frame
+    id<MTLBuffer> upload = nil;        // DrawPrimitiveUP data, this frame's of uploads[2]
+    id<MTLBuffer> uploads[2] = {};
     uint32_t upload_used = 0;
+    id<MTLCommandBuffer> in_flight = nil;  // the previous frame, which the GPU may still run
     id<MTLTexture> backbuffer_tex = nil;
     uint64_t skipped = 0;
     // Textures the next draw samples while drawing into them: copies to read.
@@ -777,10 +796,16 @@ bool prepare(Device* d, const Streams& st, id<MTLRenderCommandEncoder> enc) {
     }();
     for (int id : skip_ps)
         if (id == cp->id) return false;
-    // Vertex attributes from the declaration.
-    MTLVertexDescriptor* vd = [MTLVertexDescriptor vertexDescriptor];
-    uint32_t declared = 0, uint_attribs = 0, int_attribs = 0, used_streams = 0;
-    std::string key;
+    // Vertex attributes from the declaration: what the program reads, by
+    // stream (the descriptor itself is built only for a new pipeline).
+    struct Attr {
+        int a;
+        uint32_t stream, offset;
+        VertexFormat vf;
+    };
+    Attr attrs[16];
+    int nattrs = 0;
+    uint32_t declared = 0, uint_attribs = 0, int_attribs = 0;
     for (size_t k = 0; k + 8 <= decl->elements.size(); k += 8) {
         const uint8_t* e = &decl->elements[k];
         const uint32_t stream = e[0] | e[1] << 8, offset = e[2] | e[3] << 8, type = e[4], usage = e[6], index = e[7];
@@ -791,76 +816,78 @@ bool prepare(Device* d, const Streams& st, id<MTLRenderCommandEncoder> enc) {
         declared |= 1u << a;
         if (vf.kind == 1) uint_attribs |= 1u << a;
         if (vf.kind == 2) int_attribs |= 1u << a;
-        vd.attributes[a].format = vf.format;
-        vd.attributes[a].offset = offset;
-        vd.attributes[a].bufferIndex = 1 + stream;
-        used_streams |= 1u << stream;
-        char buf[48];
-        std::snprintf(buf, sizeof buf, "%d:%u:%u:%u,", a, stream, offset, type);
-        key += buf;
+        attrs[nattrs++] = {a, stream, offset, vf};
     }
     const arb::Program& pv = vertex_program(cv, cp->fragment.varyings, uint_attribs, int_attribs);
     if (!pv.ok) return false;
-    // Attributes the program reads that the declaration lacks read zeros.
-    bool zeros = false;
-    for (int a = 0; a < 16; a++)
-        if ((pv.attribs >> a & 1) && !(declared >> a & 1)) {
-            zeros = true;
-            vd.attributes[a].format = MTLVertexFormatFloat4;
-            vd.attributes[a].offset = 0;
-            vd.attributes[a].bufferIndex = 30;
-            key += "z" + std::to_string(a) + ",";
-        }
-    for (int a = 0; a < 16; a++)  // attributes the program does not read are left out
-        if ((declared >> a & 1) && !(pv.attribs >> a & 1)) {
-            vd.attributes[a].format = MTLVertexFormatInvalid;
-            declared &= ~(1u << a);
-        }
-    // Streams only some unread attribute came from are not bound either.
-    used_streams = 0;
-    for (size_t k = 0; k + 8 <= decl->elements.size(); k += 8) {
-        const uint8_t* e = &decl->elements[k];
-        const uint32_t stream = e[0] | e[1] << 8;
-        if (stream == 0xff || stream >= 16) break;
-        const int a = attribute_of(e[6], e[7]);
-        if (a >= 0 && (declared >> a & 1) && vd.attributes[a].bufferIndex == 1 + stream) used_streams |= 1u << stream;
-    }
+    const uint32_t zeros = pv.attribs & ~declared;  // read but not declared: zeros
+    uint32_t used_streams = 0, instanced = 0;
+    for (int k = 0; k < nattrs; k++)
+        if (pv.attribs >> attrs[k].a & 1) used_streams |= 1u << attrs[k].stream;
+    // The pipeline's key: everything the descriptor below depends on.
+    const uint32_t* rs = d->render_state;
+    PipelineKey key{};
+    key.w[0] = (uint64_t)(uintptr_t)cv;
+    key.w[1] = (uint64_t)(uintptr_t)cp;
+    key.w[2] = (uint64_t)(uintptr_t)decl;
     for (uint32_t s = 0; s < 16; s++) {
         if (!(used_streams >> s & 1)) continue;
-        if (!st.buffer[s] || !st.stride[s]) {
-            // A stream with stride 0 is a constant for every vertex.
-            vd.layouts[1 + s].stepFunction = MTLVertexStepFunctionConstant;
-            vd.layouts[1 + s].stepRate = 0;
-            vd.layouts[1 + s].stride = 16;
-        } else {
-            const uint32_t freq = d->stream_freq[s];
-            const bool instance = (freq >> 30) == 2;
-            vd.layouts[1 + s].stride = st.stride[s];
-            vd.layouts[1 + s].stepFunction = instance ? MTLVertexStepFunctionPerInstance : MTLVertexStepFunctionPerVertex;
-            vd.layouts[1 + s].stepRate = 1;
-        }
-        key += "s" + std::to_string(s) + ":" + std::to_string(st.stride[s]) + ((d->stream_freq[s] >> 30) == 2 ? "i" : "") + ",";
+        const uint64_t stride = st.buffer[s] ? st.stride[s] : 0;
+        key.w[3 + s / 4] |= (stride & 0xffff) << (16 * (s % 4));
+        if ((d->stream_freq[s] >> 30) == 2) instanced |= 1u << s;
     }
-    if (zeros) {
-        vd.layouts[30].stride = 16;
-        vd.layouts[30].stepFunction = MTLVertexStepFunctionConstant;
-        vd.layouts[30].stepRate = 0;
-    }
-    // Blending and outputs.
-    const uint32_t* rs = d->render_state;
-    char buf[256];
-    std::snprintf(buf, sizeof buf, "|%d%d%d%d|%p|%p|%d,%d,%d,%d,%d|%u,%u,%u,%u,%u,%u,%u,%u|%x,%x,%x,%x|%u",
-                  r->colors[0].no_alpha, r->colors[1].no_alpha, r->colors[2].no_alpha, r->colors[3].no_alpha, (void*)cv,
-                  (void*)cp, (int)r->color_formats[0], (int)r->color_formats[1], (int)r->color_formats[2],
-                  (int)r->color_formats[3], (int)r->depth_format, rs[27], rs[19], rs[20], rs[171], rs[206], rs[207],
-                  rs[208], rs[209], rs[168], rs[190], rs[191], rs[192], rs[15] ? rs[25] : 8);
-    key += buf;
-    key += "|" + std::to_string(pv.varyings);
+    key.w[7] = (uint64_t)used_streams | (uint64_t)instanced << 16 | (uint64_t)pv.varyings << 32 |
+               (uint64_t)(r->colors[0].no_alpha | r->colors[1].no_alpha << 1 | r->colors[2].no_alpha << 2 |
+                          r->colors[3].no_alpha << 3) << 48;
+    key.w[8] = (uint64_t)r->color_formats[0] | (uint64_t)r->color_formats[1] << 16 |
+               (uint64_t)r->color_formats[2] << 32 | (uint64_t)r->color_formats[3] << 48;
+    key.w[9] = (uint64_t)r->depth_format | (uint64_t)r->has_stencil << 16 | (uint64_t)(rs[15] ? rs[25] : 8) << 20 |
+               (uint64_t)(rs[168] & 15) << 24 | (uint64_t)(rs[190] & 15) << 28 | (uint64_t)(rs[191] & 15) << 32 |
+               (uint64_t)(rs[192] & 15) << 36;
+    if (rs[27])
+        key.w[10] = 1 | (uint64_t)(rs[19] & 31) << 1 | (uint64_t)(rs[20] & 31) << 6 | (uint64_t)(rs[171] & 7) << 11 |
+                    (uint64_t)(rs[206] != 0) << 14 |
+                    (rs[206] ? ((uint64_t)(rs[207] & 31) << 15 | (uint64_t)(rs[208] & 31) << 20 |
+                                (uint64_t)(rs[209] & 7) << 25)
+                             : 0);
     auto it = r->pipelines.find(key);
     id<MTLRenderPipelineState> pso;
     if (it != r->pipelines.end()) {
         pso = it->second;
     } else {
+        MTLVertexDescriptor* vd = [MTLVertexDescriptor vertexDescriptor];
+        for (int k = 0; k < nattrs; k++) {
+            const Attr& at = attrs[k];
+            if (!(pv.attribs >> at.a & 1)) continue;
+            vd.attributes[at.a].format = at.vf.format;
+            vd.attributes[at.a].offset = at.offset;
+            vd.attributes[at.a].bufferIndex = 1 + at.stream;
+        }
+        for (int a = 0; a < 16; a++)
+            if (zeros >> a & 1) {
+                vd.attributes[a].format = MTLVertexFormatFloat4;
+                vd.attributes[a].offset = 0;
+                vd.attributes[a].bufferIndex = 30;
+            }
+        for (uint32_t s = 0; s < 16; s++) {
+            if (!(used_streams >> s & 1)) continue;
+            if (!st.buffer[s] || !st.stride[s]) {
+                // A stream with stride 0 is a constant for every vertex.
+                vd.layouts[1 + s].stepFunction = MTLVertexStepFunctionConstant;
+                vd.layouts[1 + s].stepRate = 0;
+                vd.layouts[1 + s].stride = 16;
+            } else {
+                vd.layouts[1 + s].stride = st.stride[s];
+                vd.layouts[1 + s].stepFunction =
+                    (instanced >> s & 1) ? MTLVertexStepFunctionPerInstance : MTLVertexStepFunctionPerVertex;
+                vd.layouts[1 + s].stepRate = 1;
+            }
+        }
+        if (zeros) {
+            vd.layouts[30].stride = 16;
+            vd.layouts[30].stepFunction = MTLVertexStepFunctionConstant;
+            vd.layouts[30].stepRate = 0;
+        }
         MTLRenderPipelineDescriptor* pd = [[MTLRenderPipelineDescriptor alloc] init];
         pd.vertexFunction = function_of(pv.msl, "vs_main");
         MTLFunctionConstantValues* fc = [[MTLFunctionConstantValues alloc] init];
@@ -1097,7 +1124,8 @@ void r_init(Device* d) {
     if (!d->queue) d->queue = [d->mtl newCommandQueue];
     r->zeros = [d->mtl newBufferWithLength:256 options:MTLResourceStorageModeShared];
     std::memset(r->zeros.contents, 0, 256);
-    r->upload = [d->mtl newBufferWithLength:kUploadSize options:MTLResourceStorageModeShared];
+    for (auto& u : r->uploads) u = [d->mtl newBufferWithLength:kUploadSize options:MTLResourceStorageModeShared];
+    r->upload = r->uploads[0];
     const uint32_t white[6] = {0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff};
     Format f;
     f.pf = MTLPixelFormatBGRA8Unorm;
@@ -1298,8 +1326,12 @@ void r_present(Device* d) {
             [cb presentDrawable:drawable];
         }
         [cb commit];
-        [cb waitUntilCompleted];
+        // One frame in flight: the GPU runs this frame while the game builds
+        // the next; the previous one must be done before its memory is reused.
+        if (r->in_flight) [r->in_flight waitUntilCompleted];
+        r->in_flight = cb;
         r->cmd = nil;
+        r->upload = r->uploads[d->frames & 1];
         r->upload_used = 0;
         recycle_retired();
         save_screenshot(d);

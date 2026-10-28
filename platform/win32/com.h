@@ -25,6 +25,7 @@ uint32_t make_vtable(const char* iface, const std::vector<Method>& methods);
 struct Native {
     virtual ~Native() = default;
     uint32_t refs = 1;
+    uint32_t guest = 0, slot = 0;  // the guest object; its index in the lookup table
 };
 uint32_t create(uint32_t vtable, Native* native, uint32_t size = 8);
 Native* native(uint32_t object);
