@@ -58,7 +58,8 @@ W32(shell32, SHGetSpecialFolderPathA) {
                      : csidl == 0x1c ? "Local Settings" : csidl == 0x23 ? "Common Application Data"
                      : "Folder";
     const std::string host = host_path(std::string("D:\\") + name);
-    ::mkdir(host.c_str(), 0755);
+    for (size_t k = 1; k <= host.size(); k++)  // with its parents (the D: drive's folder)
+        if (k == host.size() || host[k] == '/') ::mkdir(host.substr(0, k).c_str(), 0755);
     trace("SHGetSpecialFolderPathA(%#x) = %s", csidl, host.c_str());
     put_str(arg(c, 1), 260, std::string("D:\\") + name);
     ret(c, 1, 4);

@@ -32,6 +32,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <tuple>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -366,7 +367,8 @@ struct Compiled {
     int id = 0;  // creation order (SCIMITAR_DUMP_SHADERS file number)
     std::string arb;                          // the ARB program
     arb::Program fragment;                    // fragment programs: the MSL
-    std::map<uint32_t, arb::Program> vertex;  // vertex programs: by extra varyings | attribute kinds
+    // Vertex programs: by extra varyings and the integer attributes (unsigned, signed).
+    std::map<std::tuple<uint32_t, uint32_t, uint32_t>, arb::Program> vertex;
     std::map<int, int> bools;                 // bool register -> float register used for it
     std::vector<int8_t> bool_of;              // float register -> its bool register, or -1 (built on first draw)
 };
@@ -399,6 +401,9 @@ Compiled* compile(Shader* s) {
     ::scimitar::d3d9::ArbOptions o;
     o.transpose_column_matrices = false;  // the engine uploads them as its HLSL reads them
     o.vertex_cmp = true;                  // MSL selects: no NaN from branches not taken
+    o.texcoords = 16;                     // shader model 3's interpolators (MSL has room)
+    o.derivatives = true;                 // dsx, dsy as DDX, DDY
+    o.separate_attributes = true;         // Metal has 31 attributes: no aliasing
     // Booleans become float registers the draw fills, just past the float
     // constants Direct3D has (256 vertex, 224 pixel): the top float registers
     // are in use too (Revelations' bone palettes reach c255).
@@ -433,8 +438,8 @@ Compiled* compile(Shader* s) {
 }
 
 const arb::Program& vertex_program(Compiled* c, uint32_t extra, uint32_t uint_attribs, uint32_t int_attribs) {
-    const uint64_t key = extra | (uint64_t)uint_attribs << 11 | (uint64_t)int_attribs << 27;
-    auto it = c->vertex.find((uint32_t)key ^ (uint32_t)(key >> 32));
+    const auto key = std::make_tuple(extra, uint_attribs, int_attribs);
+    auto it = c->vertex.find(key);
     if (it != c->vertex.end()) return it->second;
     arb::Options ao;
     ao.entry = "vs_main";
@@ -456,24 +461,13 @@ const arb::Program& vertex_program(Compiled* c, uint32_t extra, uint32_t uint_at
         const bool none = p.msl[args] == ')';
         p.msl.insert(args, std::string("constant float2& d3d_hp [[buffer(29)]]") + (none ? "" : ",\n        "));
     }
-    return c->vertex.emplace((uint32_t)key ^ (uint32_t)(key >> 32), std::move(p)).first->second;
+    return c->vertex.emplace(key, std::move(p)).first->second;
 }
 
-// D3D vertex usage (and index) -> ARB generic attribute, as d3d9_arb binds them.
+// D3D vertex usage (and index) -> generic attribute, as d3d9_arb binds them
+// with separate attributes (no aliasing of tangent and binormal).
 int attribute_of(uint32_t usage, uint32_t index) {
-    switch (usage) {
-    case 0: case 9: return index ? -1 : 0;  // POSITION, POSITIONT
-    case 1: return 1;                       // BLENDWEIGHT
-    case 2: return 7;                       // BLENDINDICES
-    case 3: return 2;                       // NORMAL
-    case 4: return 6;                       // PSIZE
-    case 5: return index < 8 ? 8 + (int)index : -1;  // TEXCOORD
-    case 6: return 14;                      // TANGENT
-    case 7: return 15;                      // BINORMAL
-    case 10: return index < 2 ? 3 + (int)index : -1;  // COLOR
-    case 11: return 5;                      // FOG
-    default: return -1;
-    }
+    return ::scimitar::d3d9::vertex_attribute((int)usage, (int)index, true);
 }
 
 struct VertexFormat {
@@ -1098,7 +1092,7 @@ bool prepare(Device* d, const Streams& st) {
         uint32_t stream, offset;
         VertexFormat vf;
     };
-    Attr attrs[16];
+    Attr attrs[32];
     int nattrs = 0;
     uint32_t declared = 0, uint_attribs = 0, int_attribs = 0;
     for (size_t k = 0; k + 8 <= decl->elements.size(); k += 8) {
@@ -1107,7 +1101,7 @@ bool prepare(Device* d, const Streams& st) {
         if (stream == 0xff || stream >= 16) break;
         const int a = attribute_of(usage, index);
         const VertexFormat vf = vertex_format(type);
-        if (a < 0 || vf.format == MTLVertexFormatInvalid || (declared >> a & 1)) continue;
+        if (a < 0 || vf.format == MTLVertexFormatInvalid || (declared >> a & 1) || nattrs == 32) continue;
         declared |= 1u << a;
         if (vf.kind == 1) uint_attribs |= 1u << a;
         if (vf.kind == 2) int_attribs |= 1u << a;
@@ -1158,7 +1152,7 @@ bool prepare(Device* d, const Streams& st) {
             vd.attributes[at.a].offset = at.offset;
             vd.attributes[at.a].bufferIndex = 1 + at.stream;
         }
-        for (int a = 0; a < 16; a++)
+        for (int a = 0; a < 31; a++)
             if (zeros >> a & 1) {
                 vd.attributes[a].format = MTLVertexFormatFloat4;
                 vd.attributes[a].offset = 0;
@@ -1322,11 +1316,22 @@ bool prepare(Device* d, const Streams& st) {
             std::fprintf(stderr, " rt0 %08x f%x%s", rt0, s0->format, rt0 == d->backbuffer ? " (back buffer)" : "");
         else
             std::fprintf(stderr, " rt0 %08x %s", rt0, native(rt0) ? "(not a surface)" : "(released)");
-        for (int u = 0; u < 4; u++)
+        for (int u = 0; u < 16; u++)
             if (Texture* tx = as<Texture>(d->textures[u]))
-                std::fprintf(stderr, " t%d %ux%u f%x u%x", u, tx->width, tx->height, tx->format, tx->usage);
+                std::fprintf(stderr, " t%d %ux%u f%x u%x%s", u, tx->width, tx->height, tx->format, tx->usage,
+                             tx->cube ? " cube" : "");
         std::fprintf(stderr, "\n");
-        for (size_t k = 0; k < cp->fragment.params.size() && k < 12; k++) {
+        // SCIMITAR_D3D_TRACE_PARAMS=N: that many of each program's constants
+        // (default 12 fragment, no vertex ones).
+        static const size_t nparams =
+            std::getenv("SCIMITAR_D3D_TRACE_PARAMS") ? std::strtoul(std::getenv("SCIMITAR_D3D_TRACE_PARAMS"), nullptr, 10) : 0;
+        for (size_t k = 0; k < pv.params.size() && k < nparams; k++) {
+            const arb::ParamRef& ref = pv.params[k];
+            const float* v = ref.kind == arb::ParamRef::Literal ? ref.value : &d->vs_const[4 * std::min<int>(ref.index, 255)];
+            std::fprintf(stderr, "   V%zu %c%d = %g %g %g %g\n", k, ref.kind == arb::ParamRef::Literal ? 'L' : 'c',
+                         ref.index, v[0], v[1], v[2], v[3]);
+        }
+        for (size_t k = 0; k < cp->fragment.params.size() && k < (nparams ? nparams : 12); k++) {
             const arb::ParamRef& ref = cp->fragment.params[k];
             const float* v = ref.kind == arb::ParamRef::Literal ? ref.value : &d->ps_const[4 * std::min<int>(ref.index, 223)];
             std::fprintf(stderr, "   P%zu %c%d = %g %g %g %g\n", k, ref.kind == arb::ParamRef::Literal ? 'L' : 'c',

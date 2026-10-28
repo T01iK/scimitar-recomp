@@ -93,7 +93,24 @@ struct ArbOptions {
     // or NaN the branch not taken computed into NaN. ARB vertex programs have
     // no CMP: only for the ARB -> MSL translator, which accepts it there.
     bool vertex_cmp = false;
+    // Texture coordinate sets between the stages: ARB has eight, shader
+    // model 3 indices go to 15 (Prince of Persia uses 8 and 9). The ARB ->
+    // MSL translator takes all 16.
+    int texcoords = 8;
+    // dsx and dsy as NV_fragment_program2's DDX and DDY, which the ARB -> MSL
+    // translator takes (ARB fragment programs have no derivatives).
+    bool derivatives = false;
+    // Vertex inputs without NVIDIA's aliasing, where tangent and binormal
+    // share generic attributes 14 and 15 with texcoord 6 and 7: tangent 16,
+    // binormal 17, texcoord 8-15 at 18-25 (Prince of Persia reads tangent
+    // and texcoord 6). The ARB -> MSL translator takes attributes to 31.
+    bool separate_attributes = false;
 };
+
+// The generic vertex attribute a D3D9 input usage and index read: NVIDIA's
+// aliasing, or with `separate` the layout ArbOptions::separate_attributes
+// describes. -1 for none.
+int vertex_attribute(int usage, int index, bool separate);
 
 // The ARB program, or "" with *error saying why not.
 std::string to_arb(const Program& program, const ArbOptions& options, std::string* error);

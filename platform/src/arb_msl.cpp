@@ -105,11 +105,13 @@ std::vector<Tok> tokenize(std::string_view s, int line) {
 
 // ---- operands ----
 
-// Fragment inputs: texcoord[0..7], colours and fog as the varyings, then these.
-constexpr int kInPosition = 11;
+// Fragment inputs: the varyings, then the position.
+constexpr int kInPosition = 31;
 // Vertex outputs: the varyings, then the position. Fragment outputs: colours
 // 0-3, then the depth.
-constexpr int kOutPosition = 11;
+constexpr int kOutPosition = 31;
+// texcoord[n] as a varying index: 0-7, then 8-15 after the colours and fog.
+int texcoord_varying(int n) { return n < 8 ? n : (int)kVaryingTexCoord8 + n - 8; }
 constexpr int kOutDepth = 4;
 
 enum class SrcKind : uint8_t { Temp, Attrib, FragIn, Param, ParamRel };
@@ -143,7 +145,8 @@ struct OpInfo {
 const OpInfo kOps[] = {
     {"ABS", 1, OpKind::Vector, true, true},  {"ADD", 2, OpKind::Vector, true, true},
     {"ARL", 1, OpKind::Arl, true, false},    {"CMP", 3, OpKind::Vector, true, true},
-    {"COS", 1, OpKind::Scalar, false, true}, {"DP3", 2, OpKind::Vector, true, true},
+    {"COS", 1, OpKind::Scalar, false, true}, {"DDX", 1, OpKind::Vector, false, true},
+    {"DDY", 1, OpKind::Vector, false, true},  {"DP3", 2, OpKind::Vector, true, true},
     {"DP4", 2, OpKind::Vector, true, true},  {"DPH", 2, OpKind::Vector, true, true},
     {"DST", 2, OpKind::Vector, true, true},  {"EX2", 1, OpKind::Scalar, true, true},
     {"EXP", 1, OpKind::Scalar, true, false}, {"FLR", 1, OpKind::Vector, true, true},
@@ -402,7 +405,7 @@ private:
                     if (next().text == "secondary") s.index = 4;
                 }
             } else fail("unknown vertex input '" + m + "'");
-            if (s.index >= 16) fail("attribute out of range");
+            if (s.index >= 31) fail("attribute out of range");
         } else if (w == "fragment") {
             if (stage_ != Stage::Fragment) fail("fragment inputs in a vertex program");
             s.kind = SrcKind::FragIn;
@@ -416,7 +419,8 @@ private:
                     if (next().text == "secondary") s.index = kVaryingColor1;
                 }
             } else fail("unknown fragment input '" + m + "'");
-            if (m == "texcoord" && s.index >= 8) fail("texture coordinate out of range");
+            if (m == "texcoord" && s.index >= 16) fail("texture coordinate out of range");
+            if (m == "texcoord") s.index = texcoord_varying(s.index);
         } else {
             fail("unknown input '" + w + "'");
         }
@@ -445,7 +449,8 @@ private:
                     else break;
                 }
             } else fail("unsupported vertex output '" + m + "'");
-            if (m == "texcoord" && d.index >= 8) fail("texture coordinate out of range");
+            if (m == "texcoord" && d.index >= 16) fail("texture coordinate out of range");
+            if (m == "texcoord") d.index = texcoord_varying(d.index);
         } else {
             if (m == "color") {
                 d.index = 0;
@@ -677,8 +682,9 @@ std::string flt(float v) {
 }
 
 const char* const kComp = "xyzw";
-const char* const kVaryingName[kVaryingCount] = {"tc0", "tc1", "tc2", "tc3", "tc4", "tc5",
-                                                 "tc6", "tc7", "col0", "col1", "fog"};
+const char* const kVaryingName[kVaryingCount] = {"tc0",  "tc1",  "tc2",  "tc3",  "tc4", "tc5", "tc6",
+                                                 "tc7",  "col0", "col1", "fog",  "tc8", "tc9", "tc10",
+                                                 "tc11", "tc12", "tc13", "tc14", "tc15"};
 
 class Emitter {
 public:
@@ -697,7 +703,7 @@ private:
     std::string body_;
     std::map<std::pair<int, int>, int> slots_;  // (kind, index) -> P slot
     std::map<int, int> array_base_;             // relatively addressed array -> first slot
-    uint32_t outputs_ = 0;                      // vertex: varyings written (+ bit 11 position)
+    uint32_t outputs_ = 0;                      // vertex: varyings written (+ bit 31 position)
 
     int slot(const ParamRef& r) {
         const auto key = std::make_pair((int)r.kind, (int)r.index);
@@ -836,6 +842,11 @@ private:
         }
         std::string r;
         if (op == "ABS") r = "abs(a)";
+        // NV_fragment_program2's derivatives (the D3D9 translator's dsx and
+        // dsy): screen x, and y up as GL's window coordinates run, or down as
+        // Metal's and Direct3D's do (Options::gl_clip off).
+        else if (op == "DDX") r = "dfdx(a)";
+        else if (op == "DDY") r = o_.gl_clip ? "-dfdy(a)" : "dfdy(a)";
         else if (op == "ADD") r = "a + b";
         else if (op == "SUB") r = "a - b";
         else if (op == "MUL") r = "a * b";
@@ -896,7 +907,7 @@ private:
             out_->varyings = written | o_.extra_varyings;
             if (out_->attribs) {
                 s += "struct " + e + "_in {\n";
-                for (int k = 0; k < 16; k++) {
+                for (int k = 0; k < 31; k++) {
                     if (!(out_->attribs >> k & 1)) continue;
                     const char* type = (o_.uint_attribs >> k & 1) ? "uint4" : (o_.int_attribs >> k & 1) ? "int4" : "float4";
                     s += "    " + std::string(type) + " a" + std::to_string(k) + " [[attribute(" + std::to_string(k) + ")]];\n";

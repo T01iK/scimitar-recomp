@@ -107,6 +107,24 @@ came (showing a window now activates it: `WM_ACTIVATEAPP`, `WM_ACTIVATE`,
 Windows' names for a US keyboard, for its controls menu). Its window procedure
 ignores key messages; text entry is `WM_CHAR`.
 
+After the cutscene, **gameplay**: the Prince in the canyon, the tutorial
+prompt ("use the mouse to move the camera, Esc for the options"), the desert
+lit and shadowed as it should be (the shadow map is a 4096x1024 R32F target in
+four cascades). That took three things in the D3D9 shader path (shared with
+AC1 and Revelations, Metal only):
+- **Texture coordinates 8 and 9.** Shader model 3 passes ten interpolators of
+  any index; the world shaders use `texcoord8` and `texcoord9`, which ARB (and
+  so the translator) did not have: their vertex and pixel shaders were drawn as
+  nothing. The ARB -> MSL translator now has `texcoord[8..15]` as varyings.
+- **`dsx`/`dsy`** (5 shaders): emitted as `DDX`/`DDY` (NV_fragment_program2's
+  names), which the ARB -> MSL translator turns into `dfdx`/`dfdy`.
+- **Tangents.** The translator bound vertex inputs as NVIDIA's ARB aliasing
+  does, where `tangent` and `binormal` share generic attributes 14 and 15 with
+  `texcoord6` and `texcoord7`. The terrain reads both a tangent and texcoord6:
+  with the light coefficients in the tangent's place it came out white. On
+  Metal (31 attributes) they now have their own (16, 17; texcoords past 7
+  from 18).
+
 ## Running
 
 ```bash

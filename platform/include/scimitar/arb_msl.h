@@ -22,8 +22,10 @@ namespace scimitar::arb {
 enum class Stage : uint8_t { Vertex, Fragment };
 enum class TexTarget : uint8_t { None, T1D, T2D, T3D, Cube, Rect, Shadow2D };
 
-// Varyings between the stages, as bits: texcoord[0..7], then these.
-enum : uint32_t { kVaryingColor0 = 8, kVaryingColor1 = 9, kVaryingFog = 10, kVaryingCount = 11 };
+// Varyings between the stages, as bits: texcoord[0..7], then these, then
+// texcoord[8..15] (beyond ARB's eight; the D3D9 translator writes them for
+// Direct3D's shader model 3, which has ten interpolators of any index).
+enum : uint32_t { kVaryingColor0 = 8, kVaryingColor1 = 9, kVaryingFog = 10, kVaryingTexCoord8 = 11, kVaryingCount = 19 };
 
 // One float4 of the constant buffer: a program environment or local
 // parameter the backend copies in, or a literal (only in arrays that are
@@ -68,7 +70,7 @@ struct Program {
     Stage stage = Stage::Fragment;
     std::string msl;
     std::vector<ParamRef> params;  // P[k] at buffer(0)
-    uint32_t attribs = 0;          // vertex: generic attributes read
+    uint32_t attribs = 0;          // vertex: generic attributes read (0-30)
     uint32_t varyings = 0;         // vertex: written (with extra); fragment: read
     uint32_t color_outputs = 0;    // fragment: result.color[N] written
     bool reads_position = false;   // fragment.position

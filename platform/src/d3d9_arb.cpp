@@ -222,32 +222,20 @@ private:
 
     std::string input_binding(int usage, int index) const {
         if (vs_) {
-            int a = -1;
-            switch (usage) {
-            case kPosition: case kPositionT: a = index ? -1 : 0; break;
-            case kBlendWeight: a = 1; break;
-            case kBlendIndices: a = 7; break;
-            case kNormal: a = 2; break;
-            case kPSize: a = 6; break;
-            case kTexCoord: a = index < 8 ? 8 + index : -1; break;
-            case kTangent: a = 14; break;
-            case kBinormal: a = 15; break;
-            case kColor: a = index < 2 ? 3 + index : -1; break;
-            case kFog: a = 5; break;
-            }
+            const int a = vertex_attribute(usage, index, o_.separate_attributes);
             return a < 0 ? "" : "vertex.attrib[" + std::to_string(a) + "]";
         }
         switch (usage) {
-        case kTexCoord: return index < 8 ? "fragment.texcoord[" + std::to_string(index) + "]" : "";
+        case kTexCoord: return index < o_.texcoords ? "fragment.texcoord[" + std::to_string(index) + "]" : "";
         case kColor: return index == 0 ? "fragment.color" : index == 1 ? "fragment.color.secondary" : "";
         case kFog: return "fragment.fogcoord";
         }
         return "";
     }
-    static std::string output_binding(int usage, int index) {
+    std::string output_binding(int usage, int index) const {
         switch (usage) {
         case kPosition: return index ? "" : "result.position";
-        case kTexCoord: return index < 8 ? "result.texcoord[" + std::to_string(index) + "]" : "";
+        case kTexCoord: return index < o_.texcoords ? "result.texcoord[" + std::to_string(index) + "]" : "";
         case kColor: return index == 0 ? "result.color" : index == 1 ? "result.color.secondary" : "";
         case kFog: return "result.fogcoord";
         case kPSize: return "result.pointsize";
@@ -604,6 +592,9 @@ private:
         }
         case kSinCos:
             return sincos(d, src(s(0), true));
+        case kDsx: case kDsy:
+            if (vs_ || !o_.derivatives) return fail("opcode " + std::to_string(in.op));
+            return write(in.op == kDsx ? "DDX" : "DDY", d, {src(s(0))});
         case kM4x4: case kM4x3: case kM3x4: case kM3x3: case kM3x2: {
             const int rows = in.op == kM4x4 || in.op == kM3x4 ? 4 : in.op == kM3x2 ? 2 : 3;
             const char* dp = in.op == kM4x4 || in.op == kM4x3 ? "DP4" : "DP3";
@@ -915,6 +906,24 @@ Program parse(const uint32_t* t, size_t count) {
     }
     if (p.error.empty()) p.error = "bytecode ends without its end token";
     return p;
+}
+
+int vertex_attribute(int usage, int index, bool separate) {
+    switch (usage) {
+    case kPosition: case kPositionT: return index ? -1 : 0;
+    case kBlendWeight: return 1;
+    case kBlendIndices: return 7;
+    case kNormal: return 2;
+    case kPSize: return 6;
+    case kTexCoord:
+        if (index < 8) return 8 + index;
+        return separate && index < 16 ? 18 + index - 8 : -1;
+    case kTangent: return separate ? 16 : 14;
+    case kBinormal: return separate ? 17 : 15;
+    case kColor: return index < 2 ? 3 + index : -1;
+    case kFog: return 5;
+    }
+    return -1;
 }
 
 std::string to_arb(const Program& program, const ArbOptions& options, std::string* error) {
