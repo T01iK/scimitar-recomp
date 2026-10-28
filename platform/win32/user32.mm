@@ -11,7 +11,9 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/CAMetalLayer.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <deque>
 #include <map>
@@ -81,6 +83,32 @@ uint32_t send(Context& c, uint32_t hwnd, uint32_t msg, uint32_t w, uint32_t l) {
     }
     trace("message %04x to %x (%08x, %08x)", msg, hwnd, w, l);
     return call_guest(c, proc, {hwnd, msg, w, l});
+}
+
+// The mouse belongs to the game while it is active, as on Windows in full
+// screen: the cursor is hidden and stays put, and DirectInput reads the
+// motion. Switching away (Cmd-Tab) gives it back; coming back takes it again.
+// SCIMITAR_NO_MOUSE_CAPTURE=1 leaves the mouse alone.
+void capture_mouse() {
+    static const bool off = std::getenv("SCIMITAR_NO_MOUSE_CAPTURE") != nullptr;
+    if (off || g_hidden) return;
+    static bool observing = false;
+    if (!observing) {
+        observing = true;
+        NSNotificationCenter* nc = NSNotificationCenter.defaultCenter;
+        [nc addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:nil
+                    usingBlock:^(NSNotification*) {
+                        CGAssociateMouseAndMouseCursorPosition(true);
+                        [NSCursor unhide];
+                    }];
+        [nc addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil
+                    usingBlock:^(NSNotification*) {
+                        CGAssociateMouseAndMouseCursorPosition(false);
+                        [NSCursor hide];
+                    }];
+    }
+    CGAssociateMouseAndMouseCursorPosition(false);
+    [NSCursor hide];
 }
 
 void app_init() {
@@ -257,16 +285,23 @@ W32(user32, CreateWindowExA) {
     app_init();
     Window* wp = &win;
     on_main(^{
-        NSWindow* ns = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, w, h)
+        // The window fits the screen (a full-screen game asks for the
+        // desktop's size); the game keeps drawing at the size it asked for,
+        // which the layer scales to the window.
+        const NSRect vis = NSScreen.mainScreen ? NSScreen.mainScreen.visibleFrame : NSMakeRect(0, 0, w, h);
+        const double scale = std::min({1.0, vis.size.width * 0.95 / w, (vis.size.height - 30) * 0.95 / h});
+        NSWindow* ns = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, std::floor(w * scale), std::floor(h * scale))
                                                    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                                                             NSWindowStyleMaskMiniaturizable
+                                                             NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
                                                      backing:NSBackingStoreBuffered
                                                        defer:NO];
+        ns.contentAspectRatio = NSMakeSize(w, h);
+        ns.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
         ns.title = [NSString stringWithUTF8String:wp->title.c_str()] ?: @"Assassin's Creed";
         ns.acceptsMouseMovedEvents = YES;
         ns.backgroundColor = NSColor.blackColor;
         ns.releasedWhenClosed = NO;
-        NSView* view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+        NSView* view = [[NSView alloc] initWithFrame:ns.contentView.bounds];
         view.wantsLayer = YES;
         CAMetalLayer* layer = [CAMetalLayer layer];
         layer.backgroundColor = NSColor.blackColor.CGColor;
@@ -320,6 +355,7 @@ W32(user32, ShowWindow) {
             } else {
                 [ns makeKeyAndOrderFront:nil];
                 [NSApp activateIgnoringOtherApps:YES];
+                capture_mouse();
             }
         } else if (ns) {
             [ns orderOut:nil];
