@@ -336,8 +336,8 @@ void flag_effects(Insn& i) {
 
 class Emitter {
 public:
-    Emitter(std::string* out, const Image* image, EmitResult* res)
-        : out_(out), image_(image), res_(res) {}
+    Emitter(std::string* out, const Image* image, EmitResult* res, const DecodedFunction* fn)
+        : out_(out), image_(image), res_(res), fn_(fn) {}
 
     void line(const std::string& s) { *out_ += "        " + s + "\n"; }
 
@@ -1073,7 +1073,16 @@ public:
             // against the table's labels.
             line(fmt("uint32_t t = %s;", read(o[0], 32).c_str()));
             line("switch (t) {");
-            for (uint32_t t : i.cases) line(fmt("case 0x%08xu: goto L_%08x;", t, t));
+            for (uint32_t t : i.cases) {
+                if (fn_->insns.count(t)) {
+                    line(fmt("case 0x%08xu: goto L_%08x;", t, t));
+                } else if (image_ && image_->is_pe() && image_->function_at(t)) {
+                    // PE: an entry at another function's start runs it.
+                    line(fmt("case 0x%08xu:", t));
+                    line(callee(t, false));
+                    line("return;");
+                }
+            }
             line(fmt("default: fatal(\"jump table at %08x: target %%08x is not in the table\", t);",
                      i.addr));
             line("}");
@@ -1614,6 +1623,7 @@ private:
     const Image* image_;
     EmitResult* res_;
     uint8_t want_ = 0;  // flags the current instruction must produce
+    const DecodedFunction* fn_;
 };
 
 bool is_call(Xfer x) {
@@ -1747,11 +1757,17 @@ EmitResult emit_function(DecodedFunction& fn, const std::string& cname, const Im
 
     EmitResult res;
     std::string body;
-    Emitter em(&body, image, &res);
+    Emitter em(&body, image, &res, &fn);
     std::set<uint32_t> jumped_to;
     for (auto& [a, i] : fn.insns)
         if (i.xfer == Xfer::Jump || i.xfer == Xfer::CondJump) jumped_to.insert(i.target);
         else jumped_to.insert(i.cases.begin(), i.cases.end());
+    // PE functions may hold code below their entry (reached by jumps back):
+    // the body is in address order, so execution starts with a jump.
+    if (fn.insns.begin()->first != fn.start) {
+        jumped_to.insert(fn.start);
+        body += fmt("    goto L_%08x;\n", fn.start);
+    }
     for (auto& [a, i] : fn.insns) {
         if (jumped_to.count(a)) body += fmt("L_%08x:\n", a);
         body += fmt("    // %08x: %s\n    {\n", a, i.text.c_str());
@@ -1776,6 +1792,11 @@ EmitResult emit_function(DecodedFunction& fn, const std::string& cname, const Im
 
     std::string& out = res.code;
     if (!comment.empty()) out += "// " + comment + "\n";
+    // Huge x87 functions (AC1's has 29,000 instructions, 17,000 of them x87)
+    // take clang's optimizer more than half an hour: they are left unoptimized.
+    size_t x87_insns = 0;
+    for (const auto& [a, i] : fn.insns) x87_insns += is_x87(i.in.mnemonic);
+    if (x87_insns > 4000) out += "[[clang::optnone]] ";
     out += fmt("void %s(scimitar::Context& c) {\n", cname.c_str());
     out += "    using namespace scimitar;\n    using namespace scimitar::ops;\n";
     out += "    uint8_t* const M = c.mem->base();\n";

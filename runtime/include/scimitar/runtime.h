@@ -27,6 +27,19 @@ struct FuncRegistrar {
     FuncRegistrar(const FuncEntry* entries, size_t count) { register_functions(entries, count); }
 };
 
+// PE images: generated code lists every import with the function that
+// implements it (the platform's shim, else a weak stub that stops the run), so
+// the loader can fill the import address table with host functions.
+struct ImportEntry {
+    const char* name;  // "kernel32!CreateFileA"
+    GuestFn fn;
+};
+void register_imports(const ImportEntry* entries, size_t count);
+const ImportEntry* find_import(const char* name);
+struct ImportRegistrar {
+    ImportRegistrar(const ImportEntry* entries, size_t count) { register_imports(entries, count); }
+};
+
 // `call` through a register or memory: the return address is already pushed.
 void call_indirect(Context& c, uint32_t target);
 

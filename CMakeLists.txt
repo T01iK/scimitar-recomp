@@ -372,6 +372,58 @@ if(SCIMITAR_FULL_IMAGE AND APPLE)
     endif()
 endif()
 
+# Assassin's Creed (2007), the Windows release's Direct3D 9 executable
+# (docs/AC1_WINDOWS.md): translated whole like the Mac games, and linked with
+# the Windows platform layer (platform/win32) instead of the Mac one.
+set(AC1_EXE "${CMAKE_SOURCE_DIR}/../windows-releases/Ubisoft Launcher/Assassin's Creed 1/AssassinsCreed_Dx9.exe"
+    CACHE FILEPATH "Local Assassin's Creed (Windows) AssassinsCreed_Dx9.exe")
+set(SCIMITAR_AC1_GEN_OPT "-O1 -gline-tables-only" CACHE STRING "Optimization flags for AC1's translated code (line tables: atos names the generated line, whose comment is the guest instruction)")
+if(SCIMITAR_FULL_IMAGE AND APPLE AND "ac1" IN_LIST SCIMITAR_GAMES AND EXISTS "${AC1_EXE}")
+    set(parts 48)
+    set(gen)
+    math(EXPR last "${parts} - 1")
+    foreach(k RANGE ${last})
+        list(APPEND gen ${CMAKE_BINARY_DIR}/gen/full/ac1_${k}.cpp)
+    endforeach()
+    # The parts are byproducts: the translator leaves unchanged ones untouched,
+    # so only parts whose code changed are compiled again.
+    add_custom_command(
+        OUTPUT ${CMAKE_BINARY_DIR}/gen/full/ac1.stamp
+        BYPRODUCTS ${gen}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen/full
+        COMMAND scimitar-recomp --image "${AC1_EXE}" --all --parts ${parts} --weak-imports
+                --out ${CMAKE_BINARY_DIR}/gen/full/ac1.cpp
+        COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_BINARY_DIR}/gen/full/ac1.stamp
+        DEPENDS scimitar-recomp "${AC1_EXE}"
+        COMMENT "Translating every function of the local AC1 executable"
+        VERBATIM)
+    add_custom_target(ac1_gen DEPENDS ${CMAKE_BINARY_DIR}/gen/full/ac1.stamp)
+    add_library(ac1_full STATIC ${gen})
+    add_dependencies(ac1_full ac1_gen)
+    target_link_libraries(ac1_full PUBLIC scimitar_runtime)
+    separate_arguments(opt UNIX_COMMAND "${SCIMITAR_AC1_GEN_OPT}")
+    set_source_files_properties(${gen} PROPERTIES COMPILE_OPTIONS "${opt}")
+
+    file(GLOB WIN32_SOURCES platform/win32/*.cpp platform/win32/*.mm)
+    add_library(scimitar_win32 STATIC ${WIN32_SOURCES})
+    target_include_directories(scimitar_win32 PUBLIC platform/win32 platform/include)
+    target_link_libraries(scimitar_win32 PUBLIC scimitar_runtime scimitar_platform)
+    foreach(src ${WIN32_SOURCES})
+        if(src MATCHES "\\.mm$")
+            set_source_files_properties(${src} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        endif()
+    endforeach()
+    find_library(COCOA_FW Cocoa REQUIRED)
+    find_library(QUARTZCORE_FW QuartzCore REQUIRED)
+    add_executable(ac1 games/ac1/main.cpp)
+    target_link_libraries(ac1 PRIVATE scimitar_win32 ${COCOA_FW} ${QUARTZCORE_FW}
+        "LINKER:-force_load,$<TARGET_FILE:ac1_full>"
+        "LINKER:-force_load,$<TARGET_FILE:scimitar_win32>")
+    add_dependencies(ac1 ac1_full)
+    # -force_load hides the libraries from CMake's link dependencies.
+    set_target_properties(ac1 PROPERTIES LINK_DEPENDS "$<TARGET_FILE:ac1_full>;$<TARGET_FILE:scimitar_win32>")
+endif()
+
 # AC2 with the Windows release's data: the records that differ converted as
 # they load (games/ac2/pc_data.cpp, docs/PC_DATA.md).
 if(TARGET ac2)

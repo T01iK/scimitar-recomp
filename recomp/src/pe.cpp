@@ -113,6 +113,17 @@ void Image::load_pe() {
         seg.initprot = 1 | (sec.flags & 0x80000000u ? 2 : 0) | (sec.flags & 0x20000000u ? 4 : 0);
         segments_.push_back(seg);
     }
+    // The headers are mapped too: the CRT reads them (`__ImageBase`, section
+    // checks for the SEH and TLS code).
+    {
+        Segment hdr;
+        hdr.name = "PE headers";
+        hdr.vmaddr = image_base_;
+        hdr.vmsize = (u32(data_, opt + 60) + 0xfff) & ~0xfffu;  // SizeOfHeaders
+        hdr.filesize = std::min<uint32_t>(hdr.vmsize, (uint32_t)data_.size());
+        hdr.initprot = 1;
+        segments_.insert(segments_.begin(), hdr);
+    }
     for (const Section& s : sections_)
         if (s.sectname == ".text") text_ = &s;
     if (!text_) fail("no .text section");
@@ -137,15 +148,19 @@ void Image::load_pe() {
         for (uint32_t k = 0;; k++) {
             const uint32_t e = u32(data_, file_offset(image_base_ + (ilt ? ilt : iat) + 4 * k));
             if (!e) break;
+            // Named "dll!function" with the DLL's base name in lower case
+            // ("kernel32!CreateFileA"), so Windows shims never collide with the
+            // Mac ones (ws2_32's socket is stdcall, libc's cdecl).
             Import imp;
             imp.dll = dll;
+            std::string base;
+            for (char ch : dll.substr(0, dll.rfind('.'))) base += (char)std::tolower((unsigned char)ch);
             if (e & 0x80000000u) {
                 const uint32_t ord = e & 0xffff;
                 const char* n = ordinal_name(dll, ord);
-                std::string base = dll.substr(0, dll.find('.'));
-                imp.name = n ? n : base + "_ord" + std::to_string(ord);
+                imp.name = base + "!" + (n ? std::string(n) : "ord" + std::to_string(ord));
             } else {
-                imp.name = cstr(image_base_ + e + 2);
+                imp.name = base + "!" + cstr(image_base_ + e + 2);
             }
             stubs_[image_base_ + iat + 4 * k] = imp;
         }

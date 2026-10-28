@@ -179,10 +179,21 @@ static int image_mode(const std::string& path, std::vector<std::string> roots,
             return 1;
         }
 
+    // PE: every import gets a declaration (and a weak stub), and part 0 lists
+    // them all for the loader, which fills the import address table: code also
+    // calls imports through registers loaded from it.
+    if (image.is_pe())
+        for (const auto& [slot, imp] : image.stubs()) imports.insert(imp.name);
+
     // Output, in `parts` files of about equal size when splitting: each declares
     // the functions its code calls and registers its own functions.
     std::vector<std::vector<uint32_t>> groups(parts);
-    {
+    if (image.is_pe()) {
+        // PE: a function's part follows from its address alone, so discovering
+        // or changing functions leaves the other parts as they were (and a
+        // rebuild compiles only the changed parts).
+        for (const auto& [a, b] : bodies) groups[(a >> 8) * 2654435761u % parts].push_back(a);
+    } else {
         size_t total = 0, acc = 0;
         for (const auto& [a, b] : bodies) total += b.size();
         size_t g = 0;
@@ -237,6 +248,12 @@ static int image_mode(const std::string& path, std::vector<std::string> roots,
             }
             out += "}  // namespace generated\n\n";
         }
+        if (g == 0 && image.is_pe()) {
+            out += "static const scimitar::ImportEntry kImports[] = {\n";
+            for (const auto& n : imports)
+                out += "    {\"" + n + "\", scimitar::imports::" + import_symbol(n) + "},\n";
+            out += "};\nstatic scimitar::ImportRegistrar kImportRegistrar(kImports, sizeof kImports / sizeof *kImports);\n\n";
+        }
         out += "static const scimitar::FuncEntry kFunctions[] = {\n";
         for (uint32_t a : entries) {
             char buf[64];
@@ -252,6 +269,13 @@ static int image_mode(const std::string& path, std::vector<std::string> roots,
             const size_t dot = file.rfind(".cpp");
             file = (dot == std::string::npos ? file : file.substr(0, dot)) + "_" +
                    std::to_string(g) + ".cpp";
+        }
+        // An unchanged part keeps its file (and time stamp): a build after a
+        // translator change recompiles only the parts whose code changed.
+        {
+            std::ifstream old(file, std::ios::binary);
+            const std::string prev{std::istreambuf_iterator<char>(old), {}};
+            if (prev == out) continue;
         }
         std::ofstream(file) << out;
     }

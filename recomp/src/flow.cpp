@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "macho.h"
@@ -215,6 +216,15 @@ uint32_t table_bound(const DecodedFunction& fn, uint32_t jmp_addr,
         const bool taken_ok = taken && (m == ZYDIS_MNEMONIC_JBE || m == ZYDIS_MNEMONIC_JB);
         if (!falls_ok && !taken_ok) return 0;
         const Insn* c = previous(fn, jcc.addr);
+        // MSVC schedules moves and pushes between the compare and the branch.
+        for (int k = 0; index != ZYDIS_REGISTER_NONE && k < 6 && c && c->falls_through; k++) {
+            const auto cm = c->in.mnemonic;
+            if (cm != ZYDIS_MNEMONIC_MOV && cm != ZYDIS_MNEMONIC_PUSH && cm != ZYDIS_MNEMONIC_LEA &&
+                cm != ZYDIS_MNEMONIC_POP && cm != ZYDIS_MNEMONIC_MOVZX && cm != ZYDIS_MNEMONIC_MOVSX)
+                break;
+            if (c->in.operand_count_visible >= 1 && is_reg(c->ops[0], index) && cm != ZYDIS_MNEMONIC_PUSH) return 0;
+            c = previous(fn, c->addr);
+        }
         if (!c || c->in.mnemonic != ZYDIS_MNEMONIC_CMP ||
             c->ops[1].type != ZYDIS_OPERAND_TYPE_IMMEDIATE)
             return 0;
@@ -425,26 +435,45 @@ bool resolve_table(const DecodedFunction& fn, const Insn& j, const Image& image,
     // PE (MSVC): the bounds check must test the index register.
     const ZydisRegister index = image.is_pe() && op.type == ZYDIS_OPERAND_TYPE_MEMORY && rel == 0
                                     ? reg32(op.mem.index) : ZYDIS_REGISTER_NONE;
-    uint32_t bound = table_bound(fn, j.addr, index);
     // MSVC's two-level switch: `movzx %idx, byte T2(%r)` picks the entry from a
-    // byte table that the bounds check covers; the entries are 0..max(T2).
+    // byte table, which the bounds check (on %r) covers; the entries are
+    // 0..max(T2). Other instructions (pushes) may sit between it and the jump.
     const Insn* mz = previous(fn, j.addr);
     for (int k = 0; k < 4 && mz && mz->falls_through && mz->in.mnemonic != ZYDIS_MNEMONIC_MOVZX &&
-                    !(mz->in.operand_count_visible >= 1 && op.type == ZYDIS_OPERAND_TYPE_MEMORY &&
-                      is_reg(mz->ops[0], reg32(op.mem.index)));
+                    !(mz->in.operand_count_visible >= 1 && index != ZYDIS_REGISTER_NONE &&
+                      is_reg(mz->ops[0], index));
          k++)
-        mz = previous(fn, mz->addr);  // e.g. a push between them
-    if (image.is_pe() && bound && rel == 0 && op.type == ZYDIS_OPERAND_TYPE_MEMORY && mz &&
-        mz->in.mnemonic == ZYDIS_MNEMONIC_MOVZX && is_reg(mz->ops[0], reg32(op.mem.index)) &&
-        mz->ops[1].type == ZYDIS_OPERAND_TYPE_MEMORY && mz->ops[1].size == 8 &&
+        mz = previous(fn, mz->addr);
+    uint32_t bound = 0;
+    if (index != ZYDIS_REGISTER_NONE && mz && mz->in.mnemonic == ZYDIS_MNEMONIC_MOVZX &&
+        is_reg(mz->ops[0], index) && mz->ops[1].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+        mz->ops[1].size == 8 &&
         (mz->ops[1].mem.index == ZYDIS_REGISTER_NONE || mz->ops[1].mem.base == ZYDIS_REGISTER_NONE)) {
-        const uint32_t t2 = static_cast<uint32_t>(mz->ops[1].mem.disp.value);
+        const auto& src = mz->ops[1].mem;
+        const ZydisRegister byte_index = reg32(src.index != ZYDIS_REGISTER_NONE ? src.index : src.base);
+        const uint32_t t2 = static_cast<uint32_t>(src.disp.value);
+        const uint32_t bytes = table_bound(fn, mz->addr, byte_index);
         uint32_t n = 0;
-        for (uint32_t k = 0; k < bound; k++) {
+        for (uint32_t k = 0; k < bytes; k++) {
             const uint8_t* b = image.at(t2 + k, 1);
             if (!b) return false;
             n = std::max<uint32_t>(n, *b + 1u);
         }
+        // No bound found (a compare with a register): MSVC puts the byte
+        // table right after the word table, which ends where it starts.
+        if (!n && t2 > table && (t2 - table) % 4 == 0 && t2 - table <= 4096) n = (t2 - table) / 4;
+        if (!n) return false;
+        bound = n;
+    } else {
+        bound = table_bound(fn, j.addr, index);
+    }
+    // MSVC's memcpy and memmove: `cmp $n, %idx; jb T` ... `T: neg %idx; jmp
+    // *B(,%idx,4)`: idx in [-(n-1), 0], the table is the n words up to B.
+    if (const Insn* ng = previous(fn, j.addr); index != ZYDIS_REGISTER_NONE && ng && ng->falls_through &&
+                                               ng->in.mnemonic == ZYDIS_MNEMONIC_NEG && is_reg(ng->ops[0], index)) {
+        const uint32_t n = table_bound(fn, ng->addr, index);
+        if (!n) return false;
+        table -= 4 * (n - 1);
         bound = n;
     }
     // MSVC's memcpy: `sub $k, %idx; jb T` reaches `jmp *B(,%idx,4)` with idx in
@@ -752,8 +781,18 @@ size_t discover_pe_functions(Image& image) {
     };
     // MSVC aligns functions to 16 bytes with int3 padding: take code
     // addresses seen as data that look like a start.
+    // Small CRT helpers follow the previous function's ret directly.
+    // So do the linker's jump thunks (`jmp rel32`, 5 bytes each, packed).
+    auto thunk = [&](uint32_t a) {
+        const uint8_t* p = image.at(a, 5);
+        if (!p || p[0] != 0xe9) return false;
+        int32_t rel;
+        std::memcpy(&rel, p + 1, 4);
+        return image.code_section(a + 5 + (uint32_t)rel) != nullptr;
+    };
     auto plausible = [&](uint32_t a) {
-        return image.code_section(a) && (a % 16 == 0 || byte_at(a - 1) == 0xcc);
+        return image.code_section(a) && (a % 16 == 0 || byte_at(a - 1) == 0xcc || byte_at(a - 1) == 0xc3 ||
+                                         byte_at(a - 3) == 0xc2 || thunk(a));
     };
     auto add = [&](uint32_t a, const std::string& name, bool strong) {
         if (!image.code_section(a)) return false;
@@ -830,19 +869,29 @@ size_t discover_pe_functions(Image& image) {
     // repeat until none is left.
     for (int round = 0; round < 8; round++) {
         image.set_function_starts(starts);
-        std::vector<std::pair<uint32_t, uint8_t>> insns;  // start, length
+        std::vector<std::pair<uint32_t, uint8_t>> insns;  // start, length (of functions kept)
         std::set<uint32_t> jcc_targets, bad;
         for (const Function& f : image.functions()) {
             const DecodedFunction fn = decode_image_function(image, f);
+            bool own_errors = false;
+            if (weak.count(f.addr))
+                for (const std::string& e : fn.errors)
+                    if (e.rfind("unsupported instruction", 0) != 0) own_errors = true;
             for (const auto& [ia, i] : fn.insns) {
-                insns.push_back({ia, i.in.length});
+                // A function dropped for its own errors does not overlap others.
+                if (!own_errors) insns.push_back({ia, i.in.length});
                 if ((i.xfer == Xfer::None || i.xfer == Xfer::CondTailCall) && is_jcc(i.in.mnemonic) &&
                     i.target != f.addr)
                     jcc_targets.insert(i.target);
             }
             if (weak.count(f.addr))
                 for (const std::string& e : fn.errors)
-                    if (e.rfind("unsupported instruction", 0) != 0) bad.insert(f.addr);
+                    if (e.rfind("unsupported instruction", 0) != 0) {
+                        bad.insert(f.addr);
+                        if (const char* dbg = std::getenv("SCIMITAR_DISCOVERY_DEBUG"))
+                            if (std::strtoul(dbg, nullptr, 16) == f.addr)
+                                std::fprintf(stderr, "discovery: %08x: %s\n", f.addr, e.c_str());
+                    }
         }
         std::sort(insns.begin(), insns.end());
         for (uint32_t w : weak) {
@@ -850,6 +899,12 @@ size_t discover_pe_functions(Image& image) {
             auto it = std::lower_bound(insns.begin(), insns.end(), std::make_pair(w - 15, (uint8_t)0));
             for (; it != insns.end() && it->first < w; ++it)
                 if (it->first + it->second > w) bad.insert(w);
+        }
+        if (const char* dbg = std::getenv("SCIMITAR_DISCOVERY_DEBUG")) {
+            const uint32_t w = (uint32_t)std::strtoul(dbg, nullptr, 16);
+            if (bad.count(w))
+                std::fprintf(stderr, "discovery: %08x dropped in round %d (jcc target %d)\n", w, round,
+                             (int)jcc_targets.count(w));
         }
         if (bad.empty()) break;
         for (uint32_t a : bad) {

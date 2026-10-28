@@ -1,0 +1,526 @@
+// USER32: the game's one window as a Cocoa window, its message queue, the
+// cursor and keyboard state, and message boxes. The game's PeekMessageA pumps
+// Cocoa's events and turns them into messages. AppKit runs on the host main
+// thread (on_main): AC1 calls USER32 from the guest main thread, which is the
+// host main thread; Revelations creates and pumps its window from an engine
+// thread, and its guest main thread runs on a host thread of its own while
+// the host main thread serves the main queue (games/acr/main.cpp).
+//
+// SCIMITAR_HIDDEN=1 keeps the window on screen but transparent and
+// click-through, with no Dock icon and no focus taken, as the Mac ports do.
+#import <Cocoa/Cocoa.h>
+#import <QuartzCore/CAMetalLayer.h>
+
+#include <atomic>
+#include <cstdio>
+#include <deque>
+#include <map>
+#include <mutex>
+
+#include "win32.h"
+#include "macho.h"
+#include "win32_window.h"
+
+namespace scimitar::win32 {
+
+namespace {
+
+constexpr uint32_t kDesktop = 0x10010, kFirstWindow = 0x20000;
+const bool g_hidden = std::getenv("SCIMITAR_HIDDEN") != nullptr;
+
+struct WindowClass {
+    uint32_t wndproc = 0, style = 0, extra = 0;
+    std::string name;
+};
+
+struct Window {
+    uint32_t hwnd = 0, wndproc = 0, style = 0, exstyle = 0;
+    int x = 0, y = 0, w = 0, h = 0;
+    bool visible = false;
+    std::string title;
+    NSWindow* ns = nil;
+    NSView* view = nil;
+};
+
+struct Msg {
+    uint32_t hwnd, message, wparam, lparam;
+};
+
+std::mutex g_lock;
+std::map<std::string, WindowClass> g_classes;  // by lower-case name
+std::map<uint32_t, Window> g_windows;
+uint32_t g_next_window = kFirstWindow;
+std::deque<Msg> g_queue;
+uint8_t g_keys[256];  // GetKeyboardState: bit 7 down, bit 0 toggled
+int g_cursor_count = 0;
+bool g_app_ready = false;
+
+// Runs `block` on the host main thread (at once when already on it).
+void on_main(void (^block)(void)) {
+    if ([NSThread isMainThread]) block();
+    else dispatch_sync(dispatch_get_main_queue(), block);
+}
+
+std::string lower(std::string s) {
+    for (char& ch : s) ch = (char)std::tolower((unsigned char)ch);
+    return s;
+}
+
+void post(uint32_t hwnd, uint32_t msg, uint32_t w, uint32_t l) {
+    std::lock_guard<std::mutex> lk(g_lock);
+    g_queue.push_back({hwnd, msg, w, l});
+}
+
+uint32_t send(Context& c, uint32_t hwnd, uint32_t msg, uint32_t w, uint32_t l) {
+    uint32_t proc;
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        auto it = g_windows.find(hwnd);
+        if (it == g_windows.end()) return 0;
+        proc = it->second.wndproc;
+    }
+    trace("message %04x to %x (%08x, %08x)", msg, hwnd, w, l);
+    return call_guest(c, proc, {hwnd, msg, w, l});
+}
+
+void app_init() {
+    if (g_app_ready) return;
+    g_app_ready = true;
+    on_main(^{
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:g_hidden ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+        static id<NSObject> activity = [NSProcessInfo.processInfo
+            beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical
+                              reason:@"game"];
+        (void)activity;
+        NSMenu* bar = [[NSMenu alloc] init];
+        NSMenuItem* app = [[NSMenuItem alloc] init];
+        [bar addItem:app];
+        NSMenu* menu = [[NSMenu alloc] init];
+        [menu addItemWithTitle:@"Quit Assassin's Creed" action:@selector(terminate:) keyEquivalent:@"q"];
+        app.submenu = menu;
+        NSApp.mainMenu = bar;
+        [NSApp finishLaunching];
+    });
+}
+
+// Mac virtual key codes to Windows virtual keys (0: none).
+uint8_t vk_of(unsigned short k) {
+    static const uint8_t kMap[128] = {
+        'A', 'S', 'D', 'F', 'H', 'G', 'Z', 'X', 'C', 'V', 0, 'B', 'Q', 'W', 'E', 'R',          // 0x00
+        'Y', 'T', '1', '2', '3', '4', '6', '5', 0xbb, '9', '7', 0xbd, '8', '0', 0xdd, 'O',     // 0x10
+        'U', 0xdb, 'I', 'P', 0x0d, 'L', 'J', 0xde, 'K', 0xba, 0xdc, 0xbc, 0xbf, 'N', 'M', 0xbe, // 0x20
+        0x09, 0x20, 0xc0, 0x08, 0, 0x1b, 0, 0x5b, 0x10, 0x14, 0x12, 0x11, 0x10, 0x12, 0x11, 0, // 0x30
+        0, 0x6e, 0, 0x6a, 0, 0x6b, 0, 0x90, 0, 0, 0, 0x6f, 0x0d, 0, 0x6d, 0,                  // 0x40
+        0, 0, 0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0, 0x68, 0x69, 0, 0, 0,         // 0x50
+        0x74, 0x75, 0x76, 0x72, 0x77, 0x78, 0, 0x7a, 0, 0x7c, 0, 0x7d, 0, 0x79, 0, 0x7b,      // 0x60
+        0, 0x7e, 0x2d, 0x24, 0x21, 0x2e, 0x73, 0x23, 0x71, 0x22, 0x70, 0x25, 0x27, 0x28, 0x26, 0, // 0x70
+    };
+    return k < 128 ? kMap[k] : 0;
+}
+
+void pump_cocoa(Context& c) {
+    (void)c;
+    if (!g_app_ready) return;
+    on_main(^{
+        for (;;) {
+            NSEvent* e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:nil inMode:NSDefaultRunLoopMode dequeue:YES];
+            if (!e) break;
+            uint32_t hwnd = 0;
+            {
+                std::lock_guard<std::mutex> lk(g_lock);
+                for (auto& [h, w] : g_windows)
+                    if (w.ns && w.ns == e.window) hwnd = h;
+                if (!hwnd && !g_windows.empty()) hwnd = g_windows.begin()->first;
+            }
+            switch (e.type) {
+            case NSEventTypeKeyDown:
+            case NSEventTypeKeyUp: {
+                const uint8_t vk = vk_of(e.keyCode);
+                const bool down = e.type == NSEventTypeKeyDown;
+                if (vk) {
+                    g_keys[vk] = down ? 0x80 : 0;
+                    key_event(e.keyCode, down);
+                    if (hwnd) post(hwnd, down ? 0x100 : 0x101, vk, down ? (e.isARepeat ? 0x40000001u : 1u) : 0xc0000001u);
+                }
+                if ((e.modifierFlags & NSEventModifierFlagCommand) && down) [NSApp sendEvent:e];
+                break;
+            }
+            case NSEventTypeFlagsChanged: {
+                const NSEventModifierFlags f = e.modifierFlags;
+                const struct { unsigned short code; NSEventModifierFlags flag; } mods[] = {
+                    {0x38, NSEventModifierFlagShift}, {0x3c, NSEventModifierFlagShift},
+                    {0x3b, NSEventModifierFlagControl}, {0x3e, NSEventModifierFlagControl},
+                    {0x3a, NSEventModifierFlagOption}, {0x3d, NSEventModifierFlagOption}};
+                for (const auto& m : mods)
+                    if (m.code == e.keyCode) {
+                        const bool down = (f & m.flag) != 0;
+                        g_keys[vk_of(m.code)] = down ? 0x80 : 0;
+                        key_event(m.code, down);
+                        if (hwnd) post(hwnd, down ? 0x100 : 0x101, vk_of(m.code), down ? 1u : 0xc0000001u);
+                    }
+                break;
+            }
+            case NSEventTypeLeftMouseDown: case NSEventTypeLeftMouseUp:
+            case NSEventTypeRightMouseDown: case NSEventTypeRightMouseUp:
+            case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged:
+                mouse_event((int)e.type, e.deltaX, e.deltaY);
+                [NSApp sendEvent:e];
+                break;
+            case NSEventTypeScrollWheel:
+                mouse_wheel(e.scrollingDeltaY);
+                break;
+            default:
+                [NSApp sendEvent:e];
+                break;
+            }
+        }
+    });
+}
+
+}  // namespace
+
+NSView* window_view(uint32_t hwnd) {
+    std::lock_guard<std::mutex> lk(g_lock);
+    auto it = g_windows.find(hwnd);
+    if (it == g_windows.end()) {
+        if (g_windows.empty()) return nil;
+        it = g_windows.begin();
+    }
+    return it->second.view;
+}
+
+void window_size(uint32_t hwnd, int* w, int* h) {
+    std::lock_guard<std::mutex> lk(g_lock);
+    auto it = g_windows.find(hwnd);
+    if (it == g_windows.end()) {
+        *w = 1280, *h = 720;
+        return;
+    }
+    *w = it->second.w, *h = it->second.h;
+}
+
+}  // namespace scimitar::win32
+
+namespace scimitar::imports {
+using namespace scimitar::win32;
+
+W32(user32, RegisterClassExA) {
+    const uint32_t wc = arg(c, 0);
+    WindowClass k;
+    k.style = rd(wc + 4);
+    k.wndproc = rd(wc + 8);
+    const uint32_t name = rd(wc + 40);
+    k.name = name < 0x10000 ? "#" + std::to_string(name) : gstr(name);
+    trace("RegisterClassExA(%s, wndproc %08x)", k.name.c_str(), k.wndproc);
+    std::lock_guard<std::mutex> lk(g_lock);
+    g_classes[lower(k.name)] = k;
+    ret(c, 0xc000 + (uint32_t)g_classes.size(), 1);
+}
+
+W32(user32, CreateWindowExA) {
+    const uint32_t exstyle = arg(c, 0), cls = arg(c, 1), title = arg(c, 2), style = arg(c, 3);
+    const int x = (int)arg(c, 4), y = (int)arg(c, 5);
+    int w = (int)arg(c, 6), h = (int)arg(c, 7);
+    const uint32_t param = arg(c, 11);
+    const std::string name = cls < 0x10000 ? "#" + std::to_string(cls) : gstr(cls);
+    Window win;
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        auto it = g_classes.find(lower(name));
+        if (it == g_classes.end()) {
+            set_last_error(1407);  // ERROR_CANNOT_FIND_WND_CLASS
+            return ret(c, 0, 12);
+        }
+        win.wndproc = it->second.wndproc;
+        win.hwnd = g_next_window;
+        g_next_window += 0x10;
+    }
+    if (w <= 0 || w == (int)0x80000000) w = 1280;
+    if (h <= 0 || h == (int)0x80000000) h = 720;
+    win.style = style, win.exstyle = exstyle, win.x = x, win.y = y, win.w = w, win.h = h;
+    win.title = gstr(title);
+    trace("CreateWindowExA(%s, \"%s\", %08x, %dx%d)", name.c_str(), win.title.c_str(), style, w, h);
+    app_init();
+    Window* wp = &win;
+    on_main(^{
+        NSWindow* ns = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, w, h)
+                                                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                                             NSWindowStyleMaskMiniaturizable
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+        ns.title = [NSString stringWithUTF8String:wp->title.c_str()] ?: @"Assassin's Creed";
+        ns.acceptsMouseMovedEvents = YES;
+        ns.backgroundColor = NSColor.blackColor;
+        ns.releasedWhenClosed = NO;
+        NSView* view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+        view.wantsLayer = YES;
+        CAMetalLayer* layer = [CAMetalLayer layer];
+        layer.backgroundColor = NSColor.blackColor.CGColor;
+        view.layer = layer;
+        ns.contentView = view;
+        [ns center];
+        wp->ns = ns;
+        wp->view = view;
+    });
+    const uint32_t hwnd = win.hwnd;
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        g_windows[hwnd] = win;
+    }
+    // CREATESTRUCTA for WM_NCCREATE and WM_CREATE.
+    const uint32_t cs = galloc(48);
+    wr(cs, param), wr(cs + 4, process().image->image_base()), wr(cs + 8, arg(c, 9)), wr(cs + 12, arg(c, 8));
+    wr(cs + 16, (uint32_t)h), wr(cs + 20, (uint32_t)w), wr(cs + 24, (uint32_t)y), wr(cs + 28, (uint32_t)x);
+    wr(cs + 32, style), wr(cs + 36, title), wr(cs + 40, cls), wr(cs + 44, exstyle);
+    if (!send(c, hwnd, 0x0081, 0, cs)) trace("WM_NCCREATE returned 0");  // WM_NCCREATE
+    send(c, hwnd, 0x0001, 0, cs);                                          // WM_CREATE
+    send(c, hwnd, 0x0005, 0, (uint32_t)(h << 16 | (w & 0xffff)));          // WM_SIZE
+    if (style & 0x10000000u) {  // WS_VISIBLE
+        std::lock_guard<std::mutex> lk(g_lock);
+        g_windows[hwnd].visible = true;
+    }
+    ret(c, hwnd, 12);
+}
+
+W32(user32, ShowWindow) {
+    const uint32_t hwnd = arg(c, 0), cmd = arg(c, 1);
+    NSWindow* ns = nil;
+    bool was = false;
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        auto it = g_windows.find(hwnd);
+        if (it != g_windows.end()) {
+            ns = it->second.ns;
+            was = it->second.visible;
+            it->second.visible = cmd != 0;
+        }
+    }
+    trace("ShowWindow(%x, %u)", hwnd, cmd);
+    on_main(^{
+        if (ns && cmd) {
+            if (g_hidden) {
+                ns.alphaValue = 0;
+                ns.ignoresMouseEvents = YES;
+                ns.hasShadow = NO;
+                [ns orderFrontRegardless];
+            } else {
+                [ns makeKeyAndOrderFront:nil];
+                [NSApp activateIgnoringOtherApps:YES];
+            }
+        } else if (ns) {
+            [ns orderOut:nil];
+        }
+    });
+    ret(c, was, 2);
+}
+
+W32(user32, UpdateWindow) { ret(c, 1, 1); }
+
+W32(user32, DestroyWindow) {
+    const uint32_t hwnd = arg(c, 0);
+    send(c, hwnd, 0x0002, 0, 0);  // WM_DESTROY
+    NSWindow* ns = nil;
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        auto it = g_windows.find(hwnd);
+        if (it != g_windows.end()) {
+            ns = it->second.ns;
+            g_windows.erase(it);
+        }
+    }
+    if (ns) on_main(^{ [ns orderOut:nil]; });
+    ret(c, 1, 1);
+}
+
+W32(user32, IsWindow) {
+    std::lock_guard<std::mutex> lk(g_lock);
+    ret(c, g_windows.count(arg(c, 0)) ? 1 : 0, 1);
+}
+
+W32(user32, IsWindowVisible) {
+    std::lock_guard<std::mutex> lk(g_lock);
+    auto it = g_windows.find(arg(c, 0));
+    ret(c, it != g_windows.end() && it->second.visible, 1);
+}
+
+W32(user32, IsIconic) { ret(c, 0, 1); }
+
+W32(user32, GetDesktopWindow) { ret(c, kDesktop, 0); }
+
+W32(user32, DefWindowProcA) {
+    const uint32_t msg = arg(c, 1);
+    uint32_t r = 0;
+    if (msg == 0x0081) r = 1;  // WM_NCCREATE
+    if (msg == 0x0010) {       // WM_CLOSE
+        post(arg(c, 0), 0x0012, 0, 0);
+    }
+    ret(c, r, 4);
+}
+
+W32(user32, PeekMessageA) {
+    const uint32_t msg = arg(c, 0), remove = arg(c, 4);
+    pump_cocoa(c);
+    Msg m{};
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        if (g_queue.empty()) return ret(c, 0, 5);
+        m = g_queue.front();
+        if (remove & 1) g_queue.pop_front();  // PM_REMOVE
+    }
+    wr(msg, m.hwnd), wr(msg + 4, m.message), wr(msg + 8, m.wparam), wr(msg + 12, m.lparam);
+    wr(msg + 16, (uint32_t)(clock() / (CLOCKS_PER_SEC / 1000)));
+    wr(msg + 20, 0), wr(msg + 24, 0);
+    ret(c, 1, 5);
+}
+
+W32(user32, TranslateMessage) {
+    const uint32_t msg = arg(c, 0);
+    const uint32_t m = rd(msg + 4), vk = rd(msg + 8);
+    if (m == 0x100) {
+        uint32_t ch = 0;
+        const bool shift = g_keys[0x10] & 0x80;
+        if (vk >= 'A' && vk <= 'Z') ch = shift ? vk : vk + 32;
+        else if (vk >= '0' && vk <= '9' && !shift) ch = vk;
+        else if (vk == 0x20 || vk == 0x0d || vk == 0x08 || vk == 0x1b || vk == 0x09) ch = vk;
+        if (ch) post(rd(msg), 0x102, ch, rd(msg + 12));  // WM_CHAR
+    }
+    ret(c, 1, 1);
+}
+
+W32(user32, DispatchMessageA) {
+    const uint32_t msg = arg(c, 0);
+    const uint32_t r = send(c, rd(msg), rd(msg + 4), rd(msg + 8), rd(msg + 12));
+    ret(c, r, 1);
+}
+
+W32(user32, PostQuitMessage) {
+    post(0, 0x0012, arg(c, 0), 0);
+    ret(c, 0, 1);
+}
+
+W32(user32, GetClientRect) {
+    int w, h;
+    window_size(arg(c, 0), &w, &h);
+    const uint32_t r = arg(c, 1);
+    wr(r, 0), wr(r + 4, 0), wr(r + 8, (uint32_t)w), wr(r + 12, (uint32_t)h);
+    ret(c, 1, 2);
+}
+
+W32(user32, GetWindowRect) {
+    int w, h;
+    window_size(arg(c, 0), &w, &h);
+    const uint32_t r = arg(c, 1);
+    wr(r, 0), wr(r + 4, 0), wr(r + 8, (uint32_t)w), wr(r + 12, (uint32_t)h);
+    ret(c, 1, 2);
+}
+
+W32(user32, AdjustWindowRect) { ret(c, 1, 3); }  // no borders: the client area is the window
+
+W32(user32, ScreenToClient) { ret(c, 1, 2); }
+
+W32(user32, GetCursorPos) {
+    int x, y;
+    cursor_position(&x, &y);
+    wr(arg(c, 0), (uint32_t)x), wr(arg(c, 0) + 4, (uint32_t)y);
+    ret(c, 1, 1);
+}
+
+W32(user32, ClipCursor) { ret(c, 1, 1); }
+
+W32(user32, ShowCursor) {
+    g_cursor_count += arg(c, 0) ? 1 : -1;
+    ret(c, (uint32_t)g_cursor_count, 1);
+}
+
+W32(user32, LoadCursorA) { ret(c, 0x10020, 2); }
+
+namespace {
+void screen_size(int* w, int* h) {
+    on_main(^{
+        NSScreen* s = NSScreen.mainScreen;
+        *w = s ? (int)s.frame.size.width : 1920;
+        *h = s ? (int)s.frame.size.height : 1080;
+    });
+}
+}  // namespace
+
+W32(user32, GetSystemMetrics) {
+    int w, h;
+    screen_size(&w, &h);
+    uint32_t r = 0;
+    switch (arg(c, 0)) {
+    case 0: case 16: case 78: r = (uint32_t)w; break;  // SM_CXSCREEN, SM_CXFULLSCREEN, SM_CXVIRTUALSCREEN
+    case 1: case 17: case 79: r = (uint32_t)h; break;
+    case 80: r = 1; break;                             // SM_CMONITORS
+    case 43: r = 3; break;                             // SM_CMOUSEBUTTONS
+    case 19: r = 1; break;                             // SM_MOUSEPRESENT
+    default: break;
+    }
+    ret(c, r, 1);
+}
+
+W32(user32, SystemParametersInfoA) {
+    const uint32_t action = arg(c, 0), p = arg(c, 2);
+    if (action == 0x30 && p) {  // SPI_GETWORKAREA
+        int w, h;
+        screen_size(&w, &h);
+        wr(p, 0), wr(p + 4, 0), wr(p + 8, (uint32_t)w), wr(p + 12, (uint32_t)h);
+    } else if (p && (action == 0x3a || action == 0x34 || action == 0x32)) {
+        // SPI_GETSTICKYKEYS / TOGGLEKEYS / FILTERKEYS: structures with a size first.
+        const uint32_t size = rd(p);
+        std::memset(gptr(p + 4), 0, size > 4 ? size - 4 : 0);
+    }
+    ret(c, 1, 4);
+}
+
+W32(user32, EnumDisplayMonitors) {
+    // One monitor: callback(hmonitor, hdc, rect, data).
+    const uint32_t proc = arg(c, 2), data = arg(c, 3);
+    int w, h;
+    screen_size(&w, &h);
+    const uint32_t r = galloc(16);
+    wr(r, 0), wr(r + 4, 0), wr(r + 8, (uint32_t)w), wr(r + 12, (uint32_t)h);
+    if (proc) call_guest(c, proc, {0x10030, 0, r, data});
+    ret(c, 1, 4);
+}
+
+W32(user32, GetKeyboardState) {
+    std::memcpy(gptr(arg(c, 0)), g_keys, 256);
+    ret(c, 1, 1);
+}
+
+W32(user32, ToUnicode) {
+    // (vk, scan, state, buf, cap, flags): letters, digits and space.
+    const uint32_t vk = arg(c, 0), state = arg(c, 2), buf = arg(c, 3), cap = arg(c, 4);
+    const bool shift = state && (gptr(state)[0x10] & 0x80);
+    uint32_t ch = 0;
+    if (vk >= 'A' && vk <= 'Z') ch = shift ? vk : vk + 32;
+    else if (vk >= '0' && vk <= '9') ch = vk;
+    else if (vk == 0x20) ch = ' ';
+    if (!ch || !cap) return ret(c, 0, 6);
+    wr16(buf, (uint16_t)ch);
+    ret(c, 1, 6);
+}
+
+W32(user32, SetWindowsHookExA) {
+    trace("SetWindowsHookExA(%d): not installed", (int)arg(c, 0));
+    ret(c, 0x10040, 4);
+}
+W32(user32, UnhookWindowsHookEx) { ret(c, 1, 1); }
+W32(user32, CallNextHookEx) { ret(c, 0, 4); }
+
+W32(user32, MessageBoxA) {
+    std::fprintf(stderr, "ac1: message box \"%s\": %s\n", gstr(arg(c, 2)).c_str(), gstr(arg(c, 1)).c_str());
+    const uint32_t type = arg(c, 3) & 0xf;
+    ret(c, type == 4 || type == 3 ? 6 : 1, 4);  // IDYES for yes/no boxes, else IDOK
+}
+
+W32(user32, LoadStringA) {
+    // The executable's string table (resources): not read yet.
+    trace("LoadStringA(%u)", arg(c, 1));
+    if (arg(c, 3)) put_str(arg(c, 2), arg(c, 3), "");
+    ret(c, 0, 4);
+}
+
+}  // namespace scimitar::imports

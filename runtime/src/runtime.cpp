@@ -81,6 +81,23 @@ const FuncEntry* find_function_containing(uint32_t addr) {
 }
 
 namespace {
+std::vector<ImportEntry>& import_registry() {
+    static std::vector<ImportEntry> r;
+    return r;
+}
+}  // namespace
+
+void register_imports(const ImportEntry* entries, size_t count) {
+    import_registry().insert(import_registry().end(), entries, entries + count);
+}
+
+const ImportEntry* find_import(const char* name) {
+    for (const ImportEntry& e : import_registry())
+        if (std::strcmp(e.name, name) == 0) return &e;
+    return nullptr;
+}
+
+namespace {
 thread_local Context* t_context = nullptr;
 }
 void set_thread_context(Context* c) { t_context = c; }

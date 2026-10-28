@@ -136,7 +136,63 @@ shell, and the engine knowledge (forge format, LZO).
 
 ## Status
 
-Coverage (`scimitar-analyze AssassinsCreed_Dx9.exe --coverage`): 91,953 of 91,969
-functions translate, 3,314,440 of 3,314,769 instructions. The 16 others are weak
+Coverage (`scimitar-analyze AssassinsCreed_Dx9.exe --coverage`): 98,453 of 98,470
+functions translate, 3,484,322 of 3,484,935 instructions. The 17 others are weak
 starts that are not code (round constants such as 0x004e0000 decoding to `les`,
-`in`, `aaa`). The Dx10 executable gives 92,417 of 92,428.
+`in`, `aaa`). The Dx10 executable gives 92,417 of 92,428 (before the later
+discovery changes).
+
+**Running** (`build-ac1/ac1`, built with `-DSCIMITAR_FULL_IMAGE=ON
+-DSCIMITAR_GAMES=ac1`): the C runtime starts, the engine reads its settings, creates
+its threads (job, sound, loader), opens the forge archives, creates DirectSound
+buffers and DirectInput devices, creates its window on an engine thread
+(2560x1440 here), Direct3D 9 and a full-screen device, and plays the loading-screen
+video (`videos/LoadingScreen.bik`) through Bink, a texture and a shader pair at
+about 500 frames a second: the first frames rendered by the game's own D3D9
+shaders on Metal. It stays in the loading screen (still to investigate: a loader
+thread waits on an event).
+
+What it took at run time, besides the shims:
+- **Code below a function's entry.** A PE function may jump back to code before
+  its start; the body is emitted in address order, so it now starts with a jump to
+  the entry (it used to run from the lowest address: a silent miscompile).
+- **Discovery details**: code addresses after `ret`/`ret n` and the linker's
+  `jmp rel32` thunks (the window procedure is one) are weak starts too; a weak start
+  is not dropped for overlapping a function that is itself dropped; conditional
+  tail calls in the CRT's assembly.
+- **MSVC jump tables**: `memcpy`/`memmove` index some tables negatively (`neg`,
+  `sub $k; jb`) and one from 1; a compare may sit several instructions before its
+  branch; a two-level switch whose bound is in a register is bounded by the byte
+  table that follows the word table.
+- **Threads**: the window lives on an engine thread while the main thread waits, so
+  the guest main thread runs on a host thread of its own and the host main thread
+  runs the run loop AppKit needs (the ACR session's scheme); translated frames need
+  large host stacks (256 MB for game threads).
+- **Compile time**: one 29,000-instruction x87 function took clang's optimizer over
+  15 minutes; functions with more than 4,000 x87 instructions are left unoptimized.
+  Parts of the generated code are chosen by address, and unchanged parts keep their
+  files, so a translator change recompiles only what changed.
+
+The Windows layer (`platform/win32`, shared with the Revelations port):
+`core.cpp` (handles, waits, TEB and static TLS, the import address table),
+KERNEL32 (`kernel32.cpp`, `_sync`, `_file`), USER32 (`user32.mm`, Cocoa), the small
+DLLs (`system.cpp`), COM objects in guest memory (`com.*`), DirectInput (keyboard
+and mouse), DirectSound (buffers whose cursors follow the clock; nothing audible
+yet), Bink (stdcall wrappers over the FFmpeg Bink), Direct3D 9 (`d3d9.mm`: the
+API, resources, states, the D3DX constant table) and its Metal renderer
+(`d3d9_metal.mm`: D3D9 bytecode -> ARB -> MSL through the existing translators,
+pipelines and depth/stencil states from the render states, guest-memory vertex and
+index buffers read in place, textures uploaded when unlocked, a command buffer per
+frame).
+
+Debugging aids: `SCIMITAR_TRACE_WIN32=1` (shim log), `SCIMITAR_SCREENSHOT=dir`
+(+`SCIMITAR_SCREENSHOT_EVERY`, PPM of the back buffer, at most 1280 wide),
+`SCIMITAR_KEYS="frame:keycode[:hold],..."` (Mac key codes), and
+`SCIMITAR_DISCOVERY_DEBUG=<hex address>` (why discovery dropped a weak start).
+The generated code is built with line tables: `dsymutil` plus `atos` name the
+generated line, whose comment is the guest instruction.
+
+Left, in order: the loading screen's wait; the main menu (fixed-function and FVF
+draws are skipped so far; render-target formats, sRGB, shadow samplers); sound
+(a mix of the playing DirectSound buffers); XInput; saves; then testing and
+performance.
