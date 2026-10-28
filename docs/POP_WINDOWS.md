@@ -81,7 +81,20 @@ it, which destroyed the device right after `CreateDevice`.
 
 ## Status
 
-### 2026-10-28 (evening)
+**2026-10-28 (night): playable from start to gameplay**, hidden and muted in
+scripted runs: the Ubisoft logo, the title screen, the main menu, New Game, the
+intro video, the opening cutscene in the engine and the first canyon, where the
+Prince runs, jumps and climbs under keyboard or game pad control. At the main
+display's size (2560x1440 here) it runs at 110-120 fps throughout; with the
+game's vertical sync on, at 60. The sound engine plays music, cutscene sound
+and ambience (checked in the mix, not heard). Screenshots: `../screenshots/pop`.
+
+Not yet checked: playing by hand (visible window, mouse look, a real pad),
+hearing the sound, saves (none had been written by the end of the first
+canyon; the game saves at its own checkpoints), anything past the first
+minutes. The text is Russian only (the data's), the voices selectable.
+
+### How it got there (2026-10-28)
 
 `build-pop/pop` (`cmake -DSCIMITAR_FULL_IMAGE=ON -DSCIMITAR_GAMES=pop`, target
 `pop`; 32 generated parts, about 2 minutes to build from scratch on 10 cores):
@@ -125,6 +138,30 @@ AC1 and Revelations, Metal only):
   Metal (31 attributes) they now have their own (16, 17; texcoords past 7
   from 18).
 
+Input, sound and display after that:
+- **Game pad**: the game lists the pad through DirectInput (the virtual Xbox
+  360 controller, as AC1 sees it), reads it through both DirectInput and
+  XInput, and shows the pad's buttons in its prompts. `SCIMITAR_PAD` scripts
+  move and jump the Prince.
+- **Sound**: DARE plays through DirectSound 3D buffers. They are now placed:
+  distance rolloff between each buffer's minimum and maximum distance, and a
+  pan by the direction from the listener (shared `dsound.cpp`; velocities and
+  cones kept, not applied). `SCIMITAR_AUDIO_DUMP=file` writes the muted mix
+  (raw 48 kHz stereo float): menu music, silence while loading, the cutscene,
+  then gameplay ambience. Videos play their sound through Bink's own output.
+- **Resolution**: the game reads its mode from the registry
+  (`Engine\ScreenResolutionWidth`/`Height`) and starts at 800x600 without
+  them; the port seeds them with the main display's size. The options menu
+  changes them (kept in `registry.txt`).
+- **Pacing**: with vertical sync off the game limits itself to about 120 fps.
+  With it on (`Engine\VerticalSync`) it relies on `Present` blocking, which a
+  hidden layer does not do: its loading screen ran at 1,400 fps and never
+  ended. `D3DPRESENT_INTERVAL_ONE` now paces presents to 60 Hz.
+
+Scripted runs: Return presses (`SCIMITAR_KEYS`, Mac key code 36) at frames
+1200-4000, every 400, reach gameplay around frame 8000 with vertical sync on
+(60 fps); W (13) moves, Space (49) jumps.
+
 ## Running
 
 ```bash
@@ -140,7 +177,11 @@ own files (saves under `My Documents\Prince of Persia\Save`, the registry) go to
 
 Environment: `SCIMITAR_POP_VOICES`, `SCIMITAR_POP_TEXT` (above), and the Windows
 ports' `SCIMITAR_HIDDEN`, `SCIMITAR_MUTE`, `SCIMITAR_TRACE_WIN32`,
-`SCIMITAR_KEYS`, `SCIMITAR_PAD`, `SCIMITAR_SCREENSHOT` ([AC1_WINDOWS.md](AC1_WINDOWS.md)).
+`SCIMITAR_KEYS`, `SCIMITAR_PAD`, `SCIMITAR_SCREENSHOT`, `SCIMITAR_FPS_LOG`
+([AC1_WINDOWS.md](AC1_WINDOWS.md)), `SCIMITAR_AUDIO_DUMP` (above), and for
+the renderer `SCIMITAR_D3D_TRACE_FRAME`, `SCIMITAR_D3D_TRACE_PARAMS`,
+`SCIMITAR_DUMP_SHADERS`. `../build-pop/run.sh` runs it hidden and muted with
+`HOME=/tmp/pophome` (the log in `/tmp/pop_run.log`).
 The game's own switches follow on the command line (its strings name
 `language`, `mission`, `startpos`, `noconsole`, `msaa`, `shadows` and others;
 the syntax is not worked out yet: `-language English` changed nothing).
