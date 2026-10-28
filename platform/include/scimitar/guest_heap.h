@@ -1,14 +1,18 @@
 #pragma once
-// The guest's malloc heap: blocks in guest memory [kHeapBase, kHeapBase +
-// kHeapSize), committed as the heap grows. Thread-safe. Every block is 16-byte
-// aligned and preceded by a 16-byte header holding its size.
+// The guest's malloc heap: blocks in guest memory [base(), base() + kHeapSize),
+// committed as the heap grows. Thread-safe. Every block is 16-byte aligned and
+// preceded by a 16-byte header holding its size.
 #include <cstdint>
 
 #include "scimitar/guest_memory.h"
 
 namespace scimitar::heap {
 
-constexpr uint32_t kHeapBase = 0x80000000, kHeapSize = 0x60000000;
+constexpr uint32_t kHeapSize = 0x60000000;
+// 0x80000000; with the compact layout (GuestMemory::compact) 0x08000000, above
+// the game's image (AC2's ends at 0x058ec000, Brotherhood's at 0x06aee000) and
+// below the imported data (0x7f000000), all within the low 2 GB.
+inline uint32_t base() { return GuestMemory::compact() ? 0x08000000u : 0x80000000u; }
 
 uint32_t alloc(GuestMemory& m, uint32_t size, uint32_t align = 16);  // 0 when exhausted
 void release(GuestMemory& m, uint32_t p);  // ignores 0 and pointers outside the heap

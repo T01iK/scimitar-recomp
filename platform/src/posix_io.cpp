@@ -66,7 +66,7 @@ namespace imports {
 void imp_read_UNIX2003(Context& c) {
     const int fd = static_cast<int>(arg32(c, 0));
     const uint32_t buf = arg32(c, 1), n = arg32(c, 2);
-    if (static_cast<uint64_t>(buf) + n > GuestMemory::kSize)
+    if (static_cast<uint64_t>(buf) + n > GuestMemory::size())
         fatal("read: buffer %08x+%u outside guest memory", buf, n);
     const ssize_t r = ::read(fd, c.mem->ptr(buf), n);
     trace("read(%d, %08x, %u) = %zd", fd, buf, n, r);
@@ -104,7 +104,7 @@ void imp_aio_read(Context& c) {
     const int fd = (int)c.mem->read<uint32_t>(cb);
     const int64_t offset = (int64_t)(c.mem->read<uint32_t>(cb + 4) | (uint64_t)c.mem->read<uint32_t>(cb + 8) << 32);
     const uint32_t buf = c.mem->read<uint32_t>(cb + 12), n = c.mem->read<uint32_t>(cb + 16);
-    if ((uint64_t)buf + n > GuestMemory::kSize) fatal("aio_read: buffer %08x+%u outside guest memory", buf, n);
+    if ((uint64_t)buf + n > GuestMemory::size()) fatal("aio_read: buffer %08x+%u outside guest memory", buf, n);
     const ssize_t r = ::pread(fd, c.mem->ptr(buf), n, offset);
     const int e = r < 0 ? errno : 0;
     trace("aio_read(%d, %08x, %u, %lld) = %zd", fd, buf, n, (long long)offset, r);

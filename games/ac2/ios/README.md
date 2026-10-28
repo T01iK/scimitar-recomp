@@ -76,12 +76,13 @@ the `SIMCTL_CHILD_` prefix.
 Device:
 
 1. A provisioning profile for the bundle ID (`local.scimitar.ac2`, or
-   `-DAC2_BUNDLE_ID=...`) with the two memory capabilities. Xcode's automatic
-   signing makes one when it builds any project with that bundle ID, the team,
-   and an entitlements file holding the two keys
+   `-DAC2_BUNDLE_ID=...`). Xcode's automatic signing makes one when it builds
+   any project with that bundle ID and the team
    (`xcodebuild ... -allowProvisioningUpdates -allowProvisioningDeviceRegistration`
    on a one-file stub app is enough); it lands in
-   `~/Library/Developer/Xcode/UserData/Provisioning Profiles/`.
+   `~/Library/Developer/Xcode/UserData/Provisioning Profiles/`. With
+   `-DAC2_MEMORY_ENTITLEMENTS=ON` (below) the stub's entitlements must hold
+   the two memory keys too, so that the profile has those capabilities.
 2. Build and sign with it:
 
    ```bash
@@ -92,7 +93,8 @@ Device:
    xcrun devicectl device install app --device <udid> build-ios/ac2.app
    ```
 
-   `AC2_TEAM_ID` fills in `ac2.entitlements.in`.
+   `AC2_TEAM_ID` fills in `ac2.entitlements.in`; `-DAC2_MEMORY_ENTITLEMENTS=ON`
+   adds the memory entitlements.
 3. The game's files, straight into the app's container (repeat runs skip
    unchanged files):
 
@@ -102,9 +104,20 @@ Device:
          --destination "Documents/Assassin's Creed 2.app"
    ```
 
-Both capabilities need a paid developer account:
+Memory: the guest's address space is reserved as one 2 GB block on iOS (the
+compact layout, `runtime/include/scimitar/guest_memory.h`: the heap sits low,
+at 0x08000000, instead of at 0x80000000 of a 4 GB block;
+`SCIMITAR_COMPACT_GUEST=0` brings the 4 GB block back). The game then needs no
+special entitlements: on the iPad Air M3 it peaked at about 1.3 GB in Florence,
+where iOS allows an app about 5 GB. The statistics overlay (a tap in the top
+left corner) shows the room left under iOS's limit, and the log reports it
+every 600 frames. For devices with less memory, `-DAC2_MEMORY_ENTITLEMENTS=ON`
+signs with the two entitlements that raise the limits, which need a paid
+developer account:
 
-- `com.apple.developer.kernel.extended-virtual-addressing`: the guest's 4 GB
-  address space (`runtime/src/guest_memory.cpp`);
-- `com.apple.developer.kernel.increased-memory-limit`: the game's heap and the
-  backend's buffers.
+- `com.apple.developer.kernel.extended-virtual-addressing`: a larger address
+  space;
+- `com.apple.developer.kernel.increased-memory-limit`: a higher memory limit.
+
+Without them a free account's personal team should be able to sign the app
+(untested; its profiles last 7 days).

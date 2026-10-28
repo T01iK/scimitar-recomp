@@ -124,8 +124,18 @@ target_link_libraries(ac2 PRIVATE scimitar_platform
 add_dependencies(ac2 ac2_full)
 
 # Signing: ad hoc for the Simulator; a device build takes an identity and a
-# provisioning profile (AC2_SIGN_IDENTITY, AC2_PROFILE) and the entitlements
-# for the guest's 4 GB address space and its memory (ac2.entitlements).
+# provisioning profile (AC2_SIGN_IDENTITY, AC2_PROFILE) and entitlements
+# (ac2.entitlements). AC2_MEMORY_ENTITLEMENTS adds the two kernel ones, which
+# only paid accounts get. The iPad Air M3 runs the game without them (a 2 GB
+# guest block, guest_memory.h; at most about 1.3 GB in use in Florence, where
+# iOS allows about 5 GB); devices with less memory may need them.
+option(AC2_MEMORY_ENTITLEMENTS "Sign with extended virtual addressing and the increased memory limit (paid accounts)" OFF)
+set(AC2_MEMORY_KEYS "")
+if(AC2_MEMORY_ENTITLEMENTS)
+    string(CONCAT AC2_MEMORY_KEYS
+        "    <key>com.apple.developer.kernel.extended-virtual-addressing</key>\n    <true/>\n"
+        "    <key>com.apple.developer.kernel.increased-memory-limit</key>\n    <true/>")
+endif()
 set(AC2_SIGN_IDENTITY "-" CACHE STRING "codesign identity (- for ad hoc, the Simulator)")
 set(AC2_PROFILE "" CACHE FILEPATH "Provisioning profile (.mobileprovision) for a device build")
 set(AC2_TEAM_ID "" CACHE STRING "Developer team for a device build: fills in ac2.entitlements.in")

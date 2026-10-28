@@ -30,7 +30,7 @@ constexpr uint32_t kSmallMax = 4096, kCommitStep = 4u << 20;
 
 struct State {
     std::mutex mutex;
-    uint32_t top = kHeapBase, committed = kHeapBase;
+    uint32_t top = base(), committed = base();
     uint64_t in_use = 0;  // bytes of live blocks, headers included
     std::vector<std::vector<uint32_t>> small = std::vector<std::vector<uint32_t>>(kSmallMax / 16 + 1);
     std::multimap<uint32_t, uint32_t> large_by_size;  // block size -> header address
@@ -47,7 +47,7 @@ State& state() {
 uint32_t round16(uint32_t n) { return (n + 15) & ~15u; }
 
 uint32_t carve(GuestMemory& m, State& s, uint32_t total) {
-    if ((uint64_t)s.top + total > (uint64_t)kHeapBase + kHeapSize) return 0;
+    if ((uint64_t)s.top + total > (uint64_t)base() + kHeapSize) return 0;
     const uint32_t h = s.top;
     s.top += total;
     while (s.committed < s.top) {
@@ -93,7 +93,7 @@ void add_large(GuestMemory& m, State& s, uint32_t h, uint32_t size) {
 
 }  // namespace
 
-bool contains(uint32_t p) { return p >= kHeapBase + kHeader && p < kHeapBase + kHeapSize; }
+bool contains(uint32_t p) { return p >= base() + kHeader && p < base() + kHeapSize; }
 
 namespace {
 uint64_t g_bucket_bytes[33], g_bucket_count[33];  // by power of two of the size
@@ -131,7 +131,7 @@ uint32_t alloc(GuestMemory& m, uint32_t size, uint32_t align) {
         h = carve(m, s, kHeader + got);
         if (!h) {
             std::fprintf(stderr, "guest heap: out of memory allocating %u bytes (%u MB in use of %u MB)\n",
-                         size, (s.top - kHeapBase) >> 20, kHeapSize >> 20);
+                         size, (s.top - base()) >> 20, kHeapSize >> 20);
             static bool dumped = false;
             if (!dumped) {
                 dumped = true;
@@ -164,7 +164,7 @@ uint32_t alloc(GuestMemory& m, uint32_t size, uint32_t align) {
 Usage usage() {
     State& s = state();
     std::lock_guard<std::mutex> lock(s.mutex);
-    return {s.in_use, (uint64_t)(s.top - kHeapBase), (uint64_t)kHeapSize};
+    return {s.in_use, (uint64_t)(s.top - base()), (uint64_t)kHeapSize};
 }
 
 uint32_t size_of(GuestMemory& m, uint32_t p) {

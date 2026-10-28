@@ -74,7 +74,7 @@ void imp_fclose(Context& c) {
 // size_t fread(void* p, size_t size, size_t n, FILE*)
 void imp_fread(Context& c) {
     const uint32_t p = arg32(c, 0), size = arg32(c, 1), n = arg32(c, 2);
-    if ((uint64_t)size * n + p > GuestMemory::kSize) fatal("fread: buffer outside guest memory");
+    if ((uint64_t)size * n + p > GuestMemory::size()) fatal("fread: buffer outside guest memory");
     shim_return(c, (uint32_t)std::fread(c.mem->ptr(p), size, n, host_file(arg32(c, 3))));
 }
 void imp_fwrite_UNIX2003(Context& c) {

@@ -345,7 +345,7 @@ void ReaderRead(Context& c) {
         if (it == g_readers.end()) fatal("orbit: read from unknown reader %08x", handle);
         const auto& data = it->second.save.data;
         if (offset < data.size()) n = std::min<uint32_t>(len, (uint32_t)data.size() - offset);
-        if ((uint64_t)dst + n > GuestMemory::kSize) fatal("orbit: read destination out of range");
+        if ((uint64_t)dst + n > GuestMemory::size()) fatal("orbit: read destination out of range");
         std::memcpy(c.mem->ptr(dst), data.data() + offset, n);
     }
     call_virtual(c, listener, 0, {req, n});
@@ -375,7 +375,7 @@ void WriterWrite(Context& c) {
         std::lock_guard<std::mutex> l(g_mutex);
         auto it = g_writers.find(handle);
         if (it == g_writers.end()) fatal("orbit: write to unknown writer %08x", handle);
-        if ((uint64_t)src + len > GuestMemory::kSize) fatal("orbit: write source out of range");
+        if ((uint64_t)src + len > GuestMemory::size()) fatal("orbit: write source out of range");
         auto& data = it->second.save.data;
         data.insert(data.end(), c.mem->ptr(src), c.mem->ptr(src) + len);
     }

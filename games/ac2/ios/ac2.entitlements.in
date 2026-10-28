@@ -8,11 +8,6 @@
     <string>@AC2_TEAM_ID@</string>
     <key>get-task-allow</key>
     <true/>
-    <!-- The guest's 4 GB address space (runtime/src/guest_memory.cpp). -->
-    <key>com.apple.developer.kernel.extended-virtual-addressing</key>
-    <true/>
-    <!-- The game's heap (1.5 GB of guest memory) and the Metal backend's. -->
-    <key>com.apple.developer.kernel.increased-memory-limit</key>
-    <true/>
+@AC2_MEMORY_KEYS@
 </dict>
 </plist>

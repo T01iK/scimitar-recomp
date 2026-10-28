@@ -21,6 +21,9 @@
 #include <vector>
 
 #include <mach/mach.h>
+#if TARGET_OS_IPHONE
+#include <os/proc.h>
+#endif
 #include <pthread.h>
 #include <sys/resource.h>
 
@@ -507,6 +510,15 @@ void count_frame(const std::function<bool(int*, int*, std::vector<uint8_t>*)>& r
         const auto now = std::chrono::steady_clock::now();
         game::log("%llu frames (%.0f fps)\n", (unsigned long long)frames,
                      600 / std::chrono::duration<double>(now - last).count());
+#if TARGET_OS_IPHONE
+        {  // the memory iOS lets us grow by before it ends the app
+            task_vm_info_data_t vm{};
+            mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+            task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count);
+            game::log("memory: %llu MB footprint, %llu MB more allowed\n", (unsigned long long)(vm.phys_footprint >> 20),
+                      (unsigned long long)(os_proc_available_memory() >> 20));
+        }
+#endif
         last = now;
         if (g_metal) scimitar::metal::trace_frame();
         else scimitar::gl_trace_frame();
@@ -556,13 +568,17 @@ std::string stats_text(bool force) {
     const scimitar::heap::Usage h = scimitar::heap::usage();
     const double MB = 1024.0 * 1024.0;
     char text[512];
-    std::snprintf(text, sizeof text,
-                  "FPS  %5.1f   %5.2f ms\n"
-                  "CPU  %5.0f%%   (%d cores)\n"
-                  "RAM  %5.0f MB footprint, %.0f MB resident\n"
-                  "Heap %5.0f MB in use, %.0f MB peak, %.0f MB max",
-                  fps, fps > 0 ? 1000 / fps : 0.0, cpu_pct, (int)NSProcessInfo.processInfo.activeProcessorCount,
-                  vm.phys_footprint / MB, vm.resident_size / MB, h.in_use / MB, h.carved / MB, h.size / MB);
+    int n = std::snprintf(text, sizeof text,
+                          "FPS  %5.1f   %5.2f ms\n"
+                          "CPU  %5.0f%%   (%d cores)\n"
+                          "RAM  %5.0f MB footprint, %.0f MB resident\n"
+                          "Heap %5.0f MB in use, %.0f MB peak, %.0f MB max",
+                          fps, fps > 0 ? 1000 / fps : 0.0, cpu_pct, (int)NSProcessInfo.processInfo.activeProcessorCount,
+                          vm.phys_footprint / MB, vm.resident_size / MB, h.in_use / MB, h.carved / MB, h.size / MB);
+#if TARGET_OS_IPHONE
+    if (n > 0 && n < (int)sizeof text)  // the memory iOS lets us grow by before it ends the app
+        std::snprintf(text + n, sizeof text - n, "\nFree %5.0f MB to iOS's limit", os_proc_available_memory() / MB);
+#endif
     return text;
 }
 

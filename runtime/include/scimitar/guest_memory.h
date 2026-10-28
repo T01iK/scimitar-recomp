@@ -7,12 +7,18 @@
 
 namespace scimitar {
 
-// The guest's whole 32-bit address space, reserved as one host block.
-// Guest address `a` lives at host address `base() + a`. Pages start
-// inaccessible; ranges are committed as the loader or allocator needs them.
+// The guest's address space, reserved as one host block. Guest address `a`
+// lives at host address `base() + a`. Pages start inaccessible; ranges are
+// committed as the loader or allocator needs them.
+//
+// The block is the whole 32-bit space, or with the compact layout (iOS, or
+// SCIMITAR_COMPACT_GUEST=1) its low 2 GB, which holds the image, the imported
+// data and the heap moved down (guest_heap.h): an app may then reserve it
+// without iOS's extended virtual addressing.
 class GuestMemory {
 public:
-    static constexpr uint64_t kSize = 1ull << 32;
+    static bool compact();
+    static uint64_t size();  // bytes reserved: guest addresses below it are usable
 
     GuestMemory();
     ~GuestMemory();

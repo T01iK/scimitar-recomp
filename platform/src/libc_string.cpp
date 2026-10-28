@@ -26,13 +26,13 @@ uint32_t wlen(Context& c, uint32_t s) {
 // ---- memory ----
 void imp_memset(Context& c) {
     const uint32_t d = arg32(c, 0), n = arg32(c, 2);
-    if ((uint64_t)d + n > GuestMemory::kSize) fatal("memset: range outside guest memory");
+    if ((uint64_t)d + n > GuestMemory::size()) fatal("memset: range outside guest memory");
     std::memset(P(c, d), (int)(arg32(c, 1) & 0xff), n);
     shim_return(c, d);
 }
 void imp_bzero(Context& c) {
     const uint32_t d = arg32(c, 0), n = arg32(c, 1);
-    if ((uint64_t)d + n > GuestMemory::kSize) fatal("bzero: range outside guest memory");
+    if ((uint64_t)d + n > GuestMemory::size()) fatal("bzero: range outside guest memory");
     std::memset(P(c, d), 0, n);
     shim_return(c, 0);
 }
