@@ -1075,6 +1075,11 @@ bool prepare(Device* d, const Streams& st, id<MTLRenderCommandEncoder> enc) {
     if (d->frames == trace_frame) {
         std::fprintf(stderr, "draw: vs %d ps %d rt %lux%lu fmt %d blend %u (%u,%u) z %u ztest %u", cv->id, cp->id,
                      (unsigned long)tw, (unsigned long)th, (int)r->color_formats[0], rs[27], rs[19], rs[20], rs[14], rs[7]);
+        const uint32_t rt0 = d->render_targets[0];
+        if (Surface* s0 = as<Surface>(rt0))
+            std::fprintf(stderr, " rt0 %08x f%x%s", rt0, s0->format, rt0 == d->backbuffer ? " (back buffer)" : "");
+        else
+            std::fprintf(stderr, " rt0 %08x %s", rt0, native(rt0) ? "(not a surface)" : "(released)");
         for (int u = 0; u < 4; u++)
             if (Texture* tx = as<Texture>(d->textures[u]))
                 std::fprintf(stderr, " t%d %ux%u f%x u%x", u, tx->width, tx->height, tx->format, tx->usage);

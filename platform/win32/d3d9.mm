@@ -58,6 +58,23 @@ uint32_t new_surface(uint32_t w, uint32_t h, uint32_t fmt, uint32_t usage, uint3
     return obj;
 }
 
+// Reset keeps the device's own surfaces (the back buffer, the automatic depth
+// surface) as the same objects, as Direct3D 9 does: games keep the pointers
+// GetBackBuffer/GetRenderTarget gave them before. Their size and format change.
+uint32_t reset_surface(uint32_t obj, uint32_t w, uint32_t h, uint32_t fmt, uint32_t usage) {
+    Surface* s = as<Surface>(obj);
+    if (!s) return new_surface(w, h, fmt, usage, 0, 0, 0);
+    w = std::max(1u, w), h = std::max(1u, h);
+    if (s->width != w || s->height != h || s->format != fmt) {
+        gfree(s->data);
+        s->width = w, s->height = h, s->format = fmt;
+        s->pitch = format_pitch(fmt, w);
+        s->data = galloc(s->pitch * format_rows(fmt, h) + 16, 16);
+        s->tex = nil;
+    }
+    return obj;
+}
+
 // ---- the device ----
 
 uint32_t g_vt_device = 0;
@@ -295,9 +312,11 @@ void dv_Reset(Context& c) {
     if (!rd(pp + 8)) wr(pp + 8, FMT_X8R8G8B8);
     for (int k = 0; k < 14; k++) d->pp[k] = rd(pp + 4 * k);
     trace("Reset: %ux%u", d->pp[0], d->pp[1]);
-    d->backbuffer = new_surface(d->pp[0], d->pp[1], d->pp[2], 1, 0, 0, 0);
+    d->backbuffer = reset_surface(d->backbuffer, d->pp[0], d->pp[1], d->pp[2], 1);
     d->render_targets[0] = d->backbuffer;
-    if (d->pp[9]) d->depth = d->depth_stencil = new_surface(d->pp[0], d->pp[1], d->pp[10], 2, 0, 0, 0);
+    for (int k = 1; k < 4; k++) d->render_targets[k] = 0;
+    if (d->pp[9]) d->depth = reset_surface(d->depth, d->pp[0], d->pp[1], d->pp[10], 2);
+    d->depth_stencil = d->pp[9] ? d->depth : 0;
     d->viewport[0] = d->viewport[1] = 0, d->viewport[2] = d->pp[0], d->viewport[3] = d->pp[1];
     d->scissor[0] = d->scissor[1] = 0, d->scissor[2] = d->pp[0], d->scissor[3] = d->pp[1];
     set_default_states(d);
