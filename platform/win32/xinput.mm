@@ -9,6 +9,8 @@
 #include <dlfcn.h>
 
 #include <atomic>
+#include <chrono>
+#include <thread>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -85,6 +87,33 @@ bool controller(Pad* out) {
         return NSClassFromString(@"GCController");
     }();
     if (!gc) return false;
+    // Controllers already connected appear a moment after launch, and the game
+    // looks for pads once at startup (DirectInput's EnumDevices): the first
+    // look waits up to half a second for one, as the Mac ports' shells do.
+    static std::once_flag first;
+    std::call_once(first, [] {
+        void (^monitor)(void) = ^{
+            if ([gc respondsToSelector:@selector(setShouldMonitorBackgroundEvents:)])
+                [gc setShouldMonitorBackgroundEvents:YES];  // read it when the window is not focused
+        };
+        if ([NSThread isMainThread]) monitor();
+        else dispatch_sync(dispatch_get_main_queue(), monitor);
+        auto any = [] {
+            __block bool has = false;
+            void (^look)(void) = ^{
+                for (GCController* c in [gc controllers]) has = has || c.extendedGamepad != nil;
+            };
+            if ([NSThread isMainThread]) look();
+            else dispatch_sync(dispatch_get_main_queue(), look);
+            return has;
+        };
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        while (!any() && std::chrono::steady_clock::now() < until) {
+            if ([NSThread isMainThread]) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
+            else std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        trace("game controller: %s", any() ? "found" : "none");
+    });
     void (^read)(void) = ^{
         for (GCController* c in [gc controllers]) {
             GCExtendedGamepad* g = c.extendedGamepad;
