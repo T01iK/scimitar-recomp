@@ -88,6 +88,11 @@ struct ArbOptions {
     // programs read them; HLSL compiled for D3D keeps them a column per
     // register (the constant table says so). Read such matrices transposed.
     bool transpose_column_matrices = true;
+    // Merge writes inside if blocks of vertex programs with CMP, as fragment
+    // programs do, instead of x + mask * (new - x), which turns an infinity
+    // or NaN the branch not taken computed into NaN. ARB vertex programs have
+    // no CMP: only for the ARB -> MSL translator, which accepts it there.
+    bool vertex_cmp = false;
 };
 
 // The ARB program, or "" with *error saying why not.

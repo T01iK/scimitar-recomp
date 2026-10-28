@@ -17,7 +17,8 @@
 // game's writes to the buffers they read.
 //
 // SCIMITAR_SCREENSHOT=dir saves the back buffer as PPM every
-// SCIMITAR_SCREENSHOT_EVERY frames (default 300).
+// SCIMITAR_SCREENSHOT_EVERY frames (default 300), from frame
+// SCIMITAR_SCREENSHOT_FROM on, at most SCIMITAR_SCREENSHOT_COUNT of them.
 #include <sys/stat.h>
 
 #include <cstdio>
@@ -388,6 +389,7 @@ Compiled* compile(Shader* s) {
     ::scimitar::d3d9::Program p = ::scimitar::d3d9::parse(s->tokens.data(), s->tokens.size());
     ::scimitar::d3d9::ArbOptions o;
     o.transpose_column_matrices = false;  // the engine uploads them as its HLSL reads them
+    o.vertex_cmp = true;                  // MSL selects: no NaN from branches not taken
     // Booleans become float registers the draw fills, just past the float
     // constants Direct3D has (256 vertex, 224 pixel): the top float registers
     // are in use too (Revelations' bone palettes reach c255).
@@ -1183,6 +1185,11 @@ void save_screenshot(Device* d) {
     if (!dir) return;
     static const uint64_t every = std::getenv("SCIMITAR_SCREENSHOT_EVERY") ? std::strtoull(std::getenv("SCIMITAR_SCREENSHOT_EVERY"), nullptr, 10) : 300;
     if (!every || d->frames % every) return;
+    // SCIMITAR_SCREENSHOT_FROM / _COUNT: only frames from N on, at most M of them.
+    static const uint64_t from = std::getenv("SCIMITAR_SCREENSHOT_FROM") ? std::strtoull(std::getenv("SCIMITAR_SCREENSHOT_FROM"), nullptr, 10) : 0;
+    static uint64_t left = std::getenv("SCIMITAR_SCREENSHOT_COUNT") ? std::strtoull(std::getenv("SCIMITAR_SCREENSHOT_COUNT"), nullptr, 10) : UINT64_MAX;
+    if (d->frames < from || !left) return;
+    left--;
     Renderer* r = d->renderer;
     id<MTLTexture> src = r->backbuffer_tex;
     if (!src) return;

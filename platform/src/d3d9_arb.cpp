@@ -488,7 +488,7 @@ private:
         }
         if (cond_.empty()) return;
         const std::string& m = cond_.back();
-        if (!vs_) {
+        if (!vs_ || o_.vertex_cmp) {
             emit("CMP " + name + mask + ", -" + m + ", " + target + ", " + name);
         } else {
             const std::string u = scratch();
@@ -710,7 +710,7 @@ private:
     // the merge (x + mask * (new - x)) would turn into NaN. Fragment
     // programs merge with CMP, which needs no such care.
     Operand guarded(const Operand& a, bool one) {
-        if (!vs_ || cond_.empty()) return a;
+        if (!vs_ || o_.vertex_cmp || cond_.empty()) return a;
         const std::string& m = cond_.back();
         const std::string t = scratch();
         if (one) {

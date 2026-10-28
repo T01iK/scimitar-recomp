@@ -142,7 +142,7 @@ struct OpInfo {
 
 const OpInfo kOps[] = {
     {"ABS", 1, OpKind::Vector, true, true},  {"ADD", 2, OpKind::Vector, true, true},
-    {"ARL", 1, OpKind::Arl, true, false},    {"CMP", 3, OpKind::Vector, false, true},
+    {"ARL", 1, OpKind::Arl, true, false},    {"CMP", 3, OpKind::Vector, true, true},
     {"COS", 1, OpKind::Scalar, false, true}, {"DP3", 2, OpKind::Vector, true, true},
     {"DP4", 2, OpKind::Vector, true, true},  {"DPH", 2, OpKind::Vector, true, true},
     {"DST", 2, OpKind::Vector, true, true},  {"EX2", 1, OpKind::Scalar, true, true},
