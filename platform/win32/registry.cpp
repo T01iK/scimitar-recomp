@@ -89,6 +89,19 @@ uint32_t open_handle(const std::string& path) {
 }
 
 }  // namespace
+
+void registry_default_dword(const std::string& key, const std::string& name, uint32_t value) {
+    std::lock_guard<std::mutex> l(g_lock);
+    load();
+    Key& k = g_keys[lower(key)];
+    if (k.count(lower(name))) return;
+    Value v;
+    v.type = 4;  // REG_DWORD
+    v.data.resize(4);
+    std::memcpy(v.data.data(), &value, 4);
+    k[lower(name)] = v;
+}
+
 }  // namespace scimitar::win32
 
 namespace scimitar::imports {

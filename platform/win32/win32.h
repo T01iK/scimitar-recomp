@@ -130,6 +130,9 @@ void load_process(GuestMemory& m, const recomp::Image& image, const std::string&
 // to the game folder's volume ("C:\..." to "/..."), relative paths stay
 // relative (the host working directory is the game folder).
 std::string host_path(const std::string& win);
+// A REG_DWORD the game reads when it has not written one itself (a port's
+// defaults). `key` is a full path, "HKCU\\Software\\...".
+void registry_default_dword(const std::string& key, const std::string& name, uint32_t value);
 // The port's folder for the game's own files outside its install folder:
 // ~/Library/Application Support/scimitar-recomp/<game id>.
 std::string support_dir();

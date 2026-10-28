@@ -31,6 +31,7 @@
 #include <cstdio>
 #include <deque>
 #include <functional>
+#include <chrono>
 #include <map>
 #include <tuple>
 #include <mutex>
@@ -1708,6 +1709,19 @@ void r_present(Device* d) {
             (void)drawable;
         }
         save_screenshot(d);
+        // D3DPRESENT_INTERVAL_ONE waits for the display's refresh. A layer
+        // that is hidden or not composited hands out drawables at once, so
+        // presents are paced to 60 Hz here as well (Prince of Persia with
+        // vertical sync on has no frame limiter of its own: its loading
+        // screen ran at 1,400 fps and never finished).
+        if (d->pp[13] == 1) {
+            using sclock = std::chrono::steady_clock;
+            static sclock::time_point next;
+            const auto period = std::chrono::microseconds(16667);
+            const auto now = sclock::now();
+            if (next > now) std::this_thread::sleep_until(next);
+            next = std::max(next, now) + period;
+        }
         const uint64_t seq = submit(r, true);
         // One frame in flight: the render thread encodes this frame and the
         // GPU runs it while the game builds the next; the frame before must

@@ -11,6 +11,7 @@
 // The executable defaults to $POP_EXE, else the Cider bundle's C: drive next to
 // the repository. The working directory becomes the game's folder.
 #include <CoreFoundation/CoreFoundation.h>
+#include <CoreGraphics/CoreGraphics.h>
 #include <pthread.h>
 #include <unistd.h>
 
@@ -50,6 +51,12 @@ int main(int argc, char** argv) {
     win32::load_process(mem, *image.image, exe, args, "pop");
     if (chdir(win32::process().host_dir.c_str()) != 0)
         fatal("cannot enter %s", win32::process().host_dir.c_str());
+
+    // The game starts at 800x600 unless its options (kept in the registry)
+    // say otherwise: the main display's size instead, as Direct3D lists it.
+    const std::string engine = "HKCU\\Software\\Ubisoft\\Prince of Persia\\1.0\\Engine";
+    win32::registry_default_dword(engine, "ScreenResolutionWidth", (uint32_t)CGDisplayPixelsWide(CGMainDisplayID()));
+    win32::registry_default_dword(engine, "ScreenResolutionHeight", (uint32_t)CGDisplayPixelsHigh(CGMainDisplayID()));
 
     // The game creates its window and pumps its messages on an engine thread
     // while its main thread waits, and AppKit only works on the host main
