@@ -35,6 +35,7 @@ Outside the repository, next to it:
 | ACB | Windows (Ubisoft Connect) | `ACBSP.exe` | single player only; `AssassinsCreedBrotherhood.exe` is a small launcher |
 | ACR | Windows (Steam 201870) | `ACRSP.exe` | single player |
 | Prince of Persia (2008) | Windows (GOG) | `Prince of Persia.exe` | Scimitar; includes the Russian audio |
+| Prince of Persia (2008) | Mac (TransGaming Cider, 2009) | `Prince of Persia.exe` inside `Contents/Resources/transgaming/c_drive` | the Windows game in a Wine-based wrapper; English, French, German, Italian, Spanish and Russian voices |
 
 ## Mac and PC data (AC2)
 
@@ -107,6 +108,25 @@ Main imports: AC2 PC has KERNEL32 184, WS2_32 41, USER32 35, `binkw32` 16, plus 
 each from ADVAPI32, SHELL32, dbghelp, WININET, WINMM, ole32 and iphlpapi. AC2 and ACR
 import no audio DLL directly; AC1 and Prince of Persia import DSOUND and EAX
 (Prince of Persia's `DARE.INI` configures Ubisoft's DARE sound engine on DirectSound 3D).
+
+The Mac release of Prince of Persia (`steam_depot/Prince of Persia.app`, Cider build 2178,
+v1.00.2178) is not a native port. TransGaming's Cider runs the Windows executable
+under a Wine-based layer. The executable is a separate Windows build that Ubisoft made for it:
+- **Identity:** SHA-1 `8243f4162c21054fffc329f1e48cb10dcd9acb6d`, linked 17 Dec 2008, PDB path
+  `d:\dev\pc-pvlasie-pop0-mac\pop0mac\…`, build string `Dec 11 2008`.
+- **Against the GOG executable** (12 Nov 2008, `d:\Anthill\pop0pc\…`, `Nov  7 2008`,
+  Authenticode-signed):
+  - The code is laid out a little differently (`.text` 0x9241ec against 0x923f1c).
+  - It imports one more D3DX function, `D3DXFloat16To32Array`, probably for Cider's renderer.
+  - Otherwise the imports are the same: 287 functions from 19 DLLs.
+  - D3DX is only `D3DXGetShaderConstantTable`, `D3DXCreateTexture` and the half-float
+    conversion, so there is no HLSL compiler at run time. Shaders come precompiled in
+    `ekshaderspc.bin` (44 MB).
+- **Data:** all 13 `.forge` archives the two copies share are byte-identical (container version 26). The Mac copy
+  adds `DataPC_StreamedSounds{Eng,Fre,Ger,Ita,Spa}.forge`; the GOG copy has only the Russian one.
+- **Our Windows layer** (AC1 and ACR) already covers all but 49 of the imports
+  (2026-10-28). The missing ones are registry writes, resources, window management, a few Bink entry
+  points and the two D3DX helpers.
 
 Prince of Persia's folder also holds `render3d.exe`, `render3d.dll` and `render3d.x86`:
 UPX-packed helpers whose version resources name Akella (the Russian publisher) and
