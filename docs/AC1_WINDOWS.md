@@ -134,6 +134,34 @@ Reused: the translator and runtime, the guest heap, threads model, the Metal bac
 device, pipelines and presentation, Bink through FFmpeg, the virtual pad, the Cocoa
 shell, and the engine knowledge (forge format, LZO).
 
+## Names from AC2 Mac
+
+The AC2 Mac executable keeps its symbols, and the two games share the Scimitar
+engine, so AC1's functions can borrow AC2's names where the code survived the two
+years between them. Matched 2026-10-28 (scripts and the result outside the
+repository, in `rea-evidence/ac1-names/`; the names come from Ubisoft's binary):
+
+- **Anchors:** 1,114 classes have a vtable under the same name in both (AC1's RTTI,
+  AC2's `__ZTV` symbols). Slot k pairs with slot k, with GCC's two destructor
+  slots folded to MSVC's one; where the slot counts differ, the leading slots
+  pair while the two functions' sizes stay plausible. 4,308 pairs. Strings,
+  32-bit constants and float constants in read-only data used by exactly one
+  function in each binary: 455 pairs. Where both kinds name a function they
+  agree 104 times out of 106.
+- **Spreading:** the call lists of matched functions, aligned around callees
+  already matched; the single unmatched caller of a matched pair; functions with
+  the same unique set of matched callees. A pair is taken when its votes win by
+  two to one. Of half the string and constant anchors held out, spreading
+  recovered 70 correctly, 2 wrongly, and did not reach 154.
+- **Result:** 4,978 functions named from AC2, among them `MainCommon::Initialize`,
+  `EngineLoop::Enter`, `Engine::RegisterClasses` and most classes'
+  `GetClassDescriptor`/`FastLoad`. Another 19,664 functions in vtables get their
+  class and slot from AC1's own RTTI (`scimitar::Object::vslot_8`). The rest,
+  about 85,000, stay `f_XXXXXXXX`: most code between the games changed, MSVC and
+  GCC inline differently, and only 6,068 strings are shared.
+
+`crash.py` shows the names in backtraces. The translation doesn't use them.
+
 ## Status
 
 Coverage (`scimitar-analyze AssassinsCreed_Dx9.exe --coverage`): 98,453 of 98,470
