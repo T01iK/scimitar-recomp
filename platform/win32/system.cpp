@@ -1,6 +1,6 @@
 // The smaller system DLLs: ADVAPI32 (registry, crypto random, user name),
 // SHELL32 (special folders), ole32/OLEAUT32, WININET, iphlpapi, WINMM,
-// Winsock (unavailable: no online play), XInput (no pad yet) and uplay32.
+// Winsock (unavailable: no online play) and uplay32. XInput is xinput.mm.
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -154,12 +154,6 @@ W32(ws2_32, getsockname) { ret(c, 0xffffffffu, 3); }
 W32(ws2_32, getpeername) { ret(c, 0xffffffffu, 3); }
 W32(ws2_32, WSAAsyncSelect) { ret(c, 0xffffffffu, 4); }
 W32(ws2_32, __WSAFDIsSet) { ret(c, 0, 2); }
-
-// ---- XInput 1.3: no controller (yet) ----
-
-W32(xinput1_3, XInputGetState) { ret(c, 1167, 2); }  // ERROR_DEVICE_NOT_CONNECTED
-W32(xinput1_3, XInputSetState) { ret(c, 1167, 2); }
-W32(xinput1_3, XInputGetCapabilities) { ret(c, 1167, 3); }
 
 // ---- uplay32: the Ubisoft Connect check is the DLL's loading; nothing calls it ----
 

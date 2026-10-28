@@ -1304,6 +1304,7 @@ void r_present(Device* d) {
         recycle_retired();
         save_screenshot(d);
         input_frame(d->frames);
+        pad_frame(d->frames);
         if (tracing() && (d->frames < 5 || d->frames % 300 == 0))
             trace("frame %llu: %llu draws skipped (fixed function or no declaration), %zu pipelines",
                   (unsigned long long)d->frames, (unsigned long long)r->skipped, r->pipelines.size());

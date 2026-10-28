@@ -17,6 +17,7 @@ constexpr uint32_t DI_OK = 0, DIERR_INVALIDPARAM = 0x80070057u, DIERR_DEVICENOTR
 
 struct Device : Native {
     bool keyboard = false;
+    bool joystick = false;  // the game pad, as Windows lists an Xbox 360 controller
     uint32_t data_size = 0;     // the data format's size (DIMOUSESTATE 16, DIMOUSESTATE2 20)
     uint32_t buffer_size = 0;   // DIPROP_BUFFERSIZE
     uint8_t last_keys[256] = {};
@@ -49,21 +50,56 @@ void update_events(Device* d) {
     std::memcpy(d->last_keys, keys, 256);
 }
 
+// The game pad as DirectInput lists it: "Controller (XBOX 360 For Windows)",
+// vendor 0x045e, product 0x028e (the game then reads it through XInput).
+constexpr uint32_t kPadVidPid = 0x028e045e;
+
+bool is_pad_guid(uint32_t g) {
+    // Its instance GUID, or its product GUID {028E045E-0000-0000-0000-504944564944} ("PIDVID").
+    return (rd(g) == 0x5ca1ab1e && rd(g + 4) == 0) ||
+           (rd(g) == kPadVidPid && rd(g + 4) == 0 && rd(g + 8) == 0x49500000u && rd(g + 12) == 0x44495644u);
+}
+
+void put_pad_instance(uint32_t di) {
+    std::memset(gptr(di), 0, 580);
+    wr(di, 580);
+    wr(di + 4, 0x5ca1ab1e);                                       // guidInstance
+    wr(di + 20, kPadVidPid), wr(di + 28, 0x49500000u), wr(di + 32, 0x44495644u);  // guidProduct
+    wr(di + 36, 0x10215);  // DI8DEVTYPE_GAMEPAD, standard, HID
+    put_str(di + 40, 260, "Controller (XBOX 360 For Windows)");
+    put_str(di + 300, 260, "Controller (XBOX 360 For Windows)");
+    wr16(di + 576, 1), wr16(di + 578, 5);  // HID usage page 1 (generic desktop), usage 5 (game pad)
+}
+
 void in_CreateDevice(Context& c) {
     const uint32_t guid = arg(c, 1), out = arg(c, 2);
     auto* d = new Device;
     if (guid_is(guid, 0x6f1d2b61u)) d->keyboard = true;
+    else if (is_pad_guid(guid)) d->joystick = true;
     else if (!guid_is(guid, 0x6f1d2b60u)) {
         delete d;
-        trace("DirectInput CreateDevice: not the keyboard or mouse");
+        trace("DirectInput CreateDevice: not the keyboard, mouse or pad");
         return ret(c, DIERR_DEVICENOTREG, 4);
     }
-    trace("DirectInput CreateDevice(%s)", d->keyboard ? "keyboard" : "mouse");
+    trace("DirectInput CreateDevice(%s)", d->keyboard ? "keyboard" : d->joystick ? "pad" : "mouse");
     wr(out, create(g_vt_device, d));
     ret(c, DI_OK, 4);
 }
 
-void in_EnumDevices(Context& c) { ret(c, DI_OK, 5); }  // nothing besides the system keyboard and mouse
+void in_EnumDevices(Context& c) {
+    // (type, callback, ref, flags): game controllers (4) or all (0) list the pad.
+    const uint32_t type = arg(c, 1), cb = arg(c, 2), ref = arg(c, 3);
+    trace("DirectInput EnumDevices(type %u, flags %x)", type, arg(c, 4));
+    PadState p;
+    if ((type == 0 || type == 4) && cb && pad_state(&p)) {
+        const uint32_t di = galloc(580);
+        put_pad_instance(di);
+        call_guest(c, cb, {di, ref});
+        gfree(di);
+    }
+    ret(c, DI_OK, 5);
+}
+
 void in_GetDeviceStatus(Context& c) { ret(c, DI_OK, 2); }
 
 void dv_GetCapabilities(Context& c) {
@@ -72,9 +108,10 @@ void dv_GetCapabilities(Context& c) {
     const uint32_t size = rd(caps);
     std::memset(gptr(caps + 4), 0, size - 4);
     wr(caps + 4, 5);  // DIDC_ATTACHED | DIDC_POLLEDDEVICE?  attached, emulated
-    wr(caps + 8, d->keyboard ? 0x13 : 0x12);  // DI8DEVTYPE_KEYBOARD / MOUSE
-    wr(caps + 12, d->keyboard ? 0 : 3);       // axes
-    wr(caps + 16, d->keyboard ? 128 : 4);     // buttons
+    wr(caps + 8, d->joystick ? 0x10215 : d->keyboard ? 0x13 : 0x12);  // gamepad / keyboard / mouse
+    wr(caps + 12, d->joystick ? 5 : d->keyboard ? 0 : 3);              // axes
+    wr(caps + 16, d->joystick ? 10 : d->keyboard ? 128 : 4);           // buttons
+    if (d->joystick) wr(caps + 20, 1);                                  // POVs
     ret(c, DI_OK, 2);
 }
 
@@ -87,7 +124,13 @@ void dv_SetProperty(Context& c) {
 
 void dv_GetProperty(Context& c) {
     Device* d = as<Device>(arg(c, 0));
-    if (arg(c, 1) == 1) wr(arg(c, 2) + 16, d->buffer_size);
+    const uint32_t prop = arg(c, 1), header = arg(c, 2);
+    if (prop == 1) wr(header + 16, d->buffer_size);              // DIPROP_BUFFERSIZE
+    if (prop == 24) wr(header + 16, d->joystick ? kPadVidPid : 0);  // DIPROP_VIDPID
+    if (prop == 4) wr(header + 16, 0), wr(header + 20, 65535);   // DIPROP_RANGE
+    if (prop == 25 && d->joystick) {                             // DIPROP_PRODUCTNAME (wide)
+        put_wstr(header + 16, 260, u"Controller (XBOX 360 For Windows)");
+    }
     ret(c, DI_OK, 3);
 }
 
@@ -97,7 +140,30 @@ void dv_Unacquire(Context& c) { ret(c, DI_OK, 1); }
 void dv_GetDeviceState(Context& c) {
     Device* d = as<Device>(arg(c, 0));
     const uint32_t size = arg(c, 1), data = arg(c, 2);
-    if (d->keyboard) {
+    if (d->joystick) {
+        // DIJOYSTATE(2): X/Y left stick, Z triggers, Rx/Ry right stick
+        // (0..65535, down positive), the d-pad as POV 0, buttons A B X Y LB
+        // RB Back Start LS RS.
+        PadState p;
+        pad_state(&p);
+        std::memset(gptr(data), 0, size);
+        auto ax = [](int16_t v, bool flip) { return (uint32_t)((flip ? -(int32_t)v : (int32_t)v) + 32768); };
+        wr(data, ax(p.lx, false)), wr(data + 4, ax(p.ly, true));
+        wr(data + 8, (uint32_t)(32768 + 128 * ((int32_t)p.lt - (int32_t)p.rt)));
+        wr(data + 12, ax(p.rx, false)), wr(data + 16, ax(p.ry, true));
+        wr(data + 20, 32768);
+        const uint16_t b = p.buttons;
+        const bool up = b & 1, down = b & 2, left = b & 4, right = b & 8;
+        int pov = -1;
+        if (up) pov = right ? 4500 : left ? 31500 : 0;
+        else if (down) pov = right ? 13500 : left ? 22500 : 18000;
+        else if (right) pov = 9000;
+        else if (left) pov = 27000;
+        wr(data + 32, pov < 0 ? 0xffffffffu : (uint32_t)pov);
+        wr(data + 36, 0xffffffffu), wr(data + 40, 0xffffffffu), wr(data + 44, 0xffffffffu);
+        const uint16_t bits[10] = {0x1000, 0x2000, 0x4000, 0x8000, 0x100, 0x200, 0x20, 0x10, 0x40, 0x80};
+        for (int k = 0; k < 10 && 48 + k < (int)size; k++) gptr(data + 48 + k)[0] = (b & bits[k]) ? 0x80 : 0;
+    } else if (d->keyboard) {
         uint8_t keys[256];
         keyboard_state(keys);
         std::memcpy(gptr(data), keys, std::min<uint32_t>(size, 256));
@@ -145,6 +211,14 @@ void dv_GetDeviceInfo(Context& c) {
     const uint32_t info = arg(c, 1);
     const uint32_t size = rd(info);
     std::memset(gptr(info + 4), 0, size - 4);
+    if (d->joystick) {
+        const uint32_t n = std::min<uint32_t>(size, 580);
+        const uint32_t tmp = galloc(580);
+        put_pad_instance(tmp);
+        std::memcpy(gptr(info + 4), gptr(tmp + 4), n - 4);
+        gfree(tmp);
+        return ret(c, DI_OK, 2);
+    }
     wr(info + 36, d->keyboard ? 0x13 : 0x12);
     put_str(info + 40, 260, d->keyboard ? "Keyboard" : "Mouse");
     put_str(info + 300, 260, d->keyboard ? "Keyboard" : "Mouse");

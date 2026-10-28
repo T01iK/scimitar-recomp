@@ -217,11 +217,17 @@ Debugging aids: `SCIMITAR_TRACE_WIN32=1` (shim log), `SCIMITAR_SCREENSHOT=dir`
 The generated code is built with line tables: `dsymutil` plus `atos` name the
 generated line, whose comment is the guest instruction.
 
+Game pads: the game finds pads through DirectInput and takes an Xbox 360 controller
+(vendor 0x045e, product 0x028e) to its XInput path (`PadXenon`). DirectInput lists the
+first GameController-framework controller as "Controller (XBOX 360 For Windows)" and
+XInput reads it (`platform/win32/xinput.mm`); `SCIMITAR_PAD="frame:control[:hold],..."`
+scripts one, as in the Mac ports. Menus answer the pad.
+
 Sound: DirectSound buffers are mixed (volume and pan, 16- and 8-bit PCM) into a host
 output unit at 48 kHz, which drives their play cursors; with `SCIMITAR_MUTE` a timer
 plays them silently. Not yet heard in a run (the owner's test runs are muted).
 
 Left, in order: text entry for the profile name (WM_CHAR); the main menu and a
 level; fixed-function and FVF draws (skipped so far, none seen yet); sRGB, shadow
-samplers, D3D9's half-pixel offset; 3D sound; XInput; saves; then testing and
-performance (one command buffer per frame, waited for).
+samplers; 3D sound; saves past the profile; then testing and performance (one command
+buffer per frame, waited for).

@@ -23,8 +23,18 @@ void cursor_position(int* x, int* y);
 // A key pressed or released as if typed in the window (scripted input):
 // DirectInput's state, GetKeyboardState and WM_KEYDOWN/WM_KEYUP.
 void window_key(unsigned short mac_keycode, bool down);
-// Called once per presented frame: plays SCIMITAR_KEYS.
+// The game pad (xinput.mm), in XInput's terms: false when none is connected
+// (no controller and no SCIMITAR_PAD script).
+struct PadState {
+    uint16_t buttons = 0;  // XINPUT_GAMEPAD_* bits
+    uint8_t lt = 0, rt = 0;
+    int16_t lx = 0, ly = 0, rx = 0, ry = 0;
+};
+bool pad_state(PadState* out);
+
+// Called once per presented frame: plays SCIMITAR_KEYS and SCIMITAR_PAD.
 void input_frame(uint64_t frame);
+void pad_frame(uint64_t frame);
 
 // DirectInput's view: DIK scan codes (256 bytes, 0x80 = down), and the mouse's
 // motion since the last read with its buttons.
