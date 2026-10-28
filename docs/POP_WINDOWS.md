@@ -92,6 +92,21 @@ absent), the archives of every level, then the **Ubisoft logo video**,
 "Ubisoft presents", and the **title screen** ("press any key", in Russian) over
 its animated menu video, hidden and muted, without a crash.
 
+Then, with Return pressed by `SCIMITAR_KEYS`: the **main menu** (New Game, Load
+Game, Options, Extras, Quit) over its video, New Game, the loading screen, the
+intro video with subtitles, and the **opening cutscene in the engine** (the
+Prince in the sandstorm, Elika, the soldiers), drawn right: the painted look,
+the ink outlines, fog and light shafts. Screenshots are outside the repository
+(`../screenshots/pop`).
+
+What input needed: the game creates its DirectInput keyboard and mouse from
+`EnumDevices(DI8DEVCLASS_ALL)`, which listed only the pad (Windows lists the
+system mouse and keyboard first), acquires them on `WM_SETFOCUS`, which never
+came (showing a window now activates it: `WM_ACTIVATEAPP`, `WM_ACTIVATE`,
+`WM_SETFOCUS`), and names every key through `GetObjectInfo` (now answered with
+Windows' names for a US keyboard, for its controls menu). Its window procedure
+ignores key messages; text entry is `WM_CHAR`.
+
 ## Running
 
 ```bash

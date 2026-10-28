@@ -604,6 +604,14 @@ W32(user32, ShowWindow) {
             [ns orderOut:nil];
         }
     });
+    // Showing a top-level window activates it, as on Windows: the game takes
+    // the focus (Prince of Persia acquires its DirectInput devices on
+    // WM_SETFOCUS). The game keeps it while it runs, hidden or not.
+    if (ns && cmd && !was) {
+        send(c, hwnd, 0x001c, 1, 0);  // WM_ACTIVATEAPP
+        send(c, hwnd, 0x0006, 1, 0);  // WM_ACTIVATE, WA_ACTIVE
+        send(c, hwnd, 0x0007, 0, 0);  // WM_SETFOCUS
+    }
     ret(c, was, 2);
 }
 
