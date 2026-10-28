@@ -626,10 +626,44 @@ void dv_CreateStateBlock(Context& c) {
     wr(arg(c, 2), create(g_vt_stateblock, new StateBlock));
     ret(c, D3D_OK, 3);
 }
-void dv_BeginStateBlock(Context& c) { ret(c, D3D_OK, 1); }
+// Recorded state blocks: between BeginStateBlock and EndStateBlock the Set*
+// calls a block can hold are recorded instead of changing the device, and the
+// block's Apply replays them. Revelations records two at startup and applies
+// them thousands of times a minute to reset its states between passes.
+void dv_BeginStateBlock(Context& c) {
+    Device* d = dev(c);
+    if (d->recording) return ret(c, D3DERR_INVALIDCALL, 1);
+    d->recording = new StateBlock;
+    ret(c, D3D_OK, 1);
+}
 void dv_EndStateBlock(Context& c) {
-    wr(arg(c, 1), create(g_vt_stateblock, new StateBlock));
+    Device* d = dev(c);
+    if (!d->recording) return ret(c, D3DERR_INVALIDCALL, 2);
+    trace("EndStateBlock: %zu calls recorded", d->recording->calls.size());
+    wr(arg(c, 1), create(g_vt_stateblock, d->recording));
+    d->recording = nullptr;
     ret(c, D3D_OK, 2);
+}
+
+// The setter F (stdcall, N arguments with `this`), recorded while a block is
+// being recorded. Obj: an argument naming an object the block keeps a
+// reference to; Ptr: a pointer argument whose data is copied, Fixed bytes or
+// Per bytes times argument Count.
+template <GuestFn F, int N, int Obj = -1, int Ptr = -1, int Fixed = 0, int Count = -1, int Per = 0>
+void recordable(Context& c) {
+    Device* d = dev(c);
+    if (!d->recording) return F(c);
+    Recorded r;
+    r.fn = F;
+    for (int k = 1; k < N; k++) r.args.push_back(arg(c, k));
+    if (Obj > 0) add_ref(arg(c, Obj));
+    if (Ptr > 0 && arg(c, Ptr)) {
+        const uint32_t bytes = Fixed ? (uint32_t)Fixed : (uint32_t)Per * arg(c, Count);
+        r.ptr = Ptr;
+        r.blob.assign(gptr(arg(c, Ptr)), gptr(arg(c, Ptr)) + bytes);
+    }
+    d->recording->calls.push_back(std::move(r));
+    ret(c, D3D_OK, N);
 }
 
 uint32_t sampler_index(uint32_t s) { return s >= 257 ? s - 257 + 16 : s; }  // D3DVERTEXTEXTURESAMPLER0 = 257
@@ -1025,11 +1059,23 @@ void vl_GetLevelDesc(Context& c) {
 void bf_Lock(Context& c) {
     // (offset, size, out, flags): D3DLOCK_DISCARD on a dynamic buffer gets
     // fresh memory, as the driver renames it: draws already recorded keep
-    // reading the old contents.
+    // reading the old contents. So does any other lock of a buffer a recorded
+    // draw uses (Direct3D waits for those draws instead), keeping its
+    // contents; NOOVERWRITE and READONLY promise not to touch what draws read.
     Buffer* b = as<Buffer>(arg(c, 0));
-    if ((arg(c, 4) & 0x2000) && (b->usage & 0x200)) {
+    const uint32_t flags = arg(c, 4);
+    if ((flags & 0x2000) && (b->usage & 0x200)) {
         r_buffer_release(b->mtl, b->offset, b->length);
         b->data = r_buffer_memory(b->length, &b->mtl, &b->offset);
+        b->used = false;
+    } else if (b->used && !(flags & 0x1010)) {  // D3DLOCK_NOOVERWRITE | D3DLOCK_READONLY
+        const uint32_t old = b->data;
+        id<MTLBuffer> old_mtl = b->mtl;
+        const uint32_t old_offset = b->offset;
+        b->data = r_buffer_memory(b->length, &b->mtl, &b->offset);
+        std::memcpy(gptr(b->data), gptr(old), b->length);
+        r_buffer_release(old_mtl, old_offset, b->length);
+        b->used = false;
     }
     wr(arg(c, 3), b->data + arg(c, 1));
     ret(c, D3D_OK, 5);
@@ -1078,7 +1124,25 @@ void qr_GetData(Context& c) {
 
 // State blocks: GetDevice, Capture, Apply.
 void sb_Capture(Context& c) { ret(c, D3D_OK, 1); }
-void sb_Apply(Context& c) { ret(c, D3D_OK, 1); }
+void sb_Apply(Context& c) {
+    // Replays a recorded block's calls on the device, each with a frame of
+    // its own below the stack pointer ([return] device args...).
+    if (StateBlock* sb = as<StateBlock>(arg(c, 0)))
+        for (Recorded& r : sb->calls) {
+            if (r.ptr > 0 && !r.guest) {
+                r.guest = galloc((uint32_t)r.blob.size() + 16);
+                std::memcpy(gptr(r.guest), r.blob.data(), r.blob.size());
+            }
+            const uint32_t esp = c.esp;
+            c.esp = (c.esp - 4 * (uint32_t)r.args.size() - 64) & ~15u;
+            wr(c.esp + 4, g_device_object);
+            for (size_t k = 0; k < r.args.size(); k++)
+                wr(c.esp + 8 + 4 * (uint32_t)k, (int)k + 1 == r.ptr ? r.guest : r.args[k]);
+            r.fn(c);
+            c.esp = esp;
+        }
+    ret(c, D3D_OK, 1);
+}
 
 #define M(n, f) {n, f}
 #define U(n) {n, nullptr}
@@ -1167,36 +1231,36 @@ void create_device_vtables() {
         M("SetRenderTarget", dv_SetRenderTarget), M("GetRenderTarget", dv_GetRenderTarget),
         M("SetDepthStencilSurface", dv_SetDepthStencilSurface),
         M("GetDepthStencilSurface", dv_GetDepthStencilSurface), M("BeginScene", dv_BeginScene),
-        M("EndScene", dv_EndScene), M("Clear", dv_Clear), M("SetTransform", dv_SetTransform),
-        M("GetTransform", dv_GetTransform), U("MultiplyTransform"), M("SetViewport", dv_SetViewport),
-        M("GetViewport", dv_GetViewport), M("SetMaterial", dv_SetMaterial), U("GetMaterial"),
-        M("SetLight", dv_SetLight), U("GetLight"), M("LightEnable", dv_LightEnable), U("GetLightEnable"),
-        M("SetClipPlane", dv_SetClipPlane), U("GetClipPlane"), M("SetRenderState", dv_SetRenderState),
+        M("EndScene", dv_EndScene), M("Clear", dv_Clear), M("SetTransform", (recordable<dv_SetTransform, 3, -1, 2, 64>)),
+        M("GetTransform", dv_GetTransform), U("MultiplyTransform"), M("SetViewport", (recordable<dv_SetViewport, 2, -1, 1, 24>)),
+        M("GetViewport", dv_GetViewport), M("SetMaterial", (recordable<dv_SetMaterial, 2, -1, 1, 68>)), U("GetMaterial"),
+        M("SetLight", (recordable<dv_SetLight, 3, -1, 2, 104>)), U("GetLight"), M("LightEnable", (recordable<dv_LightEnable, 3>)), U("GetLightEnable"),
+        M("SetClipPlane", (recordable<dv_SetClipPlane, 3, -1, 2, 16>)), U("GetClipPlane"), M("SetRenderState", (recordable<dv_SetRenderState, 3>)),
         M("GetRenderState", dv_GetRenderState), M("CreateStateBlock", dv_CreateStateBlock),
         M("BeginStateBlock", dv_BeginStateBlock), M("EndStateBlock", dv_EndStateBlock), U("SetClipStatus"),
-        U("GetClipStatus"), M("GetTexture", dv_GetTexture), M("SetTexture", dv_SetTexture),
-        M("GetTextureStageState", dv_GetTextureStageState), M("SetTextureStageState", dv_SetTextureStageState),
-        M("GetSamplerState", dv_GetSamplerState), M("SetSamplerState", dv_SetSamplerState),
+        U("GetClipStatus"), M("GetTexture", dv_GetTexture), M("SetTexture", (recordable<dv_SetTexture, 3, 2>)),
+        M("GetTextureStageState", dv_GetTextureStageState), M("SetTextureStageState", (recordable<dv_SetTextureStageState, 4>)),
+        M("GetSamplerState", dv_GetSamplerState), M("SetSamplerState", (recordable<dv_SetSamplerState, 4>)),
         M("ValidateDevice", dv_ValidateDevice), U("SetPaletteEntries"), U("GetPaletteEntries"),
-        U("SetCurrentTexturePalette"), U("GetCurrentTexturePalette"), M("SetScissorRect", dv_SetScissorRect),
+        U("SetCurrentTexturePalette"), U("GetCurrentTexturePalette"), M("SetScissorRect", (recordable<dv_SetScissorRect, 2, -1, 1, 16>)),
         M("GetScissorRect", dv_GetScissorRect), M("SetSoftwareVertexProcessing", dv_SetSoftwareVertexProcessing),
-        M("GetSoftwareVertexProcessing", dv_GetSoftwareVertexProcessing), M("SetNPatchMode", dv_SetNPatchMode),
+        M("GetSoftwareVertexProcessing", dv_GetSoftwareVertexProcessing), M("SetNPatchMode", (recordable<dv_SetNPatchMode, 2>)),
         U("GetNPatchMode"), M("DrawPrimitive", dv_DrawPrimitive), M("DrawIndexedPrimitive", dv_DrawIndexedPrimitive),
         M("DrawPrimitiveUP", dv_DrawPrimitiveUP), M("DrawIndexedPrimitiveUP", dv_DrawIndexedPrimitiveUP),
         U("ProcessVertices"), M("CreateVertexDeclaration", dv_CreateVertexDeclaration),
-        M("SetVertexDeclaration", dv_SetVertexDeclaration), M("GetVertexDeclaration", dv_GetVertexDeclaration),
-        M("SetFVF", dv_SetFVF), M("GetFVF", dv_GetFVF), M("CreateVertexShader", dv_CreateVertexShader),
-        M("SetVertexShader", dv_SetVertexShader), M("GetVertexShader", dv_GetVertexShader),
-        M("SetVertexShaderConstantF", set_const_f<true>), M("GetVertexShaderConstantF", get_const_f<true>),
-        M("SetVertexShaderConstantI", set_const_i<true>), U("GetVertexShaderConstantI"),
-        M("SetVertexShaderConstantB", set_const_b<true>), U("GetVertexShaderConstantB"),
-        M("SetStreamSource", dv_SetStreamSource), M("GetStreamSource", dv_GetStreamSource),
-        M("SetStreamSourceFreq", dv_SetStreamSourceFreq), U("GetStreamSourceFreq"),
-        M("SetIndices", dv_SetIndices), M("GetIndices", dv_GetIndices),
-        M("CreatePixelShader", dv_CreatePixelShader), M("SetPixelShader", dv_SetPixelShader),
-        M("GetPixelShader", dv_GetPixelShader), M("SetPixelShaderConstantF", set_const_f<false>),
-        M("GetPixelShaderConstantF", get_const_f<false>), M("SetPixelShaderConstantI", set_const_i<false>),
-        U("GetPixelShaderConstantI"), M("SetPixelShaderConstantB", set_const_b<false>),
+        M("SetVertexDeclaration", (recordable<dv_SetVertexDeclaration, 2, 1>)), M("GetVertexDeclaration", dv_GetVertexDeclaration),
+        M("SetFVF", (recordable<dv_SetFVF, 2>)), M("GetFVF", dv_GetFVF), M("CreateVertexShader", dv_CreateVertexShader),
+        M("SetVertexShader", (recordable<dv_SetVertexShader, 2, 1>)), M("GetVertexShader", dv_GetVertexShader),
+        M("SetVertexShaderConstantF", (recordable<set_const_f<true>, 4, -1, 2, 0, 3, 16>)), M("GetVertexShaderConstantF", get_const_f<true>),
+        M("SetVertexShaderConstantI", (recordable<set_const_i<true>, 4, -1, 2, 0, 3, 16>)), U("GetVertexShaderConstantI"),
+        M("SetVertexShaderConstantB", (recordable<set_const_b<true>, 4, -1, 2, 0, 3, 4>)), U("GetVertexShaderConstantB"),
+        M("SetStreamSource", (recordable<dv_SetStreamSource, 5, 2>)), M("GetStreamSource", dv_GetStreamSource),
+        M("SetStreamSourceFreq", (recordable<dv_SetStreamSourceFreq, 3>)), U("GetStreamSourceFreq"),
+        M("SetIndices", (recordable<dv_SetIndices, 2, 1>)), M("GetIndices", dv_GetIndices),
+        M("CreatePixelShader", dv_CreatePixelShader), M("SetPixelShader", (recordable<dv_SetPixelShader, 2, 1>)),
+        M("GetPixelShader", dv_GetPixelShader), M("SetPixelShaderConstantF", (recordable<set_const_f<false>, 4, -1, 2, 0, 3, 16>)),
+        M("GetPixelShaderConstantF", get_const_f<false>), M("SetPixelShaderConstantI", (recordable<set_const_i<false>, 4, -1, 2, 0, 3, 16>)),
+        U("GetPixelShaderConstantI"), M("SetPixelShaderConstantB", (recordable<set_const_b<false>, 4, -1, 2, 0, 3, 4>)),
         U("GetPixelShaderConstantB"), U("DrawRectPatch"), U("DrawTriPatch"), U("DeletePatch"),
         M("CreateQuery", dv_CreateQuery)}));
 }

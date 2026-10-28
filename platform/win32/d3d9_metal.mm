@@ -276,11 +276,22 @@ bool is_render_target(uint32_t usage) { return usage & 3; }  // RENDERTARGET | D
 
 id<MTLTexture> texture_of(Texture* t) {
     if (t->format == FMT_NULL) return nil;
+    // A texture that draws already use, changed again: a new Metal texture
+    // filled from every level's guest data, so the draws recorded before (and
+    // the frame still on the GPU) keep the contents they were recorded with,
+    // as Direct3D keeps them by waiting. Revelations rewrites a 16x256 lookup
+    // texture every frame.
+    if (t->tex && t->dirty && t->used && !is_render_target(t->usage)) {
+        t->tex = nil;
+        for (uint32_t s : t->surfaces)
+            if (Surface* x = as<Surface>(s)) x->dirty = true;
+    }
     if (!t->tex) {
         const Format f = format_of(t->format);
         const MTLTextureType type = t->cube ? MTLTextureTypeCube : t->volume ? MTLTextureType3D : MTLTextureType2D;
         t->tex = make_texture(type, f, t->width, t->height, t->depth, t->levels, is_render_target(t->usage));
         t->dirty = true;
+        t->used = false;
     }
     if (t->dirty && !is_render_target(t->usage)) {
         const uint32_t faces = t->cube ? 6 : 1;
@@ -293,6 +304,7 @@ id<MTLTexture> texture_of(Texture* t) {
         }
         t->dirty = false;
     }
+    t->used = true;
     return t->tex;
 }
 
@@ -375,9 +387,11 @@ Compiled* compile(Shader* s) {
     ::scimitar::d3d9::Program p = ::scimitar::d3d9::parse(s->tokens.data(), s->tokens.size());
     ::scimitar::d3d9::ArbOptions o;
     o.transpose_column_matrices = false;  // the engine uploads them as its HLSL reads them
-    // Booleans become float registers the draw fills: the top ones.
-    const int top = s->vertex ? 255 : 223;
-    for (int b = 0; b < 16; b++) o.bool_registers[b] = top - b;
+    // Booleans become float registers the draw fills, just past the float
+    // constants Direct3D has (256 vertex, 224 pixel): the top float registers
+    // are in use too (Revelations' bone palettes reach c255).
+    const int first = s->vertex ? 256 : 224;
+    for (int b = 0; b < 16; b++) o.bool_registers[b] = first + b;
     c->bools = o.bool_registers;
     std::string err;
     if (!p.error.empty()) err = p.error;
@@ -1138,6 +1152,7 @@ Streams streams_of(Device* d) {
     for (int s = 0; s < 16; s++) {
         Buffer* b = as<Buffer>(d->streams[s][0]);
         if (!b) continue;
+        b->used = true;
         st.buffer[s] = b->mtl;
         st.offset[s] = b->offset + d->streams[s][1];
         st.stride[s] = d->streams[s][2];
@@ -1307,6 +1322,7 @@ void r_draw(Device* d, uint32_t prim, uint32_t start, uint32_t prims) {
 void r_draw_indexed(Device* d, uint32_t prim, int32_t base, uint32_t start, uint32_t prims) {
     @autoreleasepool {
         Buffer* ib = as<Buffer>(d->indices);
+        if (ib) ib->used = true;
         if (!ib) return;
         resolve_feedback(d);
         id<MTLRenderCommandEncoder> enc = pass(d);

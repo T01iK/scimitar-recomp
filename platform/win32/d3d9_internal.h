@@ -47,6 +47,7 @@ struct Texture : Native {
     uint32_t lod = 0;
     id<MTLTexture> tex = nil;
     bool dirty = true;               // some level's guest data is newer than the texture
+    bool used = false;               // handed to a draw since `tex` was made
     ~Texture() override {
         for (uint32_t s : surfaces) destroy(s);  // its levels go with it
     }
@@ -58,6 +59,7 @@ struct Buffer : Native {
     id<MTLBuffer> mtl = nil;         // the block holding `data`
     uint32_t offset = 0;             // `data` inside it
     bool index = false;
+    bool used = false;               // bound by a draw since its memory last changed
 };
 
 struct Shader : Native {
@@ -74,11 +76,25 @@ struct Query : Native {
     uint32_t type = 0;
 };
 
-struct StateBlock : Native {};
+// A Set* call recorded between BeginStateBlock and EndStateBlock: the setter,
+// its arguments after `this`, and a copy of what its pointer argument (if
+// any) points to.
+struct Recorded {
+    GuestFn fn = nullptr;
+    std::vector<uint32_t> args;
+    int ptr = -1;               // which argument is a pointer (1-based, as arg())
+    std::vector<uint8_t> blob;  // the data it points to
+    uint32_t guest = 0;         // that data in guest memory, made on first Apply
+};
+
+struct StateBlock : Native {
+    std::vector<Recorded> calls;  // recorded blocks: replayed by Apply
+};
 
 struct Renderer;
 
 struct Device : Native {
+    StateBlock* recording = nullptr;  // between BeginStateBlock and EndStateBlock
     uint32_t hwnd = 0, behavior = 0;
     uint32_t pp[14] = {};  // D3DPRESENT_PARAMETERS
     uint32_t d3d = 0;      // the IDirect3D9 that made it
