@@ -85,5 +85,5 @@ By hand: start the "scimitar bench" bubble; the screen stays black for about two
 minutes and the app closes itself. The report is
 `ux0:data/scimitar-bench/results.txt`.
 
-Useful vitacompanion commands: `echo destroy | nc VITA_IP 1338` (stops the running
+Useful vitacompanion commands: `echo "quit all" | nc VITA_IP 1338` (stops the running
 app), `echo launch SCIM00001 | nc VITA_IP 1338`, `echo reboot | nc VITA_IP 1338`.

@@ -12,6 +12,12 @@
 
 #include "bench.h"
 
+#ifdef BENCH_SCREEN
+extern "C" {
+#include "debugScreen.h"
+}
+#endif
+
 // Native memory for the probes and scratch (newlib's heap), and the main
 // thread's stack.
 extern "C" {
@@ -42,9 +48,13 @@ void bench_thread_setup(int index) {
     sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_0 << index);
 }
 
-// A progress file, so a run can be watched over FTP.
+// A progress file, so a run can be watched over FTP, and the same lines on
+// the screen.
 void bench_progress(const char* line) {
     sceClibPrintf("%s", line);
+#ifdef BENCH_SCREEN
+    psvDebugScreenPuts(line);
+#endif
     char path[96];
     std::snprintf(path, sizeof path, "%s/progress.txt", kDir);
     if (FILE* f = std::fopen(path, "a")) {
@@ -54,6 +64,10 @@ void bench_progress(const char* line) {
 }
 
 int main() {
+#ifdef BENCH_SCREEN
+    psvDebugScreenInit();
+    psvDebugScreenPuts("scimitar bench: about two minutes; the app closes itself when done.\n\n");
+#endif
     scePowerSetArmClockFrequency(444);
     scePowerSetBusClockFrequency(222);
     sceIoMkdir(kDir, 0777);
@@ -63,6 +77,10 @@ int main() {
     std::snprintf(path, sizeof path, "%s/results.txt", kDir);
     std::remove(path);
     bench_main("app0:kernels.exe", "app0:140.lzo", path);
+#ifdef BENCH_SCREEN
+    psvDebugScreenPuts("\nDone. Closing in 20 seconds.\n");
+    sceKernelDelayThread(20 * 1000 * 1000);
+#endif
     sceKernelExitProcess(0);
     return 0;
 }

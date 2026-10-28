@@ -34,8 +34,23 @@ add_executable(scimitar-bench tests/bench/bench.cpp tests/bench/main_vita.cpp te
 set_source_files_properties(tests/bench/kernels.c PROPERTIES COMPILE_OPTIONS
                             "-O2;-fno-math-errno;-fno-tree-vectorize")
 set_source_files_properties(${BENCH_GEN} ${LZO_GEN} PROPERTIES COMPILE_OPTIONS "-O2;-fwrapv-pointer")
-target_link_libraries(scimitar-bench PRIVATE scimitar_runtime pthread SceKernelThreadMgr_stub
+# The whole of pthread: libstdc++ finds out whether threads exist from weak
+# references to pthread functions, and with only the referenced objects
+# linked it decides they don't (std::call_once then throws, std::mutex
+# doesn't lock).
+set(VITA_PTHREAD -Wl,--whole-archive pthread -Wl,--no-whole-archive)
+target_link_libraries(scimitar-bench PRIVATE scimitar_runtime ${VITA_PTHREAD} SceKernelThreadMgr_stub
                       ScePower_stub SceIofilemgr_stub SceLibKernel_stub SceSysmem_stub)
+# Progress on the Vita's screen: the debug console from VitaSDK's samples,
+# compiled from the SDK in place.
+set(VITA_DEBUG_SCREEN "$ENV{VITASDK}/share/gcc-arm-vita-eabi/samples/common")
+if(EXISTS "${VITA_DEBUG_SCREEN}/debugScreen.c")
+    target_sources(scimitar-bench PRIVATE "${VITA_DEBUG_SCREEN}/debugScreen.c")
+    set_source_files_properties("${VITA_DEBUG_SCREEN}/debugScreen.c" PROPERTIES COMPILE_OPTIONS "-std=gnu11;-w")
+    target_include_directories(scimitar-bench PRIVATE "${VITA_DEBUG_SCREEN}")
+    target_compile_definitions(scimitar-bench PRIVATE BENCH_SCREEN)
+    target_link_libraries(scimitar-bench PRIVATE SceDisplay_stub)
+endif()
 vita_create_self(eboot.bin scimitar-bench)
 vita_create_vpk(scimitar-bench.vpk ${VITA_BENCH_TITLEID} eboot.bin
     VERSION 01.00
@@ -71,7 +86,7 @@ if(SCIMITAR_VITA_GAME)
         COMMENT "Stubbing the overrides for ac2-loadtest")
     add_executable(ac2-loadtest platform/vita/loadtest.cpp ${LOADTEST_STUBS})
     target_link_libraries(ac2-loadtest PRIVATE -Wl,--whole-archive ac2_full -Wl,--no-whole-archive
-                          scimitar_runtime pthread SceLibKernel_stub SceKernelThreadMgr_stub
+                          scimitar_runtime ${VITA_PTHREAD} SceLibKernel_stub SceKernelThreadMgr_stub
                           SceIofilemgr_stub SceSysmem_stub)
     vita_create_self(loadtest.bin ac2-loadtest)
     vita_create_vpk(ac2-loadtest.vpk SCIM00002 loadtest.bin VERSION 01.00 NAME "scimitar loadtest")

@@ -38,7 +38,7 @@ What carries over to a new platform:
 | tvOS | Feasible, near-certain | iOS build with the tvOS SDK; storage and saves; Siri Remote excluded | days |
 | Android | Feasible | a new GPU backend (Vulkan, or WebGPU through Dawn); audio; shell; packaging | 2–4 weeks |
 | Emscripten | Feasible on desktop Chrome, with risks | WebGPU backend; threads and file system in the browser; a very large wasm module | 4–8 weeks |
-| PS Vita | Not feasible as a playable game; a tech demo is under way | CPU: about 3–7 fps estimated (to be measured on the device); memory: the heap fits after the cuts, the code needs paging | — |
+| PS Vita | Not feasible as a playable game; a tech demo is under way | CPU: measured 52× slower than the Mac, about 1.5–2 fps in Florence; memory: the heap fits after the cuts, the code needs paging | — |
 
 Suggested order: tvOS, then a WebGPU-style backend written once for Android and
 the browser, then Android, then Emscripten. Vita only as a boot-to-title curiosity, if at all.
@@ -69,16 +69,12 @@ Measured 2026-10-28 with Vita-like settings (`/tmp/vita/cpu_run.sh`):
   - Lowering the settings saved only about 200 MB from the 740 MB at default settings.
 
 Blockers:
-1. **CPU.** A Cortex-A9 at 444 MHz is roughly 15–35× slower per core than an M1
-   Pro core: about seven times lower clock and two to five times less work per clock.
-   `scimitar-bench` (below) measures the real factor on a Vita.
-   - The main thread alone would then need 140–320 ms a frame.
-   - The whole frame, spread perfectly over three cores, would need 135–315 ms.
-   - Either way that is about 3–7 fps. Reaching 25 fps would need the main thread's
-     work cut about sixfold, which is beyond what the settings reach.
-   - Some of the cost is translation. Even the original source compiled natively
-     for the Vita would likely stay in single digits.
-   - This scaling is an estimate. The per-frame CPU above is measured.
+1. **CPU, measured on the device:** translated code runs **52× slower** on a Vita
+   at 444 MHz than on an M1 Pro core (`scimitar-bench`, below).
+   - The main thread alone would need about 480 ms a frame. All threads together
+     would need about 620 ms a frame over three cores.
+   - **That is about 1.5–2 fps.** The estimate before the measurement was 15–35×, or 3–7 fps.
+   - Translation costs 3.9× native code there. Even with no translation cost, it would be roughly 4–5 fps.
 2. **Memory.** The guest heap's cuts are done and measured (Memory cuts, below):
    559 MB → about 220 MB that a Vita would have to back. What is left over is the code.
    - A Vita app gets roughly 300–365 MB plus 128 MB of video memory.
@@ -164,15 +160,35 @@ writes the same report. **Its score over 455 ms is the factor** that replaces
 the 15–35× estimate above. The main thread's 9.2 ms times that factor gives
 the frame time.
 
-It hasn't run on the device yet; that needs the owner. The one-time setup is
-in [platform/vita/README.md](../platform/vita/README.md):
-1. VitaShell.
-2. The vitacompanion plugin (FTP on port 1337, commands on 1338) in taiHEN's config.
-3. kubridge, for later.
-4. A reboot.
-5. Standby off.
-6. Installing the VPK once.
+Measured 2026-10-28 on the owner's PS Vita 2000 (HENkaku + Ensō): ARM at
+444 MHz, bus at 222 MHz, every checksum matching (`RESULT: ok`).
 
+| Kernel | Vita translated | Vita native | Translated / native | Vita / Mac, translated |
+|---|---|---|---|---|
+| vecmath | 2,850 ms | 288 ms | 9.9× | 58× |
+| particles | 5,523 ms | 1,253 ms | 4.4× | 108× |
+| hash | 1,007 ms | 721 ms | 1.4× | 21× |
+| sort | 2,648 ms | 444 ms | 6.0× | 50× |
+| entities | 4,325 ms | 377 ms | 11.5× | 79× |
+| tree | 611 ms | 544 ms | 1.1× | 11× |
+| text | 2,290 ms | 1,110 ms | 2.1× | 47× |
+| double | 3,229 ms | 1,089 ms | 3.0× | 69× |
+| LZO (fixture) | 985 ms | – | – | 21× |
+| **score** | **23,464 ms** | | 3.9× (kernels) | **52×** |
+
+- **Threads:** 1, 2 and 3 threads give 1.00×, 1.71× and 2.25× the throughput of one thread.
+- **Memory:** latency is 57 ns within 256 KB and 275 ns over 32 MB. Copying runs at 203 MB/s.
+- **The factor is 52×**, outside the 15–35× estimate. It splits into two parts:
+  - **The hardware:** native code is roughly 13–25× slower than on the Mac.
+  - **Translation:** it costs more on ARMv7 than on the Mac (3.9× native against
+    1.1–5.8× on the Mac). The worst cases are the SSE-heavy kernels: vecmath 9.9×,
+    entities 11.5×. Those run on scalar VFP code here.
+- **For the game:** the main thread's 9.2 ms becomes about 480 ms a frame (about 2 fps).
+  All threads' 27 ms is about 1,400 ms of CPU, or about 620 ms a frame over three cores.
+  - That is **about 1.5–2 fps** in Florence.
+  - Even with translation as cheap as native code, it would be roughly 4–5 fps.
+
+The one-time device setup is in [platform/vita/README.md](../platform/vita/README.md).
 After that, `tools/vita_bench.sh VITA_IP` copies, starts and reads back a run
 from the Mac with nobody at the Vita.
 

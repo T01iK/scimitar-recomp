@@ -12,7 +12,7 @@ title=SCIM00001
 ftp="ftp://$ip:1337"
 dir=ux0:/data/scimitar-bench
 
-echo destroy | nc -w 2 "$ip" 1338 >/dev/null || true
+echo "quit all" | nc -w 2 "$ip" 1338 >/dev/null || true
 sleep 2
 curl -sS --ftp-method nocwd -T "$build/eboot.bin" "$ftp/ux0:/app/$title/eboot.bin"
 curl -sS --ftp-method nocwd -T "$host/bench/kernels.exe" "$ftp/ux0:/app/$title/kernels.exe"
