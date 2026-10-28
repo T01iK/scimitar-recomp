@@ -10,10 +10,17 @@
 typedef struct objc_object NSView;
 #endif
 
+namespace scimitar {
+struct Context;
+}
+
 namespace scimitar::win32 {
 
 NSView* window_view(uint32_t hwnd);  // the window's view (a CAMetalLayer's), or the first window's
 void window_size(uint32_t hwnd, int* w, int* h);
+// The window's size changed as Windows changes it for a full-screen device
+// (CreateDevice, Reset): its rectangles follow, and the game gets WM_SIZE.
+void window_resized(Context& c, uint32_t hwnd, int w, int h);
 
 // Input, from Cocoa events (Mac virtual key codes, NSEventType values).
 void key_event(unsigned short mac_keycode, bool down);

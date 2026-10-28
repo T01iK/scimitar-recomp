@@ -292,6 +292,9 @@ void d3d_CreateDevice(Context& c) {
     const uint32_t obj = create(g_vt_device, d, 64);
     g_device_object = obj;
     wr(out, obj);
+    // Full screen: Windows sizes the focus window to the back buffer (the game
+    // may size its own targets from the window).
+    if (!d->pp[8]) window_resized(c, d->hwnd, (int)d->pp[0], (int)d->pp[1]);
     ret(c, D3D_OK, 7);
 }
 
@@ -348,6 +351,7 @@ void dv_Reset(Context& c) {
     d->scissor[0] = d->scissor[1] = 0, d->scissor[2] = d->pp[0], d->scissor[3] = d->pp[1];
     set_default_states(d);
     r_reset(d);
+    if (!d->pp[8]) window_resized(c, d->hwnd, (int)d->pp[0], (int)d->pp[1]);  // as in CreateDevice
     ret(c, D3D_OK, 2);
 }
 

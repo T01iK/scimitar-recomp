@@ -228,6 +228,17 @@ void window_size(uint32_t hwnd, int* w, int* h) {
     *w = it->second.w, *h = it->second.h;
 }
 
+void window_resized(Context& c, uint32_t hwnd, int w, int h) {
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        auto it = g_windows.find(hwnd);
+        if (it == g_windows.end() || (it->second.w == w && it->second.h == h)) return;
+        it->second.w = w, it->second.h = h;
+    }
+    trace("window %x resized to %dx%d", hwnd, w, h);
+    send(c, hwnd, 0x0005, 0, (uint32_t)(h << 16 | (w & 0xffff)));  // WM_SIZE, SIZE_RESTORED
+}
+
 void window_key(unsigned short mac_keycode, bool down) {
     key_event(mac_keycode, down);
     const uint8_t vk = vk_of(mac_keycode);

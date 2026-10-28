@@ -200,6 +200,27 @@ months.
 
 ## Status
 
+### 2026-10-28 (morning)
+
+**Revelations plays visibly on Metal**: the Ubisoft logo, the disclaimer, the
+title screen ("Press Enter"), the game's own "Offline: the online
+multiplayer service is not available anymore" notice, the Story Mode
+session menu, the "Previously on" video and the start of the first memory
+("Loading firmware"), driven by Return presses (`SCIMITAR_KEYS`), hidden and
+muted, without a crash.
+
+What it took after the night: AC1's Direct3D 9 renderer fixes (StretchRect
+scaling, NULL render targets, Reset keeping the back buffer, the device holding
+references on what is bound to it), and Windows' full-screen behaviour: a
+full-screen `CreateDevice` or `Reset` sizes the focus window to the back buffer
+and the game gets `WM_SIZE`. Revelations creates its window at 1280x720, sizes
+its render targets from `GetWindowRect`, and with the window left at 1280x720
+it composited into a 1280x720 target of its own and never drew to the
+1920x1080 back buffer: every frame after the disclaimer was black.
+
+Open: a black smear over the left of the session menu; sound untried (muted
+runs); play past the first memory's start.
+
 ### 2026-10-28 (night, later)
 
 `build/acr` (`cmake -DSCIMITAR_FULL_IMAGE=ON -DSCIMITAR_GAMES=acr`, target
