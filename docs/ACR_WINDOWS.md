@@ -200,6 +200,43 @@ months.
 
 ## Status
 
+### 2026-10-28 (afternoon)
+
+The owner played it: the menus blinked, the videos had no voices, the 3D was
+broken (missing textures, characters showing only their eyes). With a save
+from the beginning, an unattended run now loads Animus Island from Story
+Mode: Desmond whole, the island, fog and grass, steady from frame to frame.
+Fixed on the way:
+
+- Videos: Revelations' Bink files carry ten audio tracks (music and effects,
+  then a voice track per language) and the game picks several; all picked
+  tracks are now mixed (`platform/src/bink.cpp`).
+- Direct3D 9: recorded state blocks (the game resets its states with two of
+  them, thousands of times a minute), buffers and textures renamed when
+  rewritten after a recorded draw used them, boolean constants moved past the
+  float registers (bone palettes reach c255).
+- Vertex shaders: writes inside `if` blocks merged with a select (`CMP`, MSL
+  `select`) instead of `x + mask * (new - x)`, which turned an infinity in
+  the branch not taken into NaN (`ArbOptions::vertex_cmp`, Metal only; ARB
+  vertex programs for OpenGL have no CMP).
+- `QueryPerformanceCounter` at 10 MHz from process start (nanoseconds since
+  boot overflowed the game's `ticks * 1000000 / frequency`).
+- With a game pad attached the game asks DirectInput for rumble effects:
+  `CreateEffect` now says unsupported instead of aborting.
+
+Still open: **the menu background blinks** between a few brightness levels
+(the gameplay does not). It is not the renderer: frame-wide traces with every
+constant show the game itself submitting different data on the blinking
+frames (one pass's vertex constant alternates irregularly between two
+values, 0.849 and 0.258, frame to frame), and some menu frames upload NaN
+in a 2x2 texture-coordinate matrix. Not the x87 stack (no underflow), not
+SSE NaN rules, not atomics (locked instructions and the Interlocked imports
+are atomic). Next suspects: the game's render thread reading the main
+thread's frame data, through our events/critical sections/waits.
+
+Tools for this, all opt-in: `SCIMITAR_D3D_TRACE_FRAME`,
+`SCIMITAR_SCREENSHOT` with `_EVERY`, `_FROM` and `_COUNT`.
+
 ### 2026-10-28 (morning)
 
 **Revelations plays visibly on Metal**: the Ubisoft logo, the disclaimer, the
