@@ -29,6 +29,14 @@ cmake --build build-vita -j 10
 
 Output: `build-vita/scimitar-bench.vpk` (title ID `SCIM00001`) and `eboot.bin`.
 
+The translated game: configure with `-DSCIMITAR_VITA_GAME=ON` (the Mac build's
+`gen/full`, from `SCIMITAR_HOST_BUILD`) and build `ac2-loadtest.vpk-vpk` (title
+`SCIM00002`): every translated function linked into an eboot that only starts
+and writes `ux0:data/scimitar-bench/loadtest.txt`. Compiling the 64 parts takes
+over an hour (`-j 6`; about 1 GB of memory per job). GCC warns about five
+loops whose trip count it bounds by pointer overflow; guest loops never come
+near those counts.
+
 ## Setting up the Vita (once)
 
 For a PS Vita with HENkaku and Ensō. This lets the Mac copy builds to the

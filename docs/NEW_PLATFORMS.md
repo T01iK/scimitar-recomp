@@ -20,7 +20,8 @@ What carries over to a new platform:
 - The generated code is plain C++. NEON paths are behind `__aarch64__`, with
   scalar fallbacks for other hosts. x87 is emulated in software.
 - Guest memory is one block at `base + guest address`. The compact layout used
-  on iOS needs 2 GB of address space, of which about 0.9 GB is touched.
+  on iOS needs 2 GB of address space, of which about 0.9 GB is touched; the
+  window layout (`scimitar/guest_layout.h`) fits a 32-bit host.
 - The platform layer answers CoreFoundation, Objective-C, IOKit, pthread and
   POSIX imports itself, on its own objects (`bridge.h`). It is mostly portable
   C++, and file lookups already fall back to a case-insensitive match.
@@ -37,7 +38,7 @@ What carries over to a new platform:
 | tvOS | Feasible, near-certain | iOS build with the tvOS SDK; storage and saves; Siri Remote excluded | days |
 | Android | Feasible | a new GPU backend (Vulkan, or WebGPU through Dawn); audio; shell; packaging | 2–4 weeks |
 | Emscripten | Feasible on desktop Chrome, with risks | WebGPU backend; threads and file system in the browser; a very large wasm module | 4–8 weeks |
-| PS Vita | Not feasible as a playable game | CPU: about 3–7 fps estimated from measured per-frame CPU; memory: tight but reachable | — |
+| PS Vita | Not feasible as a playable game; a tech demo is under way | CPU: about 3–7 fps estimated (to be measured on the device); memory: the heap fits after the cuts, the code needs paging | — |
 
 Suggested order: tvOS, then a WebGPU-style backend written once for Android and
 the browser, then Android, then Emscripten. Vita only as a boot-to-title curiosity, if at all.
@@ -70,6 +71,7 @@ Measured 2026-10-28 with Vita-like settings (`/tmp/vita/cpu_run.sh`):
 Blockers:
 1. **CPU.** A Cortex-A9 at 444 MHz is roughly 15–35× slower per core than an M1
    Pro core: about seven times lower clock and two to five times less work per clock.
+   `scimitar-bench` (below) measures the real factor on a Vita.
    - The main thread alone would then need 140–320 ms a frame.
    - The whole frame, spread perfectly over three cores, would need 135–315 ms.
    - Either way that is about 3–7 fps. Reaching 25 fps would need the main thread's
@@ -77,19 +79,13 @@ Blockers:
    - Some of the cost is translation. Even the original source compiled natively
      for the Vita would likely stay in single digits.
    - This scaling is an estimate. The per-frame CPU above is measured.
-2. **Memory.** This is tight, but not hopeless: most of the excess is PC-specific
-   or our own overhead (see the heap trace below).
+2. **Memory.** The guest heap's cuts are done and measured (Memory cuts, below):
+   559 MB → about 220 MB that a Vita would have to back. What is left over is the code.
    - A Vita app gets roughly 300–365 MB plus 128 MB of video memory.
-   - Counting only what the game needs, after three cuts that don't touch the
-     assets, Florence comes to roughly 400 MB:
-     - drop the ARB program text;
-     - trim the audio pools;
-     - size our buffers to what is actually used.
-   - The ARMv7 code for the translated game (80–150 MB) is part of that and is the least certain number.
-3. **Lesser problems, all solvable:**
-   - A 32-bit host can't reserve a 2 GB guest block. It would need a "Vita
-     layout": image and heap in one small window, with guest addresses wrapping
-     to host ones.
+   - The ARMv7 code of the whole translated game is 134 MB (measured, ARMv7 build
+     below). Loading all of it would leave too little for the game, so the code
+     has to be loaded as it is needed, or made smaller.
+3. **Lesser problems:**
    - SGX shaders: 10,598 ARB programs would need to be compiled offline to GXP.
      Compiling on the device is too slow.
 
@@ -131,6 +127,139 @@ What this means:
     copy of the texture data, so a backend could perhaps sample that copy directly instead of making a second.
   - Whether GXM accepts that layout is untested.
 
+### Toward a tech demo
+
+Work from 2026-10-28; the owner's Vita is a PS Vita 2000 with HENkaku and Ensō.
+
+#### The CPU factor: `scimitar-bench`
+
+[tests/bench](../tests/bench/README.md) measures how fast translated code runs on
+a host, with no game code or data, so the Mac's per-frame CPU can be scaled to the Vita:
+- **Workloads:** synthetic kernels shaped like an engine frame (vector math with
+  x87 float returns, particles, hashing, a comparator sort, entity updates through
+  function tables, a tree, text parsing, doubles).
+- **How:** each is built as an i386 Windows executable with MinGW's GCC (SSE,
+  frame pointers, like the game's compiler), translated by `scimitar-recomp`
+  and run on the runtime, and also compiled natively. The LZO fixture's
+  translation runs too, then the suite on 1–3 threads, then a memory probe.
+- **Checks:** every kernel's checksum must match between the translated and native builds.
+
+On the Mac (M1 Pro, one core):
+
+| Kernel | Translated | Native | Translated / native |
+|---|---|---|---|
+| vecmath | 49 ms | 8.7 ms | 5.7× |
+| particles | 51 ms | 16.4 ms | 3.1× |
+| hash | 48 ms | 38 ms | 1.3× |
+| sort | 53 ms | 29 ms | 1.8× |
+| entities | 55 ms | 11.7 ms | 4.7× |
+| tree | 55 ms | 53 ms | 1.1× |
+| text | 49 ms | 42 ms | 1.2× |
+| double | 47 ms | 8.2 ms | 5.8× |
+| LZO (fixture) | 46 ms | – | – |
+| **score** (all translated) | **455 ms** | | |
+
+On the Vita the same app (`build-vita/scimitar-bench.vpk`) runs at 444 MHz and
+writes the same report. **Its score over 455 ms is the factor** that replaces
+the 15–35× estimate above. The main thread's 9.2 ms times that factor gives
+the frame time.
+
+It hasn't run on the device yet; that needs the owner. The one-time setup is
+in [platform/vita/README.md](../platform/vita/README.md):
+1. VitaShell.
+2. The vitacompanion plugin (FTP on port 1337, commands on 1338) in taiHEN's config.
+3. kubridge, for later.
+4. A reboot.
+5. Standby off.
+6. Installing the VPK once.
+
+After that, `tools/vita_bench.sh VITA_IP` copies, starts and reads back a run
+from the Mac with nobody at the Vita.
+
+#### The game for ARMv7
+
+The runtime builds for the Vita (`platform/vita/vita.cmake`, VitaSDK's GCC 15.2,
+`-mcpu=cortex-a9 -mthumb`):
+- **Guest memory:** the window layout (`scimitar/guest_layout.h`) puts guest
+  addresses from 0 in one host window: the image and the imported data below
+  0x08000000, and the heap from there to the window's end.
+  - On the Vita it is reserved with kubridge and committed as used.
+  - `SCIMITAR_GUEST_WINDOW_MB=N` runs it on the Mac. Florence runs in a 1 GB window.
+- **x87:** the 128-bit significands use two 64-bit words where there is no
+  `__int128`; all 45,000 Unicorn checks pass with it.
+- **SSE:** `sse.h`'s scalar fallbacks run on VFP, which is IEEE like SSE.
+  ARMv7's NEON flushes denormals, so it would only fit where the game sets FTZ and DAZ.
+
+Compiling the 64 parts of `gen/full` (AC2's 1.1 GB of C++) with `-O2`:
+- **Time:** 85 minutes on 6 jobs, about 1 GB of memory per job. Part 0 took 2.6 min.
+- **Code:** 134 MB of Thumb-2 `.text`, about as much as arm64, whose 64
+  parts hold 130 MB.
+- **`-Os`:** saves 20% (measured on one part).
+- **Warnings:** only five loops warn that GCC bounds their trip count by pointer
+  overflow, and no guest loop comes near those counts.
+
+Loading it:
+- **As a normal eboot**, the kernel loads the whole module into memory (as far
+  as is known; `ac2-loadtest` checks), so all 134 MB of it would be resident. That leaves too little of the roughly
+  365 MB for the game's 220 MB.
+  - `ac2-loadtest` (`SCIMITAR_VITA_GAME=ON`, title `SCIM00002`) links all of it into
+    an eboot that only starts and reports the memory left. It shows whether a
+    module that big loads at all.
+    - It links: one 134 MB text segment at 0x81000000, with the linker's long-branch
+      veneers for Thumb-2 calls beyond ±16 MB.
+    - The SELF is 65 MB compressed. It has not been run yet.
+- **Only the code that runs needs to be resident.** On the Mac, after
+  booting into Florence, 60 MB of the executable's 121 MB of `__TEXT` was resident.
+  That is an upper bound: 16 KB pages, with read-ahead.
+- **The loader approach:** keep the code in an uncompressed file on the card and
+  page it in on demand. kubridge reserves the address space, commits a page on
+  a prefetch abort, reads it, flushes the caches and resumes.
+- **A smaller set doesn't hold up.** Following calls, vtables and taken
+  addresses from `main` and the static initializers reaches 48,918 of the
+  image's 208,710 functions (321 MB of C++). But 91,301 functions that set
+  misses are referenced from data (factories, callbacks, descriptors), so the
+  game would stop when it calls one.
+
+#### Memory cuts (measured)
+
+Same Florence run as the heap trace, with `SCIMITAR_GUEST_WINDOW_MB=1024`, which
+also turns on the stack and shader cuts (`/tmp/vita/hr.sh`):
+
+| | Before | After | How |
+|---|---|---|---|
+| **Guest heap, live** | **559 MB** | **353 MB** | |
+| of which whole zero pages | 148 MB | 53 MB | |
+| ARB program text | 108 MB | 0 | `scimitar/arb_store.h` |
+| Metal buffer arena | 192 MB | 105 MB, 26 MB of it zero | 8 MB chunks, 4 classes per octave |
+| Thread stacks | 30 MB | 4.5 MB | 256 KB per thread, 1 MB main |
+| Audio (Wwise) | 41 MB | 37 MB | `/sounddefaultpoolsize:7680 /soundenginepoolsize:1024` |
+| Highest point (carved) | 609 MB | 393 MB | |
+
+- **ARB program text:** the loader copies each program's text into guest memory
+  with `memcpy`; that is 14,129 copies and 110 MB in Florence.
+  - The ARB program store writes the text to a file and keeps only a
+    reference in the guest block.
+  - It shrinks the block in place through the game's own allocator (Gear's
+    dlmalloc, `internal_inplace_realloc` under its lock), which gave 89 MB back.
+    The other 21 MB come from blocks it can't shrink; those are zeroed instead.
+  - `glProgramStringARB` reads the text back from the file.
+  - The game uploads programs as it first draws with them (about 1,000 in the
+    first minute in Florence) and reads the text for nothing else.
+  - Florence draws the same, with no translation errors.
+- **Stacks:** the most any guest thread used was 60 KB, and the main thread 20 KB.
+- **Audio:** the pool sizes are in KB. The defaults are 9 MB and 3 MB, and the
+  default pool used 7.2 MB in Florence. `/nosound` drops all of the 37 MB.
+
+What a Vita would have to back:
+- **GPU buffers** belong in video memory (vitaGL's, CDRAM), not the guest heap.
+  That is the 105 MB arena, so 248 MB of the heap is left.
+- **Untouched pages** cost nothing if the window commits a page when it is
+  first touched (kubridge's exception handler). That removes another 27 MB of zero pages.
+- **Result: about 220 MB in Florence,** or about 185 MB with `/nosound`. The
+  highest point would be about 290 MB.
+- **A plain 512 MB window** (a 384 MB heap) runs out during the Florence load
+  at 377 MB, because the arena is still inside it.
+
 ### Console data (Xbox 360, PS3, Vita)
 
 Console data could only help memory, and the heap trace shows assets aren't the main
@@ -156,11 +285,13 @@ cost. So it isn't needed now:
 - **Streaming:** run the Mac port and stream it to the Vita with Moonlight
   (`vita-moonlight`) from a Sunshine host. This plays at full speed today, with
   no porting.
-- **Tech demo:**
-  1. Cross-compile the generated code with VitaSDK.
-  2. Add the 32-bit "Vita layout".
-  3. Write a GXM or vitaGL backend with offline-compiled shaders.
-  4. Make the three memory cuts.
+- **Tech demo** (progress in Toward a tech demo):
+  1. Cross-compile the generated code with VitaSDK. Done: 134 MB of code.
+  2. Add the 32-bit "Vita layout". Done: the window layout.
+  3. Make the three memory cuts. Done on the Mac.
+  4. Measure the CPU factor on the device. The bench is ready.
+  5. Write a loader that pages code in as it runs (kubridge).
+  6. Write the Vita shell and a vitaGL backend with an on-card shader cache.
 
   The likely result is the title screen, or a few frames per second in a city, after weeks to months of work.
 
@@ -248,6 +379,6 @@ tvOS-specific problems:
 - **One portable GPU backend:** WebGPU-shaped, written against Dawn or wgpu, with an
   ARB → WGSL translator next to `arb_msl.cpp`. Bring it up on the Mac first, where
   it can be compared with the Metal path frame by frame, then carry it to Android and the browser.
-- **PS Vita:** CPU, memory and the heap's makeup are measured (see PS Vita).
-  Memory can probably be made to fit. The CPU, at an estimated 3–7 fps, remains
-  the blocker.
+- **PS Vita:** the guest heap now fits (about 220 MB in Florence once GPU buffers
+  sit in video memory); the 134 MB of ARMv7 code needs a demand-paging loader;
+  the CPU factor waits on `scimitar-bench` on the owner's Vita (see PS Vita).

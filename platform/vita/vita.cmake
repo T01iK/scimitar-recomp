@@ -35,7 +35,7 @@ set_source_files_properties(tests/bench/kernels.c PROPERTIES COMPILE_OPTIONS
                             "-O2;-fno-math-errno;-fno-tree-vectorize")
 set_source_files_properties(${BENCH_GEN} ${LZO_GEN} PROPERTIES COMPILE_OPTIONS "-O2;-fwrapv-pointer")
 target_link_libraries(scimitar-bench PRIVATE scimitar_runtime pthread SceKernelThreadMgr_stub
-                      ScePower_stub SceIofilemgr_stub SceLibKernel_stub)
+                      ScePower_stub SceIofilemgr_stub SceLibKernel_stub SceSysmem_stub)
 vita_create_self(eboot.bin scimitar-bench)
 vita_create_vpk(scimitar-bench.vpk ${VITA_BENCH_TITLEID} eboot.bin
     VERSION 01.00
@@ -59,4 +59,20 @@ if(SCIMITAR_VITA_GAME)
     # Guest addresses are added to the window's base in 32-bit pointers: let
     # that wrap rather than be undefined (GCC otherwise bounds loops by it).
     set_source_files_properties(${AC2_GEN_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2;-fwrapv-pointer")
+
+    # ac2-loadtest: the translated game in an eboot that only starts (title
+    # SCIM00002), with stubs for the overrides the shell would implement.
+    set(LOADTEST_STUBS ${CMAKE_BINARY_DIR}/loadtest_stubs.cpp)
+    add_custom_command(
+        OUTPUT ${LOADTEST_STUBS}
+        COMMAND python3 ${CMAKE_SOURCE_DIR}/platform/vita/stub_undefined.py ${CMAKE_NM} ${LOADTEST_STUBS}
+                $<TARGET_FILE:ac2_full> $<TARGET_FILE:scimitar_runtime>
+        DEPENDS ac2_full scimitar_runtime platform/vita/stub_undefined.py
+        COMMENT "Stubbing the overrides for ac2-loadtest")
+    add_executable(ac2-loadtest platform/vita/loadtest.cpp ${LOADTEST_STUBS})
+    target_link_libraries(ac2-loadtest PRIVATE -Wl,--whole-archive ac2_full -Wl,--no-whole-archive
+                          scimitar_runtime pthread SceLibKernel_stub SceKernelThreadMgr_stub
+                          SceIofilemgr_stub SceSysmem_stub)
+    vita_create_self(loadtest.bin ac2-loadtest)
+    vita_create_vpk(ac2-loadtest.vpk SCIM00002 loadtest.bin VERSION 01.00 NAME "scimitar loadtest")
 endif()

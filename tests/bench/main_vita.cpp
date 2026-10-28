@@ -4,6 +4,7 @@
 #include <psp2/io/stat.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
 
@@ -22,10 +23,15 @@ namespace {
 constexpr const char* kDir = "ux0:data/scimitar-bench";
 }
 
+// With what memory is left for the app (after newlib's 96 MB heap).
 const char* bench_host_name() {
-    static char name[96];
-    std::snprintf(name, sizeof name, "PS Vita, ARM %d MHz, bus %d MHz", scePowerGetArmClockFrequency(),
-                  scePowerGetBusClockFrequency());
+    static char name[192];
+    SceKernelFreeMemorySizeInfo m{};
+    m.size = sizeof m;
+    sceKernelGetFreeMemorySize(&m);
+    std::snprintf(name, sizeof name, "PS Vita, ARM %d MHz, bus %d MHz; free: main %d MB, CDRAM %d MB, phycont %d MB",
+                  scePowerGetArmClockFrequency(), scePowerGetBusClockFrequency(), m.size_user >> 20,
+                  m.size_cdram >> 20, m.size_phycont >> 20);
     return name;
 }
 
