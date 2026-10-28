@@ -220,11 +220,159 @@ F80 exact(const U& u) {
     return pack(u, 64, 0);
 }
 
+// ---- fast paths ----
+// Most operands in game code are normal (biased exponent 1..0x7ffe with the
+// explicit leading one) and so are the results: for them the same exact
+// arithmetic and rounding run on the packed form, without unpacking to U.
+// Anything else (zeros where the sign rules matter, denormals, infinities,
+// NaNs, results out of the normal range) takes the general code below, so the
+// results are the same bit for bit.
+bool g_fast = true;  // tests compare the two
+
+inline bool is_normal(F80 v) {
+    const unsigned e = v.se & 0x7fffu;
+    return e - 1u < 0x7ffeu && (v.mant >> 63);
+}
+inline bool is_zero(F80 v) { return v.mant == 0 && (v.se & 0x7fff) != 0x7fff; }
+
+template <typename T> inline bool round_up(int rc, bool sign, T rest, T half, bool odd) {
+    switch (rc) {
+    case 0: return rest > half || (rest == half && odd);
+    case 1: return sign && rest != 0;
+    case 2: return !sign && rest != 0;
+    default: return false;
+    }
+}
+
+// `p` (leading one at bit 127) with biased exponent `e`, rounded to `prec`
+// bits; false when the result leaves the normal range. In 64-bit halves:
+// the kept bits are all in the high half (prec <= 64).
+inline bool round_normal(u128 p, int32_t e, bool sign, int prec, int rc, F80* out) {
+    const uint64_t hi = (uint64_t)(p >> 64), lo = (uint64_t)p;
+    const int dh = 64 - prec;  // bits of the high half below the kept ones
+    uint64_t kept = hi >> dh;
+    bool up;
+    if (dh == 0) {
+        up = round_up(rc, sign, lo, 1ull << 63, kept & 1);
+    } else {
+        const uint64_t rest = hi & ((1ull << dh) - 1), half = 1ull << (dh - 1);
+        switch (rc) {
+        case 0: up = rest > half || (rest == half && (lo != 0 || (kept & 1))); break;
+        case 1: up = sign && (rest | lo) != 0; break;
+        case 2: up = !sign && (rest | lo) != 0; break;
+        default: up = false; break;
+        }
+    }
+    if (up && ++kept == (prec == 64 ? 0 : 1ull << prec)) {  // carried out: 1.11..1 rounded up to 10.00..0
+        kept = 1ull << (prec - 1);
+        e++;
+    }
+    if (e < 1 || e > 0x7ffe) return false;
+    out->mant = kept << dh;
+    out->se = (uint16_t)((sign ? 0x8000 : 0) | e);
+    return true;
+}
+
+inline bool fast_mul(const X87& s, F80 a, F80 b, F80* out) {
+    if (!is_normal(a) || !is_normal(b)) return false;
+    u128 p = (u128)a.mant * b.mant;
+    int32_t e = (int32_t)(a.se & 0x7fff) + (int32_t)(b.se & 0x7fff) - 16383;
+    if (p >> 127) e++;
+    else p <<= 1;
+    return round_normal(p, e, (a.se ^ b.se) >> 15, precision(s), rounding(s), out);
+}
+
+inline bool fast_add(const X87& s, F80 a, F80 b, F80* out) {
+    if (!is_normal(a) || !is_normal(b)) return false;
+    int32_t ea = a.se & 0x7fff, eb = b.se & 0x7fff;
+    if (ea < eb || (ea == eb && a.mant < b.mant)) {
+        std::swap(a, b);
+        std::swap(ea, eb);
+    }
+    const u128 A = (u128)a.mant << 63;  // leading one at bit 126
+    const u128 B = shift_right_sticky((u128)b.mant << 63, ea - eb);
+    const bool sign = a.se >> 15;
+    u128 r;
+    if ((a.se ^ b.se) >> 15) {
+        r = A - B;
+        if (r == 0) return false;  // exact zero: its sign depends on the rounding
+    } else {
+        r = A + B;
+    }
+    const int lz = clz128(r);
+    return round_normal(r << lz, ea + 1 - lz, sign, precision(s), rounding(s), out);
+}
+
+inline bool fast_from_f32(uint32_t bits, F80* out) {
+    const uint32_t e = bits >> 23 & 0xff, f = bits & 0x7fffff;
+    const uint16_t sign = (uint16_t)(bits >> 16 & 0x8000);
+    if (e == 0 && f == 0) return *out = {0, sign}, true;
+    if (e == 0 || e == 0xff) return false;
+    *out = {0x8000000000000000ull | (uint64_t)f << 40, (uint16_t)(sign | (e - 127 + 16383))};
+    return true;
+}
+
+inline bool fast_to_f32(const X87& s, F80 v, uint32_t* out) {
+    const bool sign = v.se >> 15;
+    if (is_zero(v)) return *out = (uint32_t)sign << 31, true;
+    if (!is_normal(v)) return false;
+    int32_t e = (int32_t)(v.se & 0x7fff) - 16383;
+    if (e < -126 || e > 127) return false;
+    uint64_t kept = v.mant >> 40;
+    const uint64_t rest = v.mant & ((1ull << 40) - 1);
+    if (round_up(rounding(s), sign, rest, 1ull << 39, kept & 1)) {
+        kept++;
+        if (kept >> 24) {
+            kept >>= 1;
+            e++;
+        }
+    }
+    if (e > 127) return false;
+    *out = (uint32_t)sign << 31 | (uint32_t)(e + 127) << 23 | (uint32_t)(kept & 0x7fffff);
+    return true;
+}
+
+inline bool fast_to_int(const X87& s, F80 v, int bits, bool truncate, int64_t* out) {
+    if (is_zero(v)) return *out = 0, true;
+    if (!is_normal(v)) return false;
+    const int32_t e = (int32_t)(v.se & 0x7fff) - 16383;
+    if (e < -64 || e > 62) return false;
+    const bool sign = v.se >> 15;
+    const int shift = 63 - e;  // 1..127
+    u128 ip = (u128)v.mant >> shift;
+    const u128 rest = (u128)v.mant & (((u128)1 << shift) - 1), half = (u128)1 << (shift - 1);
+    if (round_up(truncate ? 3 : rounding(s), sign, rest, half, ip & 1)) ip++;
+    const u128 limit = (u128)1 << (bits - 1);
+    if (sign ? ip > limit : ip >= limit) return false;
+    *out = (int64_t)(sign ? 0 - (uint64_t)ip : (uint64_t)ip);
+    return true;
+}
+
+inline bool fast_compare(F80 a, F80 b, int* out) {
+    const bool za = is_zero(a), zb = is_zero(b);
+    if ((!za && !is_normal(a)) || (!zb && !is_normal(b))) return false;
+    if (za && zb) return *out = 0, true;
+    const bool sa = !za && (a.se >> 15), sb = !zb && (b.se >> 15);
+    if (sa != sb) return *out = sa ? -1 : 1, true;
+    int m;
+    if (za || zb) m = za ? -1 : 1;
+    else {
+        const unsigned ea = a.se & 0x7fff, eb = b.se & 0x7fff;
+        m = ea != eb ? (ea < eb ? -1 : 1) : a.mant == b.mant ? 0 : a.mant < b.mant ? -1 : 1;
+    }
+    *out = sa ? -m : m;
+    return true;
+}
+
 }  // namespace
+
 
 void set_qemu_compat(bool on) { g_qemu = on; }
 
-F80 from_f32(uint32_t bits) { return exact(from_ieee(bits, 24, 8)); }
+F80 from_f32(uint32_t bits) {
+    if (F80 r; g_fast && fast_from_f32(bits, &r)) return r;
+    return exact(from_ieee(bits, 24, 8));
+}
 F80 from_f64(uint64_t bits) { return exact(from_ieee(bits, 53, 11)); }
 
 F80 from_int(int64_t v) {
@@ -239,10 +387,14 @@ F80 from_int(int64_t v) {
     return exact(u);
 }
 
-uint32_t to_f32(const X87& s, F80 v) { return (uint32_t)pack_ieee(unpack(v), 24, 8, rounding(s)); }
+uint32_t to_f32(const X87& s, F80 v) {
+    if (uint32_t r; g_fast && fast_to_f32(s, v, &r)) return r;
+    return (uint32_t)pack_ieee(unpack(v), 24, 8, rounding(s));
+}
 uint64_t to_f64(const X87& s, F80 v) { return pack_ieee(unpack(v), 53, 11, rounding(s)); }
 
 int64_t to_int(const X87& s, F80 v, int bits, bool truncate) {
+    if (int64_t r; g_fast && fast_to_int(s, v, bits, truncate, &r)) return r;
     const int64_t indefinite = (int64_t)(~0ull << (bits - 1));  // e.g. 0x8000 sign-extended
     const U u = unpack(v);
     // QEMU's 32- and 64-bit fisttp saturate positive overflow (and NaN) to the
@@ -279,6 +431,7 @@ int64_t to_int(const X87& s, F80 v, int bits, bool truncate) {
 }
 
 F80 add(const X87& s, F80 fa, F80 fb) {
+    if (F80 r; g_fast && fast_add(s, fa, fb, &r)) return r;
     U a = unpack(fa), b = unpack(fb);
     const int rc = rounding(s);
     if (a.cls == kNaN || b.cls == kNaN) return propagate(a, b);
@@ -320,6 +473,7 @@ F80 sub(const X87& s, F80 a, F80 b) {
 }
 
 F80 mul(const X87& s, F80 fa, F80 fb) {
+    if (F80 r; g_fast && fast_mul(s, fa, fb, &r)) return r;
     const U a = unpack(fa), b = unpack(fb);
     if (a.cls == kNaN || b.cls == kNaN) return propagate(a, b);
     U r;
@@ -388,6 +542,7 @@ F80 from_double(double d) {
 }  // namespace
 
 int compare(F80 fa, F80 fb) {
+    if (int r; g_fast && fast_compare(fa, fb, &r)) return r;
     const U a = unpack(fa), b = unpack(fb);
     if (a.cls == kNaN || b.cls == kNaN) return 2;
     auto key = [](const U& u, int* cls) { *cls = u.cls == kZeroC ? 0 : u.cls == kInf ? 2 : 1; };
