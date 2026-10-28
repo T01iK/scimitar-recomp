@@ -123,6 +123,14 @@ void dv_GetCapabilities(Context& c) {
     ret(c, DI_OK, 2);
 }
 
+// No force feedback: the game asks for rumble effects whether or not the
+// capabilities offer them, and goes on without them.
+void dv_CreateEffect(Context& c) {
+    if (arg(c, 3)) wr(arg(c, 3), 0);
+    ret(c, 0x80004001u, 5);  // DIERR_UNSUPPORTED
+}
+void dv_EnumEffects(Context& c) { ret(c, DI_OK, 4); }
+
 void dv_SetProperty(Context& c) {
     Device* d = as<Device>(arg(c, 0));
     const uint32_t prop = arg(c, 1), header = arg(c, 2);
@@ -253,7 +261,7 @@ void make_vtables() {
         {"GetDeviceData", dv_GetDeviceData}, {"SetDataFormat", dv_SetDataFormat},
         {"SetEventNotification", dv_SetEventNotification}, {"SetCooperativeLevel", dv_SetCooperativeLevel},
         {"GetObjectInfo", nullptr}, {"GetDeviceInfo", dv_GetDeviceInfo}, {"RunControlPanel", nullptr},
-        {"Initialize", nullptr}, {"CreateEffect", nullptr}, {"EnumEffects", nullptr},
+        {"Initialize", nullptr}, {"CreateEffect", dv_CreateEffect}, {"EnumEffects", dv_EnumEffects},
         {"GetEffectInfo", nullptr}, {"GetForceFeedbackState", nullptr}, {"SendForceFeedbackCommand", nullptr},
         {"EnumCreatedEffectObjects", nullptr}, {"Escape", nullptr}, {"Poll", dv_Poll},
         {"SendDeviceData", nullptr}, {"EnumEffectsInFile", nullptr}, {"WriteEffectToFile", nullptr},

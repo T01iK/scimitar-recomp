@@ -602,13 +602,21 @@ void wr64(uint32_t a, uint64_t v) { wr(a, (uint32_t)v), wr(a + 4, (uint32_t)(v >
 
 W32(kernel32, GetTickCount) { ret(c, (uint32_t)(monotonic_ns() / 1000000), 0); }
 
+// The performance counter as current Windows has it: 10 MHz, counted from
+// about when the process started. Host nanoseconds since boot were too large:
+// code that converts ticks with ticks * 1000000 / frequency (Revelations' UI)
+// overflowed 64 bits after a few hours of uptime, and its animations jumped.
+uint64_t qpc_ticks() {
+    static const uint64_t start = monotonic_ns();
+    return (monotonic_ns() - start) / 100 + 10000000ull;  // starts at one second
+}
 W32(kernel32, QueryPerformanceFrequency) {
-    wr64(arg(c, 0), 1000000000ull);
+    wr64(arg(c, 0), 10000000ull);
     ret(c, 1, 1);
 }
 
 W32(kernel32, QueryPerformanceCounter) {
-    wr64(arg(c, 0), monotonic_ns());
+    wr64(arg(c, 0), qpc_ticks());
     ret(c, 1, 1);
 }
 
