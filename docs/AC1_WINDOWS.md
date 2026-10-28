@@ -192,6 +192,19 @@ shadow maps, fog, bloom, colour grading, the HUD. At 2560x1440 the 3D runs at ab
 mouse while the game is active; the game reads the keyboard and mouse through
 DirectInput and a game pad through XInput.
 
+Performance (2026-10-28): the game runs each frame on one thread; its four
+task workers get little work. In the heaviest scene reached so far (the
+Animus tutorial's crowd) that thread went from 18 to 26 fps:
+- the constant upload no longer walks the bool-register map per parameter,
+- `com::as<T>` checks a type tag instead of `dynamic_cast`,
+- the pad is read on the main thread into a snapshot,
+- the x87 runtime has bit-exact fast paths for normal operands (2x).
+
+What remains on that thread: the translated game code itself (about half),
+the x87 runtime, Metal's encoding (about 8%). Benchmarks run hidden from a
+copied save folder (`HOME=...`) with `SCIMITAR_FPS_LOG=path`; the scripted
+keys follow frame numbers, so compare only runs that took the same path.
+
 Still to check or do: playing by hand (only scripted runs so far, hidden and muted:
 sound has not been heard), the memories past the tutorial (Solomon's Temple, Masyaf),
 saving and loading a game (the profile is written), fixed-function and FVF draws
