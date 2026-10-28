@@ -6,6 +6,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "win32.h"
@@ -26,10 +27,21 @@ struct Native {
     virtual ~Native() = default;
     uint32_t refs = 1;
     uint32_t guest = 0, slot = 0;  // the guest object; its index in the lookup table
+    uint32_t kind = 0;             // T::kKind for types that declare one (as<T> without dynamic_cast)
 };
 uint32_t create(uint32_t vtable, Native* native, uint32_t size = 8);
 Native* native(uint32_t object);
-template <typename T> T* as(uint32_t object) { return dynamic_cast<T*>(native(object)); }
+// The native object as T, or null. Types hot enough to matter declare a
+// nonzero `static constexpr uint32_t kKind` and set `kind` to it: the check is
+// then one compare (dynamic_cast compares type names on macOS); the rest use
+// dynamic_cast. Types with a kKind have no subclasses.
+template <typename T, typename = void> struct kind_of { static constexpr uint32_t value = 0; };
+template <typename T> struct kind_of<T, std::void_t<decltype(T::kKind)>> { static constexpr uint32_t value = T::kKind; };
+template <typename T> T* as(uint32_t object) {
+    Native* n = native(object);
+    if constexpr (kind_of<T>::value != 0) return n && n->kind == kind_of<T>::value ? static_cast<T*>(n) : nullptr;
+    else return dynamic_cast<T*>(n);
+}
 void destroy(uint32_t object);
 
 // IUnknown for objects made with create(): AddRef/Release on Native::refs

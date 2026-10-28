@@ -32,6 +32,8 @@ uint32_t format_rows(uint32_t fmt, uint32_t h);
 bool is_depth_format(uint32_t fmt);
 
 struct Surface : Native {
+    static constexpr uint32_t kKind = 0xd3d90000u + 1;
+    Surface() { kind = kKind; }
     uint32_t width = 0, height = 0, format = 0, usage = 0, pool = 0;
     uint32_t pitch = 0, data = 0;  // guest memory holding the texels (what LockRect hands out)
     uint32_t container = 0;        // the texture it is a level of, or 0
@@ -41,6 +43,8 @@ struct Surface : Native {
 };
 
 struct Texture : Native {
+    static constexpr uint32_t kKind = 0xd3d90000u + 2;
+    Texture() { kind = kKind; }
     uint32_t width = 0, height = 0, depth = 1, levels = 1, format = 0, usage = 0, pool = 0;
     bool cube = false, volume = false;
     std::vector<uint32_t> surfaces;  // guest Surface objects: level-major, faces within (cube)
@@ -54,6 +58,8 @@ struct Texture : Native {
 };
 
 struct Buffer : Native {
+    static constexpr uint32_t kKind = 0xd3d90000u + 3;
+    Buffer() { kind = kKind; }
     uint32_t length = 0, usage = 0, format = 0, fvf = 0, pool = 0;
     uint32_t data = 0;               // guest address of the contents (in a Metal-visible block)
     id<MTLBuffer> mtl = nil;         // the block holding `data`
@@ -63,16 +69,22 @@ struct Buffer : Native {
 };
 
 struct Shader : Native {
+    static constexpr uint32_t kKind = 0xd3d90000u + 4;
+    Shader() { kind = kKind; }
     bool vertex = false;
     std::vector<uint32_t> tokens;
     void* compiled = nullptr;        // the renderer's translation (d3d9_metal.mm)
 };
 
 struct Declaration : Native {
+    static constexpr uint32_t kKind = 0xd3d90000u + 5;
+    Declaration() { kind = kKind; }
     std::vector<uint8_t> elements;  // D3DVERTEXELEMENT9 array, 8 bytes each, with its end marker
 };
 
 struct Query : Native {
+    static constexpr uint32_t kKind = 0xd3d90000u + 6;
+    Query() { kind = kKind; }
     uint32_t type = 0;
 };
 
@@ -88,12 +100,16 @@ struct Recorded {
 };
 
 struct StateBlock : Native {
+    static constexpr uint32_t kKind = 0xd3d90000u + 7;
+    StateBlock() { kind = kKind; }
     std::vector<Recorded> calls;  // recorded blocks: replayed by Apply
 };
 
 struct Renderer;
 
 struct Device : Native {
+    static constexpr uint32_t kKind = 0xd3d90000u + 8;
+    Device() { kind = kKind; }
     StateBlock* recording = nullptr;  // between BeginStateBlock and EndStateBlock
     uint32_t hwnd = 0, behavior = 0;
     uint32_t pp[14] = {};  // D3DPRESENT_PARAMETERS

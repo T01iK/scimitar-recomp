@@ -1,5 +1,7 @@
 // Keyboard and mouse state for DirectInput and USER32 (win32_window.h).
 #include <atomic>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <vector>
@@ -89,6 +91,14 @@ uint64_t presented_frames() { return g_presented.load(std::memory_order_relaxed)
 
 void input_frame(uint64_t frame) {
     g_presented.store(frame, std::memory_order_relaxed);
+    // SCIMITAR_FPS_LOG=path: "seconds frame" every 300 frames, for timing runs.
+    static FILE* fps_log = std::getenv("SCIMITAR_FPS_LOG") ? std::fopen(std::getenv("SCIMITAR_FPS_LOG"), "w") : nullptr;
+    if (fps_log && frame % 300 == 0) {
+        static const auto t0 = std::chrono::steady_clock::now();
+        std::fprintf(fps_log, "%.3f %llu\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
+                     (unsigned long long)frame);
+        std::fflush(fps_log);
+    }
     struct Press {
         uint64_t frame, hold;
         unsigned short key;

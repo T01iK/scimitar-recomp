@@ -76,67 +76,85 @@ void apply(Pad& p, const std::string& c, bool on) {
 
 int16_t axis(float v) { return (int16_t)std::lround(std::fmax(-1.0f, std::fmin(1.0f, v)) * 32767.0f); }
 
-// The first extended gamepad, read on the main thread (where GameController lives).
-bool controller(Pad* out) {
-    __block bool found = false;
-    __block Pad p;
+// The first extended gamepad. GameController lives on the main thread, which
+// reads it 250 times a second into a snapshot; the game's thread only copies
+// the snapshot (a round trip to the main thread per poll slowed the game).
+std::mutex g_pad_lock;
+Pad g_pad;
+bool g_pad_found = false;
+
+Class gc_class() {
     // The framework is loaded on first use (not linked: the port's build
     // stays as it is).
     static Class gc = [] {
         dlopen("/System/Library/Frameworks/GameController.framework/GameController", RTLD_LAZY);
         return NSClassFromString(@"GCController");
     }();
-    if (!gc) return false;
+    return gc;
+}
+
+// Main thread.
+void read_controller() {
+    bool found = false;
+    Pad p;
+    for (GCController* c in [gc_class() controllers]) {
+        GCExtendedGamepad* g = c.extendedGamepad;
+        if (!g) continue;
+        found = true;
+        const std::pair<GCControllerButtonInput*, uint16_t> buttons[] = {
+            {g.dpad.up, 0x1}, {g.dpad.down, 0x2}, {g.dpad.left, 0x4}, {g.dpad.right, 0x8},
+            {g.buttonMenu, 0x10}, {g.buttonOptions, 0x20}, {g.leftThumbstickButton, 0x40},
+            {g.rightThumbstickButton, 0x80}, {g.leftShoulder, 0x100}, {g.rightShoulder, 0x200},
+            {g.buttonA, 0x1000}, {g.buttonB, 0x2000}, {g.buttonX, 0x4000}, {g.buttonY, 0x8000}};
+        for (const auto& [b, bit] : buttons)
+            if (b.pressed) p.buttons |= bit;
+        p.lt = (uint8_t)std::lround(g.leftTrigger.value * 255.0f);
+        p.rt = (uint8_t)std::lround(g.rightTrigger.value * 255.0f);
+        p.lx = axis(g.leftThumbstick.xAxis.value), p.ly = axis(g.leftThumbstick.yAxis.value);
+        p.rx = axis(g.rightThumbstick.xAxis.value), p.ry = axis(g.rightThumbstick.yAxis.value);
+        break;
+    }
+    std::lock_guard<std::mutex> l(g_pad_lock);
+    g_pad = p, g_pad_found = found;
+}
+
+void on_main_sync(void (^block)(void)) {
+    if ([NSThread isMainThread]) block();
+    else dispatch_sync(dispatch_get_main_queue(), block);
+}
+
+bool controller(Pad* out) {
+    if (!gc_class()) return false;
     // Controllers already connected appear a moment after launch, and the game
     // looks for pads once at startup (DirectInput's EnumDevices): the first
     // look waits up to half a second for one, as the Mac ports' shells do.
     static std::once_flag first;
     std::call_once(first, [] {
-        void (^monitor)(void) = ^{
-            if ([gc respondsToSelector:@selector(setShouldMonitorBackgroundEvents:)])
-                [gc setShouldMonitorBackgroundEvents:YES];  // read it when the window is not focused
-        };
-        if ([NSThread isMainThread]) monitor();
-        else dispatch_sync(dispatch_get_main_queue(), monitor);
-        auto any = [] {
-            __block bool has = false;
-            void (^look)(void) = ^{
-                for (GCController* c in [gc controllers]) has = has || c.extendedGamepad != nil;
-            };
-            if ([NSThread isMainThread]) look();
-            else dispatch_sync(dispatch_get_main_queue(), look);
-            return has;
-        };
+        on_main_sync(^{
+            if ([gc_class() respondsToSelector:@selector(setShouldMonitorBackgroundEvents:)])
+                [gc_class() setShouldMonitorBackgroundEvents:YES];  // read it when the window is not focused
+        });
         const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-        while (!any() && std::chrono::steady_clock::now() < until) {
+        for (;;) {
+            on_main_sync(^{ read_controller(); });
+            {
+                std::lock_guard<std::mutex> l(g_pad_lock);
+                if (g_pad_found) break;
+            }
+            if (std::chrono::steady_clock::now() >= until) break;
             if ([NSThread isMainThread]) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
             else std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
-        trace("game controller: %s", any() ? "found" : "none");
+        static dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 0), NSEC_PER_SEC / 250, NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(timer, ^{ read_controller(); });
+        dispatch_resume(timer);
+        std::lock_guard<std::mutex> l(g_pad_lock);
+        trace("game controller: %s", g_pad_found ? "found" : "none");
     });
-    void (^read)(void) = ^{
-        for (GCController* c in [gc controllers]) {
-            GCExtendedGamepad* g = c.extendedGamepad;
-            if (!g) continue;
-            found = true;
-            const std::pair<GCControllerButtonInput*, uint16_t> buttons[] = {
-                {g.dpad.up, 0x1}, {g.dpad.down, 0x2}, {g.dpad.left, 0x4}, {g.dpad.right, 0x8},
-                {g.buttonMenu, 0x10}, {g.buttonOptions, 0x20}, {g.leftThumbstickButton, 0x40},
-                {g.rightThumbstickButton, 0x80}, {g.leftShoulder, 0x100}, {g.rightShoulder, 0x200},
-                {g.buttonA, 0x1000}, {g.buttonB, 0x2000}, {g.buttonX, 0x4000}, {g.buttonY, 0x8000}};
-            for (const auto& [b, bit] : buttons)
-                if (b.pressed) p.buttons |= bit;
-            p.lt = (uint8_t)std::lround(g.leftTrigger.value * 255.0f);
-            p.rt = (uint8_t)std::lround(g.rightTrigger.value * 255.0f);
-            p.lx = axis(g.leftThumbstick.xAxis.value), p.ly = axis(g.leftThumbstick.yAxis.value);
-            p.rx = axis(g.rightThumbstick.xAxis.value), p.ry = axis(g.rightThumbstick.yAxis.value);
-            break;
-        }
-    };
-    if ([NSThread isMainThread]) read();
-    else dispatch_sync(dispatch_get_main_queue(), read);
-    *out = p;
-    return found;
+    std::lock_guard<std::mutex> l(g_pad_lock);
+    *out = g_pad;
+    return g_pad_found;
 }
 
 }  // namespace

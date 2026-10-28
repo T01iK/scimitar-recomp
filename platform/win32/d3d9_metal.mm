@@ -358,6 +358,7 @@ struct Compiled {
     arb::Program fragment;                    // fragment programs: the MSL
     std::map<uint32_t, arb::Program> vertex;  // vertex programs: by extra varyings | attribute kinds
     std::map<int, int> bools;                 // bool register -> float register used for it
+    std::vector<int8_t> bool_of;              // float register -> its bool register, or -1 (built on first draw)
 };
 
 std::unordered_map<std::string, id<MTLLibrary>> g_libraries;
@@ -1062,8 +1063,17 @@ bool prepare(Device* d, const Streams& st, id<MTLRenderCommandEncoder> enc) {
     }
     [enc setScissorRect:sc];
     // Constants.
-    auto fill = [&](const arb::Program& p, const std::vector<float>& consts, const uint32_t* bools,
-                    const std::map<int, int>& bool_regs, std::vector<float>* out) {
+    // A program's parameters from the constants (bool registers read as 0 or
+    // 1 from the float registers that stand for them).
+    auto fill = [&](const arb::Program& p, const std::vector<float>& consts, const uint32_t* bools, Compiled* cc,
+                    std::vector<float>* out) {
+        if (cc->bool_of.empty()) {
+            int top = 0;
+            for (const auto& [b, f] : cc->bools) top = std::max(top, f + 1);
+            cc->bool_of.assign(top + 1, -1);
+            for (const auto& [b, f] : cc->bools) cc->bool_of[f] = (int8_t)b;
+        }
+        const std::vector<int8_t>& bool_of = cc->bool_of;
         out->resize(4 * std::max<size_t>(1, p.params.size()));
         for (size_t k = 0; k < p.params.size(); k++) {
             const arb::ParamRef& ref = p.params[k];
@@ -1073,13 +1083,8 @@ bool prepare(Device* d, const Streams& st, id<MTLRenderCommandEncoder> enc) {
                 continue;
             }
             const int reg = ref.index;
-            bool is_bool = false;
-            for (const auto& [b, f] : bool_regs)
-                if (f == reg) {
-                    v[0] = v[1] = v[2] = v[3] = bools[b] ? 1.0f : 0.0f;
-                    is_bool = true;
-                }
-            if (!is_bool) std::memcpy(v, (size_t)(4 * reg + 4) <= consts.size() ? &consts[4 * reg] : consts.data(), 16);
+            if ((size_t)reg < bool_of.size() && bool_of[reg] >= 0) v[0] = v[1] = v[2] = v[3] = bools[bool_of[reg]] ? 1.0f : 0.0f;
+            else std::memcpy(v, (size_t)(4 * reg + 4) <= consts.size() ? &consts[4 * reg] : consts.data(), 16);
         }
     };
     // SCIMITAR_D3D_TRACE_FRAME=N: every draw of frame N, with its shaders,
@@ -1108,9 +1113,9 @@ bool prepare(Device* d, const Streams& st, id<MTLRenderCommandEncoder> enc) {
     const float hp[2] = {1.0f / std::max(vw, 1u), 1.0f / std::max(vh, 1u)};
     [enc setVertexBytes:hp length:sizeof hp atIndex:29];
     std::vector<float> P;
-    fill(pv, d->vs_const, d->vs_bool, cv->bools, &P);
+    fill(pv, d->vs_const, d->vs_bool, cv, &P);
     if (!pv.params.empty()) [enc setVertexBytes:P.data() length:P.size() * 4 atIndex:0];
-    fill(cp->fragment, d->ps_const, d->ps_bool, cp->bools, &P);
+    fill(cp->fragment, d->ps_const, d->ps_bool, cp, &P);
     if (!cp->fragment.params.empty()) [enc setFragmentBytes:P.data() length:P.size() * 4 atIndex:0];
     struct {
         float alpha_ref;
