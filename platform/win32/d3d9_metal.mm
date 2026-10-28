@@ -13,18 +13,27 @@
 // the guest copy the game locks when it is dirty. Render targets and depth
 // are Metal-only (the guest copy is filled by GetRenderTargetData).
 //
-// One command buffer per frame, waited for at Present: draws never race the
-// game's writes to the buffers they read.
+// The game thread records each frame as compact commands (everything that
+// reads device state or guest memory happens there: pipelines, state
+// objects, texture uploads, constants, DrawPrimitiveUP data); a render thread
+// encodes them into one Metal command buffer per frame and commits it, while
+// the game builds the next frame, as a Windows driver does. One frame is in
+// flight: at Present the game waits for the frame before, so draws never race
+// the game's writes to the buffers they read.
 //
 // SCIMITAR_SCREENSHOT=dir saves the back buffer as PPM every
 // SCIMITAR_SCREENSHOT_EVERY frames (default 300), from frame
 // SCIMITAR_SCREENSHOT_FROM on, at most SCIMITAR_SCREENSHOT_COUNT of them.
 #include <sys/stat.h>
 
+#include <array>
+#include <condition_variable>
 #include <cstdio>
+#include <deque>
 #include <functional>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 
 #include "d3d9_internal.h"
@@ -579,9 +588,57 @@ struct PipelineKeyHash {
     }
 };
 
+// ---- recorded commands ----
+
+enum class Op : uint8_t {
+    BeginPass, EndPass, Pipeline, DepthStencil, StencilRef, Cull, Fill, DepthBias, BlendColor, Viewport, Scissor,
+    VertexBytes, FragmentBytes, VertexBuffer, FragmentTexture, FragmentSampler, Draw, DrawIndexed, Run,
+};
+
+struct Cmd {
+    Op op;
+    uint8_t index = 0;
+    id obj = nil;  // pass descriptor, pipeline, depth state, buffer, texture or sampler
+    uint64_t u[6] = {};
+};
+
+// Commands from the game thread to the render thread: a frame, or the part
+// of one before a read-back.
+struct Batch {
+    std::vector<Cmd> cmds;
+    std::vector<uint8_t> bytes;  // setVertexBytes/setFragmentBytes data
+    std::vector<std::function<void(id<MTLCommandBuffer>)>> runs;  // copies, present, read-back
+    bool commit = false;
+    uint64_t seq = 0;
+    void clear() {
+        cmds.clear();
+        bytes.clear();
+        runs.clear();
+        commit = false;
+    }
+};
+
+// What the current pass has set, so repeated settings are not recorded.
+struct PassState {
+    const void* obj[80] = {};
+    uint64_t val[80] = {};
+    bool set[80] = {};
+};
+enum Slot { kPipeline, kDepthState, kStencilRef, kCull, kFill, kBias, kBlend, kViewport, kScissor, kVertexBuffer = 10,
+            kTexture = 41, kSampler = 57 };
+
 struct Renderer {
-    id<MTLCommandBuffer> cmd = nil;
-    id<MTLRenderCommandEncoder> enc = nil;
+    // Game thread: the frame being recorded.
+    Batch* batch = nullptr;
+    bool in_pass = false;
+    PassState ps;
+    uint64_t seq = 0, prev_frame_seq = 0;
+    // The render thread's side and the hand-over.
+    std::mutex lock;
+    std::condition_variable cv;
+    std::deque<Batch*> queue, pool;
+    uint64_t completed = 0;  // the last batch whose command buffer the GPU finished
+    id<MTLCommandBuffer> rt_cmd = nil;
     View colors[4], depth;
     bool has_depth = false, has_stencil = false;
     MTLPixelFormat color_formats[4] = {}, depth_format = MTLPixelFormatInvalid;
@@ -597,7 +654,6 @@ struct Renderer {
     id<MTLBuffer> upload = nil;        // DrawPrimitiveUP data, this frame's of uploads[2]
     id<MTLBuffer> uploads[2] = {};
     uint32_t upload_used = 0;
-    id<MTLCommandBuffer> in_flight = nil;  // the previous frame, which the GPU may still run
     id<MTLTexture> backbuffer_tex = nil;
     uint64_t skipped = 0;
     // Textures the next draw samples while drawing into them: copies to read.
@@ -612,15 +668,147 @@ namespace {
 
 constexpr uint32_t kUploadSize = 32u << 20;
 
-void end_pass(Renderer* r) {
-    if (r->enc) [r->enc endEncoding];
-    r->enc = nil;
+// ---- recording (game thread) ----
+
+Cmd& record(Renderer* r, Op op, uint8_t index = 0) {
+    Cmd& c = r->batch->cmds.emplace_back();
+    c.op = op, c.index = index;
+    return c;
 }
 
-id<MTLCommandBuffer> command_buffer(Device* d) {
-    Renderer* r = d->renderer;
-    if (!r->cmd) r->cmd = [d->queue commandBuffer];
-    return r->cmd;
+// A setting the pass may already have: recorded only when it changes.
+bool changed(Renderer* r, int slot, const void* obj, uint64_t val) {
+    PassState& p = r->ps;
+    if (p.set[slot] && p.obj[slot] == obj && p.val[slot] == val) return false;
+    p.set[slot] = true, p.obj[slot] = obj, p.val[slot] = val;
+    return true;
+}
+
+uint64_t bits_of(const void* p, size_t n) {  // a short value's bytes as a key (n <= 8) or their hash
+    uint64_t h = 0;
+    if (n <= 8) return std::memcpy(&h, p, n), h;
+    h = 1469598103934665603ull;
+    for (size_t k = 0; k < n; k++) h = (h ^ ((const uint8_t*)p)[k]) * 1099511628211ull;
+    return h;
+}
+
+void record_bytes(Renderer* r, Op op, uint8_t index, const void* data, size_t n) {
+    std::vector<uint8_t>& b = r->batch->bytes;
+    const size_t off = (b.size() + 15) & ~(size_t)15;
+    b.resize(off + n);
+    std::memcpy(b.data() + off, data, n);
+    Cmd& c = record(r, op, index);
+    c.u[0] = off, c.u[1] = n;
+}
+
+// Work done on the render thread's command buffer, outside a pass.
+void record_run(Renderer* r, std::function<void(id<MTLCommandBuffer>)> f) {
+    r->batch->runs.push_back(std::move(f));
+    record(r, Op::Run).u[0] = r->batch->runs.size() - 1;
+}
+
+void end_pass(Renderer* r) {
+    if (r->in_pass) record(r, Op::EndPass);
+    r->in_pass = false;
+}
+
+// Hands the recorded commands to the render thread; with `commit`, its
+// command buffer is committed after them. Returns the batch's number.
+uint64_t submit(Renderer* r, bool commit) {
+    end_pass(r);
+    Batch* b = r->batch;
+    b->commit = commit;
+    b->seq = ++r->seq;
+    std::unique_lock<std::mutex> l(r->lock);
+    r->queue.push_back(b);
+    if (!r->pool.empty()) {
+        r->batch = r->pool.front();
+        r->pool.pop_front();
+    } else {
+        r->batch = new Batch;
+    }
+    r->cv.notify_all();
+    return b->seq;
+}
+
+// Waits until the GPU has finished the command buffer committed with batch `seq`.
+void wait_completed(Renderer* r, uint64_t seq) {
+    std::unique_lock<std::mutex> l(r->lock);
+    r->cv.wait(l, [&] { return r->completed >= seq; });
+}
+
+// ---- encoding (render thread) ----
+
+void encode(Renderer* r, id<MTLCommandQueue> queue, Batch& b) {
+    if (!r->rt_cmd) r->rt_cmd = [queue commandBuffer];
+    id<MTLCommandBuffer> cb = r->rt_cmd;
+    id<MTLRenderCommandEncoder> enc = nil;
+    auto f = [](const Cmd& c, int k) { float v; uint32_t w = (uint32_t)c.u[k]; std::memcpy(&v, &w, 4); return v; };
+    auto dbl = [](const Cmd& c, int k) { double v; std::memcpy(&v, &c.u[k], 8); return v; };
+    for (const Cmd& c : b.cmds) {
+        switch (c.op) {
+        case Op::BeginPass: enc = [cb renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor*)c.obj]; break;
+        case Op::EndPass: [enc endEncoding], enc = nil; break;
+        case Op::Pipeline: [enc setRenderPipelineState:(id<MTLRenderPipelineState>)c.obj]; break;
+        case Op::DepthStencil: [enc setDepthStencilState:(id<MTLDepthStencilState>)c.obj]; break;
+        case Op::StencilRef: [enc setStencilReferenceValue:(uint32_t)c.u[0]]; break;
+        case Op::Cull:
+            [enc setFrontFacingWinding:MTLWindingClockwise];
+            [enc setCullMode:(MTLCullMode)c.u[0]];
+            break;
+        case Op::Fill: [enc setTriangleFillMode:(MTLTriangleFillMode)c.u[0]]; break;
+        case Op::DepthBias: [enc setDepthBias:f(c, 0) slopeScale:f(c, 1) clamp:0]; break;
+        case Op::BlendColor: [enc setBlendColorRed:f(c, 0) green:f(c, 1) blue:f(c, 2) alpha:f(c, 3)]; break;
+        case Op::Viewport:
+            [enc setViewport:(MTLViewport){dbl(c, 0), dbl(c, 1), dbl(c, 2), dbl(c, 3), dbl(c, 4), dbl(c, 5)}];
+            break;
+        case Op::Scissor: [enc setScissorRect:(MTLScissorRect){c.u[0], c.u[1], c.u[2], c.u[3]}]; break;
+        case Op::VertexBytes: [enc setVertexBytes:b.bytes.data() + c.u[0] length:c.u[1] atIndex:c.index]; break;
+        case Op::FragmentBytes: [enc setFragmentBytes:b.bytes.data() + c.u[0] length:c.u[1] atIndex:c.index]; break;
+        case Op::VertexBuffer: [enc setVertexBuffer:(id<MTLBuffer>)c.obj offset:c.u[0] atIndex:c.index]; break;
+        case Op::FragmentTexture: [enc setFragmentTexture:(id<MTLTexture>)c.obj atIndex:c.index]; break;
+        case Op::FragmentSampler: [enc setFragmentSamplerState:(id<MTLSamplerState>)c.obj atIndex:c.index]; break;
+        case Op::Draw:
+            [enc drawPrimitives:(MTLPrimitiveType)c.u[0] vertexStart:c.u[1] vertexCount:c.u[2] instanceCount:c.u[3]];
+            break;
+        case Op::DrawIndexed:
+            [enc drawIndexedPrimitives:(MTLPrimitiveType)(c.u[0] & 0xff) indexCount:c.u[1]
+                             indexType:(MTLIndexType)(c.u[0] >> 8 & 0xff) indexBuffer:(id<MTLBuffer>)c.obj
+                     indexBufferOffset:c.u[2] instanceCount:c.u[3] baseVertex:(NSInteger)(int64_t)c.u[4] baseInstance:0];
+            break;
+        case Op::Run: b.runs[c.u[0]](cb); break;
+        }
+    }
+    if (enc) [enc endEncoding];
+    if (b.commit) {
+        const uint64_t seq = b.seq;
+        [cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+            std::lock_guard<std::mutex> l(r->lock);
+            r->completed = std::max(r->completed, seq);
+            r->cv.notify_all();
+        }];
+        [cb commit];
+        r->rt_cmd = nil;
+    }
+}
+
+void render_thread(Renderer* r, id<MTLCommandQueue> queue) {
+    pthread_setname_np("d3d9 render");
+    for (;;) {
+        Batch* b;
+        {
+            std::unique_lock<std::mutex> l(r->lock);
+            r->cv.wait(l, [&] { return !r->queue.empty(); });
+            b = r->queue.front();
+            r->queue.pop_front();
+        }
+        @autoreleasepool {
+            encode(r, queue, *b);
+        }
+        b->clear();
+        std::lock_guard<std::mutex> l(r->lock);
+        r->pool.push_back(b);
+    }
 }
 
 // The render targets the device has set now.
@@ -631,7 +819,7 @@ void current_targets(Device* d, View colors[4], View* depth) {
 
 // Starts (or keeps) the pass for the current targets, with a pending clear
 // applied as its load action.
-id<MTLRenderCommandEncoder> pass(Device* d) {
+bool pass(Device* d) {
     Renderer* r = d->renderer;
     View colors[4], depth;
     current_targets(d, colors, &depth);
@@ -640,9 +828,9 @@ id<MTLRenderCommandEncoder> pass(Device* d) {
         (depth.tex.width != std::max<NSUInteger>(1, colors[0].tex.width >> colors[0].level) ||
          depth.tex.height != std::max<NSUInteger>(1, colors[0].tex.height >> colors[0].level)))
         depth = View{};
-    bool same = r->enc != nil && depth == r->depth;
+    bool same = r->in_pass && depth == r->depth;
     for (int k = 0; k < 4; k++) same = same && colors[k] == r->colors[k];
-    if (same && !r->pending_clear) return r->enc;
+    if (same && !r->pending_clear) return true;
     end_pass(r);
     MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
     for (int k = 0; k < 4; k++) {
@@ -680,14 +868,16 @@ id<MTLRenderCommandEncoder> pass(Device* d) {
             rp.stencilAttachment.clearStencil = r->clear_stencil;
         }
     }
-    if (!colors[0].tex && !depth.tex) return nil;
+    if (!colors[0].tex && !depth.tex) return false;
     if (!colors[0].tex) {
         rp.renderTargetWidth = depth.tex.width;
         rp.renderTargetHeight = depth.tex.height;
     }
     r->pending_clear = false;
-    r->enc = [command_buffer(d) renderCommandEncoderWithDescriptor:rp];
-    return r->enc;
+    record(r, Op::BeginPass).obj = rp;
+    r->in_pass = true;
+    r->ps = PassState{};
+    return true;
 }
 
 // A scaled, format-converting copy as a draw: texels (sx, sy, sw, sh) of
@@ -712,12 +902,16 @@ fragment float4 blit_fs(V in [[stage_in]], texture2d<float> tex [[texture(0)]], 
 }
 )";
 
-bool draw_scaled(Device* d, id<MTLCommandBuffer> cb, const View& a, NSUInteger sx, NSUInteger sy, NSUInteger sw,
-                 NSUInteger sh, id<MTLTexture> dst, uint32_t dst_level, uint32_t dst_slice, NSUInteger dx,
-                 NSUInteger dy, NSUInteger dw, NSUInteger dh, bool linear) {
+// Records the copy (the pipeline and sampler are made here, on the game
+// thread; the render thread encodes the pass). `dst` nil: the drawable of
+// the frame being presented, in the layer's pixel format.
+bool draw_scaled(Device* d, const View& a, NSUInteger sx, NSUInteger sy, NSUInteger sw, NSUInteger sh,
+                 id<MTLTexture> dst, MTLPixelFormat dst_format, uint32_t dst_level, uint32_t dst_slice, NSUInteger dx,
+                 NSUInteger dy, NSUInteger dw, NSUInteger dh, bool linear,
+                 std::function<id<MTLTexture>()> target = nullptr) {
     Renderer* r = d->renderer;
-    if (a.tex.textureType != MTLTextureType2D || !(dst.usage & MTLTextureUsageRenderTarget)) return false;
-    const MTLPixelFormat pf = dst.pixelFormat;
+    if (a.tex.textureType != MTLTextureType2D || (dst && !(dst.usage & MTLTextureUsageRenderTarget))) return false;
+    const MTLPixelFormat pf = dst ? dst.pixelFormat : dst_format;
     if (pf == MTLPixelFormatDepth32Float || pf == MTLPixelFormatDepth32Float_Stencil8 ||
         a.tex.pixelFormat == MTLPixelFormatDepth32Float || a.tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8)
         return false;
@@ -739,23 +933,32 @@ bool draw_scaled(Device* d, id<MTLCommandBuffer> cb, const View& a, NSUInteger s
         smp = [d->mtl newSamplerStateWithDescriptor:sd];
     }
     const double W = std::max<NSUInteger>(1, a.tex.width >> a.level), H = std::max<NSUInteger>(1, a.tex.height >> a.level);
-    const float src[4] = {(float)(sx / W), (float)(sy / H), (float)(sw / W), (float)(sh / H)};
-    const float opt[2] = {(float)a.level, a.no_alpha ? 1.0f : 0.0f};
-    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    rp.colorAttachments[0].texture = dst;
-    rp.colorAttachments[0].level = dst_level;
-    rp.colorAttachments[0].slice = dst_slice;
-    rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
-    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-    [enc setRenderPipelineState:ps];
-    [enc setViewport:(MTLViewport){(double)dx, (double)dy, (double)dw, (double)dh, 0, 1}];
-    [enc setVertexBytes:src length:sizeof src atIndex:0];
-    [enc setFragmentBytes:opt length:sizeof opt atIndex:0];
-    [enc setFragmentTexture:a.tex atIndex:0];
-    [enc setFragmentSamplerState:smp atIndex:0];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-    [enc endEncoding];
+    const std::array<float, 4> src = {(float)(sx / W), (float)(sy / H), (float)(sw / W), (float)(sh / H)};
+    const std::array<float, 2> opt = {(float)a.level, a.no_alpha ? 1.0f : 0.0f};
+    id<MTLRenderPipelineState> pso = ps;
+    id<MTLSamplerState> sampler = smp;
+    id<MTLTexture> from = a.tex;
+    end_pass(r);
+    record_run(r, [=](id<MTLCommandBuffer> cb) {
+        id<MTLTexture> to = dst ? dst : target();
+        if (!to) return;
+        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = to;
+        rp.colorAttachments[0].level = dst_level;
+        rp.colorAttachments[0].slice = dst_slice;
+        rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        const NSUInteger w = dst ? dw : to.width, h = dst ? dh : to.height;
+        id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+        [enc setRenderPipelineState:pso];
+        [enc setViewport:(MTLViewport){(double)dx, (double)dy, (double)w, (double)h, 0, 1}];
+        [enc setVertexBytes:src.data() length:sizeof(float) * 4 atIndex:0];
+        [enc setFragmentBytes:opt.data() length:sizeof(float) * 2 atIndex:0];
+        [enc setFragmentTexture:from atIndex:0];
+        [enc setFragmentSamplerState:sampler atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+        [enc endEncoding];
+    });
     return true;
 }
 
@@ -862,8 +1065,8 @@ id<MTLDepthStencilState> depth_state_of(Device* d) {
     return s;
 }
 
-// Everything a draw needs set on the encoder; false when it cannot be drawn.
-bool prepare(Device* d, const Streams& st, id<MTLRenderCommandEncoder> enc) {
+// Records everything a draw needs set on the encoder; false when it cannot be drawn.
+bool prepare(Device* d, const Streams& st) {
     Renderer* r = d->renderer;
     Shader* vs = as<Shader>(d->vs);
     Shader* ps = as<Shader>(d->ps);
@@ -1030,19 +1233,31 @@ bool prepare(Device* d, const Streams& st, id<MTLRenderCommandEncoder> enc) {
         r->pipelines[key] = pso;
     }
     if (!pso) return false;
-    [enc setRenderPipelineState:pso];
-    [enc setDepthStencilState:depth_state_of(d)];
-    [enc setStencilReferenceValue:rs[57] & 0xff];
-    [enc setFrontFacingWinding:MTLWindingClockwise];
-    [enc setCullMode:rs[22] == 2 ? MTLCullModeFront : rs[22] == 3 ? MTLCullModeBack : MTLCullModeNone];
-    [enc setTriangleFillMode:rs[8] == 2 ? MTLTriangleFillModeLines : MTLTriangleFillModeFill];
+    if (changed(r, kPipeline, (__bridge const void*)pso, 0)) record(r, Op::Pipeline).obj = pso;
+    id<MTLDepthStencilState> dss = depth_state_of(d);
+    if (changed(r, kDepthState, (__bridge const void*)dss, 0)) record(r, Op::DepthStencil).obj = dss;
+    if (changed(r, kStencilRef, nullptr, rs[57] & 0xff)) record(r, Op::StencilRef).u[0] = rs[57] & 0xff;
+    const uint64_t cull = rs[22] == 2 ? MTLCullModeFront : rs[22] == 3 ? MTLCullModeBack : MTLCullModeNone;
+    if (changed(r, kCull, nullptr, cull)) record(r, Op::Cull).u[0] = cull;
+    const uint64_t fillmode = rs[8] == 2 ? MTLTriangleFillModeLines : MTLTriangleFillModeFill;
+    if (changed(r, kFill, nullptr, fillmode)) record(r, Op::Fill).u[0] = fillmode;
     float bias, slope;
     std::memcpy(&bias, &rs[195], 4);
     std::memcpy(&slope, &rs[175], 4);
-    [enc setDepthBias:bias * 16777216.0f slopeScale:slope clamp:0];
+    bias *= 16777216.0f;
+    uint32_t bw, sw;
+    std::memcpy(&bw, &bias, 4), std::memcpy(&sw, &slope, 4);
+    if (changed(r, kBias, nullptr, (uint64_t)bw << 32 | sw)) {
+        Cmd& c = record(r, Op::DepthBias);
+        c.u[0] = bw, c.u[1] = sw;
+    }
     const uint32_t bf = rs[193];
-    [enc setBlendColorRed:(bf >> 16 & 0xff) / 255.0f green:(bf >> 8 & 0xff) / 255.0f blue:(bf & 0xff) / 255.0f
-                    alpha:(bf >> 24) / 255.0f];
+    if (changed(r, kBlend, nullptr, bf)) {
+        const float rgba[4] = {(bf >> 16 & 0xff) / 255.0f, (bf >> 8 & 0xff) / 255.0f, (bf & 0xff) / 255.0f,
+                               (bf >> 24) / 255.0f};
+        Cmd& c = record(r, Op::BlendColor);
+        for (int k = 0; k < 4; k++) std::memcpy(&c.u[k], &rgba[k], 4);
+    }
     // Viewport and scissor, within the target.
     const NSUInteger tw = r->colors[0].tex ? std::max<NSUInteger>(1, r->colors[0].tex.width >> r->colors[0].level)
                                            : r->depth.tex.width;
@@ -1053,7 +1268,10 @@ bool prepare(Device* d, const Streams& st, id<MTLRenderCommandEncoder> enc) {
     std::memcpy(&maxz, &d->viewport[5], 4);
     const uint32_t vx = std::min<uint32_t>(d->viewport[0], (uint32_t)tw - 1), vy = std::min<uint32_t>(d->viewport[1], (uint32_t)th - 1);
     const uint32_t vw = std::min<uint32_t>(d->viewport[2], (uint32_t)tw - vx), vh = std::min<uint32_t>(d->viewport[3], (uint32_t)th - vy);
-    [enc setViewport:(MTLViewport){(double)vx, (double)vy, (double)std::max(vw, 1u), (double)std::max(vh, 1u), minz, maxz}];
+    {
+        const double vp[6] = {(double)vx, (double)vy, (double)std::max(vw, 1u), (double)std::max(vh, 1u), minz, maxz};
+        if (changed(r, kViewport, nullptr, bits_of(vp, sizeof vp))) std::memcpy(record(r, Op::Viewport).u, vp, sizeof vp);
+    }
     MTLScissorRect sc = {0, 0, tw, th};
     if (rs[174]) {
         const int32_t x0 = std::max<int32_t>(0, (int32_t)d->scissor[0]), y0 = std::max<int32_t>(0, (int32_t)d->scissor[1]);
@@ -1063,7 +1281,10 @@ bool prepare(Device* d, const Streams& st, id<MTLRenderCommandEncoder> enc) {
         sc.width = std::min<NSUInteger>(sc.width, tw - sc.x);
         sc.height = std::min<NSUInteger>(sc.height, th - sc.y);
     }
-    [enc setScissorRect:sc];
+    {
+        const uint64_t scv[4] = {sc.x, sc.y, sc.width, sc.height};
+        if (changed(r, kScissor, nullptr, bits_of(scv, sizeof scv))) std::memcpy(record(r, Op::Scissor).u, scv, sizeof scv);
+    }
     // Constants.
     // A program's parameters from the constants (bool registers read as 0 or
     // 1 from the float registers that stand for them).
@@ -1113,26 +1334,31 @@ bool prepare(Device* d, const Streams& st, id<MTLRenderCommandEncoder> enc) {
         }
     }
     const float hp[2] = {1.0f / std::max(vw, 1u), 1.0f / std::max(vh, 1u)};
-    [enc setVertexBytes:hp length:sizeof hp atIndex:29];
-    std::vector<float> P;
+    record_bytes(r, Op::VertexBytes, 29, hp, sizeof hp);
+    static thread_local std::vector<float> P;
     fill(pv, d->vs_const, d->vs_bool, cv, &P);
-    if (!pv.params.empty()) [enc setVertexBytes:P.data() length:P.size() * 4 atIndex:0];
+    if (!pv.params.empty()) record_bytes(r, Op::VertexBytes, 0, P.data(), P.size() * 4);
     fill(cp->fragment, d->ps_const, d->ps_bool, cp, &P);
-    if (!cp->fragment.params.empty()) [enc setFragmentBytes:P.data() length:P.size() * 4 atIndex:0];
+    if (!cp->fragment.params.empty()) record_bytes(r, Op::FragmentBytes, 0, P.data(), P.size() * 4);
     struct {
         float alpha_ref;
         float lod_bias[16];
     } fx{};
     fx.alpha_ref = (rs[24] & 0xff) / 255.0f;
     for (int u = 0; u < 16; u++) std::memcpy(&fx.lod_bias[u], &d->sampler_state[u][8], 4);
-    [enc setFragmentBytes:&fx length:sizeof fx atIndex:1];
+    record_bytes(r, Op::FragmentBytes, 1, &fx, sizeof fx);
     // Streams.
+    auto vertex_buffer = [&](int index, id<MTLBuffer> buf, uint64_t offset) {
+        if (!changed(r, kVertexBuffer + index, (__bridge const void*)buf, offset)) return;
+        Cmd& c = record(r, Op::VertexBuffer, (uint8_t)index);
+        c.obj = buf, c.u[0] = offset;
+    };
     for (uint32_t s = 0; s < 16; s++)
         if (used_streams >> s & 1) {
-            if (st.buffer[s]) [enc setVertexBuffer:st.buffer[s] offset:st.offset[s] atIndex:1 + s];
-            else [enc setVertexBuffer:r->zeros offset:0 atIndex:1 + s];
+            if (st.buffer[s]) vertex_buffer(1 + s, st.buffer[s], st.offset[s]);
+            else vertex_buffer(1 + s, r->zeros, 0);
         }
-    [enc setVertexBuffer:r->zeros offset:0 atIndex:30];
+    vertex_buffer(30, r->zeros, 0);
     // Textures.
     for (int u = 0; u < 16; u++) {
         const arb::TexTarget t = cp->fragment.textures[u];
@@ -1148,8 +1374,9 @@ bool prepare(Device* d, const Streams& st, id<MTLRenderCommandEncoder> enc) {
         if (no_textures) tex = nil;
         if (!tex || (tex.textureType == MTLTextureTypeCube) != want_cube || (tex.textureType == MTLTextureType3D) != want_3d)
             tex = want_cube ? r->whitecube : want_3d ? r->white3d : r->white2d;
-        [enc setFragmentTexture:tex atIndex:u];
-        [enc setFragmentSamplerState:sampler_of(r, d->sampler_state[u]) atIndex:u];
+        if (changed(r, kTexture + u, (__bridge const void*)tex, 0)) record(r, Op::FragmentTexture, (uint8_t)u).obj = tex;
+        id<MTLSamplerState> smp = sampler_of(r, d->sampler_state[u]);
+        if (changed(r, kSampler + u, (__bridge const void*)smp, 0)) record(r, Op::FragmentSampler, (uint8_t)u).obj = smp;
     }
     return true;
 }
@@ -1172,6 +1399,18 @@ uint32_t instances(Device* d) {
     return (f >> 30) == 1 ? std::max(1u, f & 0x3fffffff) : 1;
 }
 
+void record_draw(Renderer* r, MTLPrimitiveType type, uint64_t start, uint64_t count, uint64_t instances) {
+    Cmd& c = record(r, Op::Draw);
+    c.u[0] = type, c.u[1] = start, c.u[2] = count, c.u[3] = instances;
+}
+void record_draw_indexed(Renderer* r, MTLPrimitiveType type, uint64_t count, MTLIndexType itype, id<MTLBuffer> ib,
+                         uint64_t offset, uint64_t instances, int64_t base) {
+    Cmd& c = record(r, Op::DrawIndexed);
+    c.obj = ib;
+    c.u[0] = (uint64_t)type | (uint64_t)itype << 8, c.u[1] = count, c.u[2] = offset, c.u[3] = instances;
+    c.u[4] = (uint64_t)base;
+}
+
 // Fans become lists (Metal has none): indices into the fan's vertices.
 std::vector<uint32_t> fan_indices(uint32_t prims, const std::function<uint32_t(uint32_t)>& index) {
     std::vector<uint32_t> v;
@@ -1179,6 +1418,8 @@ std::vector<uint32_t> fan_indices(uint32_t prims, const std::function<uint32_t(u
     for (uint32_t k = 0; k < prims; k++) v.push_back(index(0)), v.push_back(index(k + 1)), v.push_back(index(k + 2));
     return v;
 }
+
+void write_ppm(const std::string& path, id<MTLBuffer> out, NSUInteger w, NSUInteger h);
 
 void save_screenshot(Device* d) {
     static const char* dir = std::getenv("SCIMITAR_SCREENSHOT");
@@ -1195,19 +1436,26 @@ void save_screenshot(Device* d) {
     if (!src) return;
     const NSUInteger w = src.width, h = src.height;
     id<MTLBuffer> out = [d->mtl newBufferWithLength:w * h * 4 options:MTLResourceStorageModeShared];
-    id<MTLCommandBuffer> cb = [d->queue commandBuffer];
-    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-    [bl copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1)
-               toBuffer:out destinationOffset:0 destinationBytesPerRow:w * 4 destinationBytesPerImage:w * h * 4];
-    [bl endEncoding];
-    [cb commit];
-    [cb waitUntilCompleted];
     ::mkdir(dir, 0755);
-    char path[1024];
-    std::snprintf(path, sizeof path, "%s/frame_%06llu.ppm", dir, (unsigned long long)d->frames);
+    char name[1024];
+    std::snprintf(name, sizeof name, "%s/frame_%06llu.ppm", dir, (unsigned long long)d->frames);
+    const std::string path = name;
+    // Copied at the end of the frame; written once the GPU has finished it.
+    end_pass(r);
+    record_run(r, [=](id<MTLCommandBuffer> cb) {
+        id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+        [bl copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                 sourceSize:MTLSizeMake(w, h, 1) toBuffer:out destinationOffset:0 destinationBytesPerRow:w * 4
+          destinationBytesPerImage:w * h * 4];
+        [bl endEncoding];
+        [cb addCompletedHandler:^(id<MTLCommandBuffer>) { write_ppm(path, out, w, h); }];
+    });
+}
+
+void write_ppm(const std::string& path, id<MTLBuffer> out, NSUInteger w, NSUInteger h) {
     // At most 1280 pixels wide (every k-th pixel): screenshots are for checking.
     const NSUInteger k = (w + 1279) / 1280, ow = w / k, oh = h / k;
-    if (FILE* f = std::fopen(path, "wb")) {
+    if (FILE* f = std::fopen(path.c_str(), "wb")) {
         std::fprintf(f, "P6\n%lu %lu\n255\n", (unsigned long)ow, (unsigned long)oh);
         const uint8_t* p = (const uint8_t*)out.contents;
         std::vector<uint8_t> row(ow * 3);
@@ -1245,16 +1493,14 @@ void r_init(Device* d) {
     [r->white3d replaceRegion:MTLRegionMake3D(0, 0, 0, 1, 1, 1) mipmapLevel:0 slice:0 withBytes:white bytesPerRow:4 bytesPerImage:4];
     r->backbuffer_tex = view_of(d->backbuffer).tex;
     if (d->layer) d->layer.framebufferOnly = NO;
+    r->batch = new Batch;
+    id<MTLCommandQueue> queue = d->queue;
+    std::thread([r, queue] { render_thread(r, queue); }).detach();
 }
 
 void r_reset(Device* d) {
     Renderer* r = d->renderer;
-    end_pass(r);
-    if (r->cmd) {
-        [r->cmd commit];
-        [r->cmd waitUntilCompleted];
-        r->cmd = nil;
-    }
+    wait_completed(r, submit(r, true));
     r->backbuffer_tex = view_of(d->backbuffer).tex;
     if (d->layer) d->layer.drawableSize = CGSizeMake(d->pp[0], d->pp[1]);
 }
@@ -1302,11 +1548,13 @@ void resolve_feedback(Device* d) {
         const Format f = format_of(tx->format);
         if (src.pixelFormat != MTLPixelFormatDepth32Float_Stencil8) td.swizzle = f.swizzle;
         id<MTLTexture> copy = [d->mtl newTextureWithDescriptor:td];
-        id<MTLBlitCommandEncoder> bl = [command_buffer(d) blitCommandEncoder];
-        [bl copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-                 sourceSize:MTLSizeMake(src.width, src.height, 1) toTexture:copy destinationSlice:0
-           destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
-        [bl endEncoding];
+        record_run(r, [src, copy](id<MTLCommandBuffer> cb) {
+            id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+            [bl copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                     sourceSize:MTLSizeMake(src.width, src.height, 1) toTexture:copy destinationSlice:0
+               destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [bl endEncoding];
+        });
         r->feedback[tx] = copy;
         static bool said = false;
         if (!said) trace("d3d9: a draw samples its own render target: it reads a copy"), said = true;
@@ -1317,17 +1565,16 @@ void resolve_feedback(Device* d) {
 void r_draw(Device* d, uint32_t prim, uint32_t start, uint32_t prims) {
     @autoreleasepool {
         resolve_feedback(d);
-        id<MTLRenderCommandEncoder> enc = pass(d);
-        if (!enc || !prepare(d, streams_of(d), enc)) return;
+        Renderer* r = d->renderer;
+        if (!pass(d) || !prepare(d, streams_of(d))) return;
         const uint32_t n = vertex_count(prim, prims);
         if (prim == 6) {
             auto idx = fan_indices(prims, [&](uint32_t k) { return start + k; });
             const uint32_t off = upload_bytes(d, idx.data(), (uint32_t)idx.size() * 4);
-            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:idx.size() indexType:MTLIndexTypeUInt32
-                           indexBuffer:d->renderer->upload indexBufferOffset:off];
+            record_draw_indexed(r, MTLPrimitiveTypeTriangle, idx.size(), MTLIndexTypeUInt32, r->upload, off, 1, 0);
             return;
         }
-        [enc drawPrimitives:primitive(prim) vertexStart:start vertexCount:n instanceCount:instances(d)];
+        record_draw(r, primitive(prim), start, n, instances(d));
     }
 }
 
@@ -1337,8 +1584,8 @@ void r_draw_indexed(Device* d, uint32_t prim, int32_t base, uint32_t start, uint
         if (ib) ib->used = true;
         if (!ib) return;
         resolve_feedback(d);
-        id<MTLRenderCommandEncoder> enc = pass(d);
-        if (!enc || !prepare(d, streams_of(d), enc)) return;
+        Renderer* r = d->renderer;
+        if (!pass(d) || !prepare(d, streams_of(d))) return;
         const bool wide = ib->format == FMT_INDEX32;
         const uint32_t isize = wide ? 4 : 2;
         if (prim == 6) {
@@ -1347,13 +1594,11 @@ void r_draw_indexed(Device* d, uint32_t prim, int32_t base, uint32_t start, uint
                 return (wide ? ((const uint32_t*)src)[k] : ((const uint16_t*)src)[k]) + (uint32_t)base;
             });
             const uint32_t off = upload_bytes(d, idx.data(), (uint32_t)idx.size() * 4);
-            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:idx.size() indexType:MTLIndexTypeUInt32
-                           indexBuffer:d->renderer->upload indexBufferOffset:off];
+            record_draw_indexed(r, MTLPrimitiveTypeTriangle, idx.size(), MTLIndexTypeUInt32, r->upload, off, 1, 0);
             return;
         }
-        [enc drawIndexedPrimitives:primitive(prim) indexCount:vertex_count(prim, prims)
-                         indexType:wide ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16 indexBuffer:ib->mtl
-                 indexBufferOffset:ib->offset + start * isize instanceCount:instances(d) baseVertex:base baseInstance:0];
+        record_draw_indexed(r, primitive(prim), vertex_count(prim, prims), wide ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16,
+                            ib->mtl, ib->offset + start * isize, instances(d), base);
     }
 }
 
@@ -1361,20 +1606,19 @@ void r_draw_up(Device* d, uint32_t prim, uint32_t prims, uint32_t data, uint32_t
     @autoreleasepool {
         const uint32_t n = vertex_count(prim, prims);
         resolve_feedback(d);
-        id<MTLRenderCommandEncoder> enc = pass(d);
-        if (enc) {
+        Renderer* r = d->renderer;
+        if (pass(d)) {
             Streams st;
-            st.buffer[0] = d->renderer->upload;
+            st.buffer[0] = r->upload;
             st.offset[0] = upload_bytes(d, gptr(data), n * stride);
             st.stride[0] = stride;
-            if (prepare(d, st, enc)) {
+            if (prepare(d, st)) {
                 if (prim == 6) {
                     auto idx = fan_indices(prims, [](uint32_t k) { return k; });
                     const uint32_t off = upload_bytes(d, idx.data(), (uint32_t)idx.size() * 4);
-                    [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:idx.size() indexType:MTLIndexTypeUInt32
-                                   indexBuffer:d->renderer->upload indexBufferOffset:off];
+                    record_draw_indexed(r, MTLPrimitiveTypeTriangle, idx.size(), MTLIndexTypeUInt32, r->upload, off, 1, 0);
                 } else {
-                    [enc drawPrimitives:primitive(prim) vertexStart:0 vertexCount:n];
+                    record_draw(r, primitive(prim), 0, n, 1);
                 }
             }
         }
@@ -1388,13 +1632,13 @@ void r_draw_indexed_up(Device* d, uint32_t prim, uint32_t vertices, uint32_t pri
                        uint32_t index_format, uint32_t data, uint32_t stride) {
     @autoreleasepool {
         resolve_feedback(d);
-        id<MTLRenderCommandEncoder> enc = pass(d);
-        if (enc) {
+        Renderer* r = d->renderer;
+        if (pass(d)) {
             Streams st;
-            st.buffer[0] = d->renderer->upload;
+            st.buffer[0] = r->upload;
             st.offset[0] = upload_bytes(d, gptr(data), vertices * stride);
             st.stride[0] = stride;
-            if (prepare(d, st, enc)) {
+            if (prepare(d, st)) {
                 const bool wide = index_format == FMT_INDEX32;
                 const uint32_t n = vertex_count(prim, prims);
                 if (prim == 6) {
@@ -1403,13 +1647,11 @@ void r_draw_indexed_up(Device* d, uint32_t prim, uint32_t vertices, uint32_t pri
                         return wide ? ((const uint32_t*)src)[k] : (uint32_t)((const uint16_t*)src)[k];
                     });
                     const uint32_t off = upload_bytes(d, idx.data(), (uint32_t)idx.size() * 4);
-                    [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:idx.size() indexType:MTLIndexTypeUInt32
-                                   indexBuffer:d->renderer->upload indexBufferOffset:off];
+                    record_draw_indexed(r, MTLPrimitiveTypeTriangle, idx.size(), MTLIndexTypeUInt32, r->upload, off, 1, 0);
                 } else {
                     const uint32_t off = upload_bytes(d, gptr(indices), n * (wide ? 4 : 2));
-                    [enc drawIndexedPrimitives:primitive(prim) indexCount:n
-                                     indexType:wide ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16
-                                   indexBuffer:d->renderer->upload indexBufferOffset:off];
+                    record_draw_indexed(r, primitive(prim), n, wide ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16, r->upload,
+                                        off, 1, 0);
                 }
             }
         }
@@ -1423,35 +1665,53 @@ void r_present(Device* d) {
     Renderer* r = d->renderer;
     @autoreleasepool {
         end_pass(r);
-        id<MTLCommandBuffer> cb = command_buffer(d);
-        id<CAMetalDrawable> drawable = d->layer ? [d->layer nextDrawable] : nil;
-        if (drawable && r->backbuffer_tex) {
-            id<MTLTexture> bb = r->backbuffer_tex, out = drawable.texture;
-            if (bb.width == out.width && bb.height == out.height && bb.pixelFormat == out.pixelFormat) {
-                id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-                [bl copyFromTexture:bb sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-                         sourceSize:MTLSizeMake(bb.width, bb.height, 1) toTexture:out destinationSlice:0
-                   destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
-                [bl endEncoding];
+        id<MTLTexture> bb = r->backbuffer_tex;
+        CAMetalLayer* layer = d->layer;
+        if (layer && bb) {
+            // The drawable is taken on the render thread, when the frame is encoded.
+            __block id<CAMetalDrawable> drawable = nil;
+            auto next = [layer]() -> id<CAMetalDrawable> { return [layer nextDrawable]; };
+            const CGSize ds = layer.drawableSize;
+            if ((NSUInteger)ds.width == bb.width && (NSUInteger)ds.height == bb.height &&
+                layer.pixelFormat == bb.pixelFormat) {
+                record_run(r, [bb, next](id<MTLCommandBuffer> cb) {
+                    id<CAMetalDrawable> drawable = next();
+                    if (!drawable) return;
+                    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+                    [bl copyFromTexture:bb sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                             sourceSize:MTLSizeMake(bb.width, bb.height, 1) toTexture:drawable.texture destinationSlice:0
+                       destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+                    [bl endEncoding];
+                    [cb presentDrawable:drawable];
+                });
             } else {
                 // The back buffer is not the drawable's size (the game picked
                 // its own mode): scaled to fit.
+                auto slot = std::make_shared<id<CAMetalDrawable>>();
                 View v;
                 v.tex = bb;
-                draw_scaled(d, cb, v, 0, 0, bb.width, bb.height, out, 0, 0, 0, 0, out.width, out.height, true);
+                draw_scaled(d, v, 0, 0, bb.width, bb.height, nil, layer.pixelFormat, 0, 0, 0, 0, 0, 0, true,
+                            [slot, next]() -> id<MTLTexture> {
+                                *slot = next();
+                                return (*slot).texture;
+                            });
+                record_run(r, [slot](id<MTLCommandBuffer> cb) {
+                    if (*slot) [cb presentDrawable:*slot];
+                    *slot = nil;
+                });
             }
-            [cb presentDrawable:drawable];
+            (void)drawable;
         }
-        [cb commit];
-        // One frame in flight: the GPU runs this frame while the game builds
-        // the next; the previous one must be done before its memory is reused.
-        if (r->in_flight) [r->in_flight waitUntilCompleted];
-        r->in_flight = cb;
-        r->cmd = nil;
+        save_screenshot(d);
+        const uint64_t seq = submit(r, true);
+        // One frame in flight: the render thread encodes this frame and the
+        // GPU runs it while the game builds the next; the frame before must
+        // be done before its memory is reused.
+        wait_completed(r, r->prev_frame_seq);
+        r->prev_frame_seq = seq;
         r->upload = r->uploads[d->frames & 1];
         r->upload_used = 0;
         recycle_retired();
-        save_screenshot(d);
         input_frame(d->frames);
         pad_frame(d->frames);
         if (tracing() && (d->frames < 5 || d->frames % 300 == 0))
@@ -1492,16 +1752,18 @@ void r_stretch_rect(Device* d, uint32_t src, uint32_t src_rect, uint32_t dst, ui
                          (unsigned long)dh, dst == d->backbuffer ? " (back buffer)" : "");
         // The same size and format: a copy, exact (depth and stencil too).
         if (sw == dw && sh == dh && a.tex.pixelFormat == b.tex.pixelFormat && !(a == b)) {
-            id<MTLBlitCommandEncoder> bl = [command_buffer(d) blitCommandEncoder];
-            [bl copyFromTexture:a.tex sourceSlice:a.slice sourceLevel:a.level sourceOrigin:MTLOriginMake(sx, sy, 0)
-                     sourceSize:MTLSizeMake(sw, sh, 1) toTexture:b.tex destinationSlice:b.slice
-               destinationLevel:b.level destinationOrigin:MTLOriginMake(dx, dy, 0)];
-            [bl endEncoding];
+            record_run(r, [a, b, sx, sy, sw, sh, dx, dy](id<MTLCommandBuffer> cb) {
+                id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+                [bl copyFromTexture:a.tex sourceSlice:a.slice sourceLevel:a.level sourceOrigin:MTLOriginMake(sx, sy, 0)
+                         sourceSize:MTLSizeMake(sw, sh, 1) toTexture:b.tex destinationSlice:b.slice
+                   destinationLevel:b.level destinationOrigin:MTLOriginMake(dx, dy, 0)];
+                [bl endEncoding];
+            });
             return;
         }
         // Scaled or converted: drawn (D3DTEXF_LINEAR and above filter).
         if (a.tex == b.tex && a.level == b.level && a.slice == b.slice) return;
-        if (!draw_scaled(d, command_buffer(d), a, sx, sy, sw, sh, b.tex, b.level, b.slice, dx, dy, dw, dh, filter >= 2)) {
+        if (!draw_scaled(d, a, sx, sy, sw, sh, b.tex, b.tex.pixelFormat, b.level, b.slice, dx, dy, dw, dh, filter >= 2)) {
             static int said = 0;
             if (said++ < 8)
                 trace("StretchRect: %lu -> %lu (%lux%lu -> %lux%lu) not done", (unsigned long)a.tex.pixelFormat,
@@ -1520,14 +1782,16 @@ void r_read_back(Device* d, uint32_t src, uint32_t dst) {
         end_pass(r);
         const NSUInteger w = std::min<NSUInteger>(b->width, a.tex.width), h = std::min<NSUInteger>(b->height, a.tex.height);
         id<MTLBuffer> out = [d->mtl newBufferWithLength:b->pitch * h options:MTLResourceStorageModeShared];
-        id<MTLBlitCommandEncoder> bl = [command_buffer(d) blitCommandEncoder];
-        [bl copyFromTexture:a.tex sourceSlice:a.slice sourceLevel:a.level sourceOrigin:MTLOriginMake(0, 0, 0)
-                 sourceSize:MTLSizeMake(w, h, 1) toBuffer:out destinationOffset:0 destinationBytesPerRow:b->pitch
-          destinationBytesPerImage:b->pitch * h];
-        [bl endEncoding];
-        [r->cmd commit];
-        [r->cmd waitUntilCompleted];
-        r->cmd = nil;
+        const uint32_t pitch = b->pitch;
+        record_run(r, [a, out, w, h, pitch](id<MTLCommandBuffer> cb) {
+            id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+            [bl copyFromTexture:a.tex sourceSlice:a.slice sourceLevel:a.level sourceOrigin:MTLOriginMake(0, 0, 0)
+                     sourceSize:MTLSizeMake(w, h, 1) toBuffer:out destinationOffset:0 destinationBytesPerRow:pitch
+              destinationBytesPerImage:pitch * h];
+            [bl endEncoding];
+        });
+        // Everything recorded so far, this copy last, done on the GPU.
+        wait_completed(r, submit(r, true));
         std::memcpy(gptr(b->data), out.contents, b->pitch * h);
     }
 }
