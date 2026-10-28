@@ -58,7 +58,7 @@ int main(int argc, char** argv) {
     if (!image.image->is_pe()) fatal("%s is not a Windows executable", exe.c_str());
     std::vector<std::string> args{exe};
     for (int k = first_option; k < argc; k++) args.push_back(argv[k]);
-    win32::load_process(mem, *image.image, exe, args);
+    win32::load_process(mem, *image.image, exe, args, "acr");
     if (chdir(win32::process().host_dir.c_str()) != 0)
         fatal("cannot enter %s", win32::process().host_dir.c_str());
 
