@@ -138,6 +138,11 @@ struct Video {
     int width = 0, height = 0;
     uint32_t frames = 0, num = 1, den = 1;
     uint32_t decoded = 0;  // frame number in `frame` (1-based), 0 for none
+    // BinkRegisterFrameBuffers: the game's Y, cR, cB and A planes of its first
+    // buffer set ({address, pitch}, address 0 for none), which BinkDoFrame
+    // fills with the decoded frame.
+    uint32_t planes[4][2] = {};
+    bool registered = false;
     bool started = false, paused = false, ended = false;
     Clock::time_point start;
     Clock::duration paused_for{};
@@ -197,6 +202,22 @@ struct Video {
                         }
             }
             av_packet_unref(packet);
+        }
+    }
+
+    // Copies the current frame's planes into the registered buffers.
+    void fill_planes(GuestMemory& m) {
+        if (!registered || !decoded || !frame->data[0]) return;
+        const int cw = (width + 1) / 2, ch = (height + 1) / 2;
+        // Bink's cR is V (FFmpeg's plane 2), cB is U (plane 1).
+        const int src[4] = {0, 2, 1, 3}, pw[4] = {width, cw, cw, width}, ph[4] = {height, ch, ch, height};
+        for (int k = 0; k < 4; k++) {
+            const uint32_t dst = planes[k][0], pitch = planes[k][1];
+            if (!dst || !pitch || !frame->data[src[k]]) continue;
+            const int w = std::min<int>(pw[k], (int)pitch);
+            for (int y = 0; y < ph[k]; y++)
+                std::memcpy(m.ptr(dst + (uint32_t)y * pitch), frame->data[src[k]] + (size_t)y * frame->linesize[src[k]],
+                            (size_t)w);
         }
     }
 
@@ -369,6 +390,7 @@ void imp_BinkDoFrame(Context& c) {
     if (Video* v = video(arg32(c, 0))) {
         const uint32_t want = c.mem->read<uint32_t>(v->guest + kFrameNum);
         v->decode_to(want);
+        v->fill_planes(*c.mem);
         if (!v->started) v->started = true, v->start = Clock::now();
         c.mem->write<uint32_t>(v->guest + kLastFrameNum, v->decoded);
     }
@@ -477,6 +499,23 @@ void imp_BinkGetFrameBuffersInfo(Context& c) {
     }
     shim_return(c, 0);
 }
+// void BinkRegisterFrameBuffers(HBINK, BINKFRAMEBUFFERS*): the game's own
+// planes to decode into. BINKFRAMEBUFFERS is the header above, then the buffer
+// sets at +0x18, each four planes {Allocate, Buffer, BufferPitch} (Y, cR, cB,
+// A); only the first set is used (BinkGetFrameBuffersInfo asks for one).
+void imp_BinkRegisterFrameBuffers(Context& c) {
+    if (Video* v = video(arg32(c, 0))) {
+        const uint32_t p = arg32(c, 1);
+        for (int k = 0; k < 4; k++) {
+            v->planes[k][0] = c.mem->read<uint32_t>(p + 0x18 + 12 * k + 4);
+            v->planes[k][1] = c.mem->read<uint32_t>(p + 0x18 + 12 * k + 8);
+        }
+        v->registered = true;
+        c.mem->write<uint32_t>(p + 0x14, 0);  // FrameNum: the current frame is in set 0
+        v->fill_planes(*c.mem);
+    }
+    shim_return(c, 0);
+}
 #else
 void imp_BinkSetVolume(Context& c) { shim_return(c, 0); }
 #endif
@@ -491,7 +530,7 @@ const ImportShim kBink[] = {
     S(BinkSetMemory) S(BinkOpen) S(BinkClose) S(BinkSetVolume) S(BinkSetSoundTrack)
 #ifdef SCIMITAR_HAVE_FFMPEG
     S(BinkDoFrame) S(BinkNextFrame) S(BinkWait) S(BinkShouldSkip) S(BinkCopyToBuffer) S(BinkCopyToBufferRect)
-    S(BinkGoto) S(BinkPause) S(BinkGetFrameBuffersInfo)
+    S(BinkGoto) S(BinkPause) S(BinkGetFrameBuffersInfo) S(BinkRegisterFrameBuffers)
 #endif
 };
 #undef S

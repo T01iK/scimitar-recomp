@@ -1,0 +1,113 @@
+# Prince of Persia (2008) on this Mac: the Windows executable, recompiled
+
+Running Ubisoft Montreal's *Prince of Persia* (2008, the Scimitar engine of AC1) on
+arm64 macOS with this project's recompiler, the way AC1 and Revelations run
+([AC1_WINDOWS.md](AC1_WINDOWS.md), [ACR_WINDOWS.md](ACR_WINDOWS.md)). Started
+2026-10-28. Nothing from the game enters the repository; generated code stays in
+the build directory.
+
+## The executable and the data
+
+The source is the Windows executable inside the Mac release, which is TransGaming
+Cider (a Wine-based wrapper) around the Windows game
+([ANVIL_FAMILY.md](ANVIL_FAMILY.md)):
+`../steam_depot/Prince of Persia.app/Contents/Resources/transgaming/c_drive/Program Files/Ubisoft/Prince of Persia/Prince of Persia.exe`.
+
+| | |
+|---|---|
+| SHA-1 | `8243f4162c21054fffc329f1e48cb10dcd9acb6d`, 12,988,928 bytes |
+| Built | 2008-12-17 (PE time stamp), MSVC; PDB path `d:\dev\pc-pvlasie-pop0-mac\pop0mac\…` |
+| Layout | PE32, image base 0x400000, **no base relocations**, `.text` 0x9241ec bytes at 0x401000, `.rdata` at 0xd26000 |
+| RTTI | 383 type names, none of the engine's |
+| Imports | 287 from 19 DLLs (below) |
+
+**The data is the Russian edition's.** The 13 archives the bundle shares with the
+GOG copy are byte-identical because they are the same files: the GOG download is the
+Russian one (`goggame-1207659109.info`: `"language": "Russian"`), and in the Mac
+bundle those 13 archives and `DataPC_StreamedSoundsRus.forge` carry the GOG files'
+date (2 Dec 2008) and permissions, while the Mac release's own files (the five other
+voice packs, the executable, `Videos/eng` …) are dated 6 Feb 2009. The engine's
+localization settings in `DataPC.forge` list one supported language, Russian, and
+make it the default: whatever the registry (`HKCU\Software\Ubisoft\Prince of
+Persia\1.0\Engine\LNG_Language`) or the locale says, the game falls back to
+Russian. The text exists only in Russian (with English text the title screen's
+prompt is empty). The voices exist in six languages, so the port lets them be
+chosen: `SCIMITAR_POP_VOICES=English` (or French, German, Italian, Spanish)
+plays `DataPC_StreamedSoundsEng.forge`; `SCIMITAR_POP_TEXT` does the same for the
+text, for data that has it (`games/pop/game.cpp` replaces the engine's two
+language setters, 0x51f820 and 0x51f840).
+
+## Translation
+
+`scimitar-analyze --coverage`: 59,055 of 59,066 functions translate (2,950,692 of
+2,952,350 instructions). The 11 others are weak starts inside other instructions
+(round constants such as 0x006c0020 decoding to far jumps and segment loads).
+
+AC1's PE front end found almost all of it; three discovery fixes (in
+`recomp/src/flow.cpp`, shared with AC1) were needed at run time:
+- **Packed code after `jmp rel32` thunks.** A statically linked library (callbacks
+  registered at 0xc0ec8f) has no padding: functions follow runs of `jmp` thunks.
+  Code addresses taken by immediates right after a `jmp rel32` are now plausible
+  starts: 1,195 more functions, among them the allocator callback the game calls at
+  its first frames (0xc0ebe5).
+- **Dead bytes after a `throw`.** MSVC left a `pop %ebx` after
+  `_CxxThrowException` at 0x4bc70f, which "runs into" the next function (0x4bc710),
+  and code that runs into a weak start used to drop it. A start that is a direct
+  call's target is now kept in that case.
+- **SSE moves between a switch's compare and branch** (`cmp $4, %eax; movss …; ja`
+  at 0x87d68a): the bound was missed, the table read on into the next one, and the
+  whole function failed. `movss`, `movsd`, `movaps`, `movups`, `fld`, `fst`/`fstp`
+  are now skipped like `mov` when looking for the compare.
+
+## Imports
+
+287 from 19 DLLs. AC1's and Revelations' Windows layer (`platform/win32`) covered
+all but 44; Prince of Persia's own are in `platform/win32/pop_misc.cpp`, plus:
+
+| What | Where |
+|---|---|
+| Named mutexes (`CreateMutexA`: "Local\Prince of Persia", the second-instance check), `ReleaseMutex` | `pop_misc.cpp` |
+| The executable's resources (`FindResourceA`, `LoadResource`, `LockResource`, `SizeofResource`), read from `.rsrc` where it is loaded | `pop_misc.cpp` |
+| Wide file searches, module path and disk space (`FindFirstFileW`, `GetModuleFileNameW`, `GetDiskFreeSpaceExW`, `SHGetFolderPathW`) over the ANSI shims | `pop_misc.cpp` |
+| `D3DXGetShaderConstantTable` (d3dx9_39, as d3dx9_36's), `D3DXCreateTexture` (the device's `CreateTexture`), `D3DXFloat16To32Array` | `pop_misc.cpp` |
+| The registry: values the game writes are kept in the port's folder (`registry.txt`) and read back | `registry.cpp` (shared; AC1 and Revelations never write) |
+| `RegisterClassA`, `Get/SetWindowLongA`, `SetWindowPos`, `GetActiveWindow`, `FindWindowA`, `GetDC`, cursor and focus calls | `user32.mm` |
+| Bink: `BinkRegisterFrameBuffers` (the game decodes into its own Y, cR and cB textures and converts them in a shader), `BinkGoto`, `BinkSetMixBinVolumes` | `platform/src/bink.cpp`, `bink_win.cpp` |
+| GDI's `GetStockObject`, COMCTL32, `SysFreeString`, `VariantClear`, ANSI cookies | `pop_misc.cpp` |
+
+A shared Direct3D fix: `GetDevice` (on any resource) and `GetDirect3D` add a
+reference as Direct3D's do. The game asks a surface for its device and releases
+it, which destroyed the device right after `CreateDevice`.
+
+## Status
+
+### 2026-10-28 (evening)
+
+`build-pop/pop` (`cmake -DSCIMITAR_FULL_IMAGE=ON -DSCIMITAR_GAMES=pop`, target
+`pop`; 32 generated parts, about 2 minutes to build from scratch on 10 cores):
+the C runtime, the engine's settings, eight engine threads, DirectInput,
+`DataPC.forge`, the window (800x600, the game's default), Direct3D 9 on Metal,
+the shaders from `EKShadersPCCompress.bin`, DARE's sound on DirectSound (EAX
+absent), the archives of every level, then the **Ubisoft logo video**,
+"Ubisoft presents", and the **title screen** ("press any key", in Russian) over
+its animated menu video, hidden and muted, without a crash.
+
+## Running
+
+```bash
+cmake -S scimitar-recomp -B build-pop -DSCIMITAR_FULL_IMAGE=ON -DSCIMITAR_GAMES=pop
+cmake --build build-pop --target pop -j 10
+cd scimitar-recomp && ../build-pop/pop
+```
+
+It finds the executable in the Mac bundle next to the repository (or `$POP_EXE`,
+or a path to the `.exe` as the first argument) and runs in its folder. The game's
+own files (saves under `My Documents\Prince of Persia\Save`, the registry) go to
+`~/Library/Application Support/scimitar-recomp/pop`.
+
+Environment: `SCIMITAR_POP_VOICES`, `SCIMITAR_POP_TEXT` (above), and the Windows
+ports' `SCIMITAR_HIDDEN`, `SCIMITAR_MUTE`, `SCIMITAR_TRACE_WIN32`,
+`SCIMITAR_KEYS`, `SCIMITAR_PAD`, `SCIMITAR_SCREENSHOT` ([AC1_WINDOWS.md](AC1_WINDOWS.md)).
+The game's own switches follow on the command line (its strings name
+`language`, `mission`, `startpos`, `noconsole`, `msaa`, `shadows` and others;
+the syntax is not worked out yet: `-language English` changed nothing).

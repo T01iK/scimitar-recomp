@@ -216,11 +216,15 @@ uint32_t table_bound(const DecodedFunction& fn, uint32_t jmp_addr,
         const bool taken_ok = taken && (m == ZYDIS_MNEMONIC_JBE || m == ZYDIS_MNEMONIC_JB);
         if (!falls_ok && !taken_ok) return 0;
         const Insn* c = previous(fn, jcc.addr);
-        // MSVC schedules moves and pushes between the compare and the branch.
+        // MSVC schedules moves and pushes between the compare and the branch
+        // (SSE and x87 moves too: Prince of Persia's 0x87d68a).
         for (int k = 0; index != ZYDIS_REGISTER_NONE && k < 6 && c && c->falls_through; k++) {
             const auto cm = c->in.mnemonic;
             if (cm != ZYDIS_MNEMONIC_MOV && cm != ZYDIS_MNEMONIC_PUSH && cm != ZYDIS_MNEMONIC_LEA &&
-                cm != ZYDIS_MNEMONIC_POP && cm != ZYDIS_MNEMONIC_MOVZX && cm != ZYDIS_MNEMONIC_MOVSX)
+                cm != ZYDIS_MNEMONIC_POP && cm != ZYDIS_MNEMONIC_MOVZX && cm != ZYDIS_MNEMONIC_MOVSX &&
+                cm != ZYDIS_MNEMONIC_MOVSS && cm != ZYDIS_MNEMONIC_MOVSD && cm != ZYDIS_MNEMONIC_MOVAPS &&
+                cm != ZYDIS_MNEMONIC_MOVUPS && cm != ZYDIS_MNEMONIC_FLD && cm != ZYDIS_MNEMONIC_FSTP &&
+                cm != ZYDIS_MNEMONIC_FST)
                 break;
             if (c->in.operand_count_visible >= 1 && is_reg(c->ops[0], index) && cm != ZYDIS_MNEMONIC_PUSH) return 0;
             c = previous(fn, c->addr);
@@ -828,8 +832,10 @@ size_t discover_pe_functions(Image& image) {
         if (image.code_section(target)) reloc_targets.insert(target);
     auto plausible = [&](uint32_t a) {
         if (!relocs.empty()) return reloc_targets.count(a) != 0;
+        // Packed code (no padding) follows a `ret`, `ret n` or a `jmp rel32`
+        // thunk (Prince of Persia's 0xc0ebe5, after a run of thunks).
         return image.code_section(a) && (a % 16 == 0 || byte_at(a - 1) == 0xcc || byte_at(a - 1) == 0xc3 ||
-                                         byte_at(a - 3) == 0xc2 || thunk(a));
+                                         byte_at(a - 3) == 0xc2 || thunk(a) || (a >= 5 && thunk(a - 5)));
     };
     auto add = [&](uint32_t a, const std::string& name, bool strong) {
         if (!image.code_section(a)) return false;
@@ -926,7 +932,7 @@ size_t discover_pe_functions(Image& image) {
     for (int round = 0; round < 8; round++) {
         image.set_function_starts(starts);
         std::vector<std::pair<uint32_t, uint8_t>> insns;  // start, length (of functions kept)
-        std::set<uint32_t> jcc_targets, bad;
+        std::set<uint32_t> jcc_targets, falls_into, bad;
         for (const Function& f : image.functions()) {
             const DecodedFunction fn = decode_image_function(image, f);
             // Only strong functions are evidence against weak starts: a weak
@@ -942,7 +948,7 @@ size_t discover_pe_functions(Image& image) {
                 const uint32_t next = ia + i.in.length;
                 if (i.falls_through && fn.falls_into.count(next) && i.in.mnemonic != ZYDIS_MNEMONIC_CALL &&
                     i.in.mnemonic != ZYDIS_MNEMONIC_NOP)
-                    jcc_targets.insert(next);
+                    falls_into.insert(next);
                 if ((i.xfer == Xfer::None || i.xfer == Xfer::CondTailCall) && is_jcc(i.in.mnemonic) &&
                     i.target != f.addr)
                     jcc_targets.insert(i.target);
@@ -988,6 +994,10 @@ size_t discover_pe_functions(Image& image) {
         for (uint32_t w : weak) {
             const auto cl = callers.find(w);
             if (jcc_targets.count(w) && (cl == callers.end() || cl->second.size() < 2)) bad.insert(w);
+            // Code that runs into a direct call's target is more often dead
+            // code after a call that does not return (MSVC leaves stray bytes
+            // after `throw`, Prince of Persia's 0x4bc70f) than a false start.
+            if (falls_into.count(w) && cl == callers.end()) bad.insert(w);
             auto it = std::lower_bound(insns.begin(), insns.end(), std::make_pair(w - 15, (uint8_t)0));
             for (; it != insns.end() && it->first < w; ++it)
                 if (it->first + it->second > w) bad.insert(w);
@@ -995,8 +1005,8 @@ size_t discover_pe_functions(Image& image) {
         if (const char* dbg = std::getenv("SCIMITAR_DISCOVERY_DEBUG")) {
             const uint32_t w = (uint32_t)std::strtoul(dbg, nullptr, 16);
             if (bad.count(w))
-                std::fprintf(stderr, "discovery: %08x dropped in round %d (jcc target %d)\n", w, round,
-                             (int)jcc_targets.count(w));
+                std::fprintf(stderr, "discovery: %08x dropped in round %d (jcc target %d, run into %d)\n", w,
+                             round, (int)jcc_targets.count(w), (int)falls_into.count(w));
         }
         if (bad.empty()) break;
         for (uint32_t a : bad) {

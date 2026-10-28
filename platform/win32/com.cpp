@@ -4,6 +4,7 @@
 #include "scimitar/guest_heap.h"
 
 #include <array>
+#include <typeinfo>
 #include <atomic>
 #include <utility>
 
@@ -117,7 +118,10 @@ void Release(Context& c) {
     Native* n = native(self);
     if (!n) return ret(c, 0, 1);
     const uint32_t r = n->refs ? --n->refs : 0;
-    if (!r) destroy(self);
+    if (!r) {
+        if (tracing()) trace("Release(%08x) from %08x: destroyed (%s)", self, rd(c.esp), typeid(*n).name());
+        destroy(self);
+    }
     ret(c, r, 1);
 }
 

@@ -429,13 +429,23 @@ set(AC1_EXE "${CMAKE_SOURCE_DIR}/../windows-releases/Ubisoft Launcher/Assassin's
     CACHE FILEPATH "Local Assassin's Creed (Windows) AssassinsCreed_Dx9.exe")
 set(ACR_EXE "${CMAKE_SOURCE_DIR}/../windows-releases/Steam/Assassin's Creed Revelations/ACRSP.exe"
     CACHE FILEPATH "Local Assassin's Creed Revelations (Windows) ACRSP.exe")
+set(POP_EXE "${CMAKE_SOURCE_DIR}/../steam_depot/Prince of Persia.app/Contents/Resources/transgaming/c_drive/Program Files/Ubisoft/Prince of Persia/Prince of Persia.exe"
+    CACHE FILEPATH "Local Prince of Persia (2008, Windows, from the Mac Cider release) Prince of Persia.exe")
 set(SCIMITAR_AC1_GEN_OPT "-O1 -gline-tables-only" CACHE STRING "Optimization flags for AC1's translated code (line tables: atos names the generated line, whose comment is the guest instruction)")
 set(SCIMITAR_ACR_GEN_OPT "-O1 -gline-tables-only" CACHE STRING "Optimization flags for Revelations' translated code")
+set(SCIMITAR_POP_GEN_OPT "-O1 -gline-tables-only" CACHE STRING "Optimization flags for Prince of Persia's translated code")
 
-# scimitar_add_windows_game(ID EXE PARTS OPT MAIN): the port ID of the Windows
-# executable EXE, its code in PARTS generated files compiled with OPT, its
-# entry point in MAIN.
+# scimitar_add_windows_game(ID EXE PARTS OPT MAIN [OVERRIDES 0xADDR...]
+# [SOURCES file...]): the port ID of the Windows executable EXE, its code in
+# PARTS generated files compiled with OPT, its entry point in MAIN; functions
+# replaced by hand-written ones (scimitar::overrides::ov_sub_XXXXXXXX) and the
+# files that hold them.
 function(scimitar_add_windows_game id exe parts opt main)
+    cmake_parse_arguments(G "" "" "OVERRIDES;SOURCES" ${ARGN})
+    set(overrides)
+    foreach(fn ${G_OVERRIDES})
+        list(APPEND overrides --override ${fn})
+    endforeach()
     set(gen)
     math(EXPR last "${parts} - 1")
     foreach(k RANGE ${last})
@@ -447,7 +457,7 @@ function(scimitar_add_windows_game id exe parts opt main)
         OUTPUT ${CMAKE_BINARY_DIR}/gen/full/${id}.stamp
         BYPRODUCTS ${gen}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen/full
-        COMMAND scimitar-recomp --image "${exe}" --all --parts ${parts} --weak-imports
+        COMMAND scimitar-recomp --image "${exe}" --all --parts ${parts} --weak-imports ${overrides}
                 --out ${CMAKE_BINARY_DIR}/gen/full/${id}.cpp
         COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_BINARY_DIR}/gen/full/${id}.stamp
         DEPENDS scimitar-recomp "${exe}"
@@ -459,7 +469,7 @@ function(scimitar_add_windows_game id exe parts opt main)
     target_link_libraries(${id}_full PUBLIC scimitar_runtime)
     separate_arguments(o UNIX_COMMAND "${opt}")
     set_source_files_properties(${gen} PROPERTIES COMPILE_OPTIONS "${o}")
-    add_executable(${id} ${main})
+    add_executable(${id} ${main} ${G_SOURCES})
     target_link_libraries(${id} PRIVATE scimitar_win32 ${COCOA_FW} ${QUARTZCORE_FW}
         "LINKER:-force_load,$<TARGET_FILE:${id}_full>"
         "LINKER:-force_load,$<TARGET_FILE:scimitar_win32>")
@@ -475,6 +485,9 @@ if(SCIMITAR_FULL_IMAGE AND APPLE)
     endif()
     if("acr" IN_LIST SCIMITAR_GAMES AND EXISTS "${ACR_EXE}")
         list(APPEND SCIMITAR_WINDOWS_GAMES acr)
+    endif()
+    if("pop" IN_LIST SCIMITAR_GAMES AND EXISTS "${POP_EXE}")
+        list(APPEND SCIMITAR_WINDOWS_GAMES pop)
     endif()
 endif()
 if(SCIMITAR_WINDOWS_GAMES)
@@ -496,6 +509,12 @@ if(SCIMITAR_WINDOWS_GAMES)
     # the guest main thread on a host thread of its own (games/acr/main.cpp).
     if("acr" IN_LIST SCIMITAR_WINDOWS_GAMES)
         scimitar_add_windows_game(acr "${ACR_EXE}" 64 "${SCIMITAR_ACR_GEN_OPT}" games/acr/main.cpp)
+    endif()
+    # Prince of Persia (2008, docs/POP_WINDOWS.md): the Windows executable of
+    # the Mac (Cider) release, run like AC1.
+    if("pop" IN_LIST SCIMITAR_WINDOWS_GAMES)
+        scimitar_add_windows_game(pop "${POP_EXE}" 32 "${SCIMITAR_POP_GEN_OPT}" games/pop/main.cpp
+            OVERRIDES 0x51f820 0x51f840 SOURCES games/pop/game.cpp)
     endif()
 endif()
 

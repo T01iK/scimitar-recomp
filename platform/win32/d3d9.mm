@@ -109,7 +109,10 @@ bool frame_traced(const Device* d) {
 
 Device* dev(Context& c) {
     Device* d = as<Device>(arg(c, 0));
-    if (!d) fatal("IDirect3DDevice9 method on %08x, which is no device", arg(c, 0));
+    if (!d) {
+        const com::Native* n = com::native(arg(c, 0));
+        fatal("IDirect3DDevice9 method on %08x, which is no device (%s)", arg(c, 0), n ? typeid(*n).name() : "not a COM object");
+    }
     return d;
 }
 
@@ -308,6 +311,7 @@ void dv_TestCooperativeLevel(Context& c) { ret(c, D3D_OK, 1); }
 void dv_GetAvailableTextureMem(Context& c) { ret(c, 768u << 20, 1); }
 void dv_EvictManagedResources(Context& c) { ret(c, D3D_OK, 1); }
 void dv_GetDirect3D(Context& c) {
+    add_ref(dev(c)->d3d);
     wr(arg(c, 1), dev(c)->d3d);
     ret(c, D3D_OK, 2);
 }
@@ -894,7 +898,10 @@ void dv_CreateQuery(Context& c) {
 
 // IDirect3DResource9: GetDevice, SetPrivateData, GetPrivateData, FreePrivateData,
 // SetPriority, GetPriority, PreLoad, GetType (after IUnknown).
+// GetDevice and GetDirect3D add a reference, as Direct3D's do (the caller
+// releases it).
 void rs_GetDevice(Context& c) {
+    add_ref(g_device_object);
     wr(arg(c, 1), g_device_object);
     ret(c, D3D_OK, 2);
 }

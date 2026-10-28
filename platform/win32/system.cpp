@@ -1,4 +1,4 @@
-// The smaller system DLLs: ADVAPI32 (registry, crypto random, user name),
+// The smaller system DLLs: ADVAPI32 (crypto random, user name),
 // SHELL32 (special folders), ole32/OLEAUT32, WININET, iphlpapi, WINMM,
 // Winsock (unavailable: no online play) and uplay32. XInput is xinput.mm.
 #include <sys/stat.h>
@@ -19,15 +19,7 @@ namespace scimitar::imports {
 using namespace scimitar::win32;
 
 // ---- ADVAPI32 ----
-// The registry is empty: the game's keys (install path, language, CD key) are
-// answered from its defaults, as on a machine without the installer's keys.
-
-W32(advapi32, RegOpenKeyExA) {
-    trace("RegOpenKeyExA(%08x, %s)", arg(c, 0), gstr(arg(c, 1)).c_str());
-    ret(c, 2, 5);  // ERROR_FILE_NOT_FOUND
-}
-W32(advapi32, RegQueryValueExA) { ret(c, 2, 6); }
-W32(advapi32, RegCloseKey) { ret(c, 0, 1); }
+// (The registry is registry.cpp.)
 
 W32(advapi32, GetUserNameA) {
     const uint32_t buf = arg(c, 0), size_ptr = arg(c, 1);

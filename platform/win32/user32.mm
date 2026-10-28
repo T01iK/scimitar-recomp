@@ -87,6 +87,7 @@ struct Window {
     int x = 0, y = 0, w = 0, h = 0;
     bool visible = false;
     std::string title;
+    std::map<int32_t, uint32_t> longs;  // SetWindowLongA's other indices (GWL_USERDATA...)
     NSWindow* ns = nil;
     NSView* view = nil;
 };
@@ -814,5 +815,121 @@ W32(user32, LoadStringA) {
     if (arg(c, 3)) put_str(arg(c, 2), arg(c, 3), "");
     ret(c, 0, 4);
 }
+
+// ---- Prince of Persia's additions: the older class registration, window
+// longs, positions and the rest of what its window code asks ----
+
+W32(user32, RegisterClassA) {
+    // WNDCLASSA: style, lpfnWndProc, cbClsExtra, cbWndExtra, hInstance, hIcon,
+    // hCursor, hbrBackground, lpszMenuName, lpszClassName.
+    const uint32_t wc = arg(c, 0);
+    WindowClass k;
+    k.style = rd(wc);
+    k.wndproc = rd(wc + 4);
+    const uint32_t name = rd(wc + 36);
+    k.name = name < 0x10000 ? "#" + std::to_string(name) : gstr(name);
+    trace("RegisterClassA(%s, wndproc %08x)", k.name.c_str(), k.wndproc);
+    std::lock_guard<std::mutex> lk(g_lock);
+    g_classes[lower(k.name)] = k;
+    ret(c, 0xc000 + (uint32_t)g_classes.size(), 1);
+}
+
+W32(user32, GetWindowLongA) {
+    const uint32_t hwnd = arg(c, 0);
+    const int32_t index = (int32_t)arg(c, 1);
+    std::lock_guard<std::mutex> lk(g_lock);
+    auto it = g_windows.find(hwnd);
+    if (it == g_windows.end()) {
+        set_last_error(1400);  // ERROR_INVALID_WINDOW_HANDLE
+        return ret(c, 0, 2);
+    }
+    const Window& w = it->second;
+    uint32_t r = 0;
+    switch (index) {
+    case -4: r = w.wndproc; break;                                // GWL_WNDPROC
+    case -6: r = process().image->image_base(); break;            // GWL_HINSTANCE
+    case -16: r = w.style | (w.visible ? 0x10000000u : 0); break;  // GWL_STYLE
+    case -20: r = w.exstyle; break;                               // GWL_EXSTYLE
+    default: {
+        auto l = w.longs.find(index);
+        r = l == w.longs.end() ? 0 : l->second;
+    }
+    }
+    ret(c, r, 2);
+}
+
+W32(user32, SetWindowLongA) {
+    const uint32_t hwnd = arg(c, 0), value = arg(c, 2);
+    const int32_t index = (int32_t)arg(c, 1);
+    std::lock_guard<std::mutex> lk(g_lock);
+    auto it = g_windows.find(hwnd);
+    if (it == g_windows.end()) {
+        set_last_error(1400);
+        return ret(c, 0, 3);
+    }
+    Window& w = it->second;
+    uint32_t old = 0;
+    switch (index) {
+    case -4: old = w.wndproc, w.wndproc = value; break;
+    case -16: old = w.style, w.style = value; break;
+    case -20: old = w.exstyle, w.exstyle = value; break;
+    default: old = w.longs[index], w.longs[index] = value;
+    }
+    trace("SetWindowLongA(%x, %d, %08x)", hwnd, index, value);
+    ret(c, old, 3);
+}
+
+// SetWindowPos(hwnd, after, x, y, cx, cy, flags): a new size as Windows makes
+// it (WM_SIZE) unless SWP_NOSIZE; positions are not kept (the window is the
+// screen as the game sees it).
+W32(user32, SetWindowPos) {
+    const uint32_t hwnd = arg(c, 0), flags = arg(c, 6);
+    const int cx = (int)arg(c, 4), cy = (int)arg(c, 5);
+    trace("SetWindowPos(%x, %d,%d %dx%d, flags %x)", hwnd, (int)arg(c, 2), (int)arg(c, 3), cx, cy, flags);
+    if (!(flags & 1) && cx > 0 && cy > 0) window_resized(c, hwnd, cx, cy);
+    if (flags & 0x40) {  // SWP_SHOWWINDOW
+        bool shown = false;
+        {
+            std::lock_guard<std::mutex> lk(g_lock);
+            auto it = g_windows.find(hwnd);
+            shown = it != g_windows.end() && it->second.visible;
+        }
+        if (!shown) {
+            const uint32_t esp = c.esp;
+            c.esp = (c.esp - 16) & ~15u;
+            wr(c.esp + 4, hwnd), wr(c.esp + 8, 5);  // SW_SHOW
+            imp_user32_ShowWindow(c);
+            c.esp = esp;
+        }
+    }
+    ret(c, 1, 7);
+}
+
+W32(user32, GetActiveWindow) {
+    std::lock_guard<std::mutex> lk(g_lock);
+    ret(c, g_windows.empty() ? 0 : g_windows.begin()->first, 0);
+}
+W32(user32, GetLastActivePopup) { ret(c, arg(c, 0), 1); }
+W32(user32, GetParent) { ret(c, 0, 1); }
+W32(user32, BringWindowToTop) { ret(c, 1, 1); }
+W32(user32, SetForegroundWindow) { ret(c, 1, 1); }
+// No other instance of the game runs (the game looks for its own window).
+W32(user32, FindWindowA) {
+    trace("FindWindowA(%s, %s)", arg(c, 0) >= 0x10000 ? gstr(arg(c, 0)).c_str() : "#",
+          arg(c, 1) ? gstr(arg(c, 1)).c_str() : "");
+    ret(c, 0, 2);
+}
+W32(user32, FlashWindowEx) { ret(c, 0, 1); }
+W32(user32, IsZoomed) { ret(c, 0, 1); }
+W32(user32, ClientToScreen) { ret(c, 1, 2); }  // the client area is the screen
+W32(user32, SetCursorPos) {
+    set_cursor_position((int)arg(c, 0), (int)arg(c, 1));
+    ret(c, 1, 2);
+}
+W32(user32, SetCursor) { ret(c, 0, 1); }
+// Device contexts: the game only clears its window with GDI before Direct3D draws.
+W32(user32, GetDC) { ret(c, 0x10050, 1); }
+W32(user32, ReleaseDC) { ret(c, 1, 2); }
+W32(user32, FillRect) { ret(c, 1, 3); }
 
 }  // namespace scimitar::imports

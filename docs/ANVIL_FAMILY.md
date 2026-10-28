@@ -124,6 +124,9 @@ under a Wine-based layer. The executable is a separate Windows build that Ubisof
     `ekshaderspc.bin` (44 MB).
 - **Data:** all 13 `.forge` archives the two copies share are byte-identical (container version 26). The Mac copy
   adds `DataPC_StreamedSounds{Eng,Fre,Ger,Ita,Spa}.forge`; the GOG copy has only the Russian one.
+  They are identical because they are the GOG Russian download's files (dated 2 Dec 2008 in the Mac
+  bundle too, where the Mac release's own files are from 6 Feb 2009): their localization settings
+  support Russian alone, and the text is Russian only ([POP_WINDOWS.md](POP_WINDOWS.md)).
 - **Our Windows layer** (AC1 and ACR) already covers all but 49 of the imports
   (2026-10-28). The missing ones are registry writes, resources, window management, a few Bink entry
   points and the two D3DX helpers.
