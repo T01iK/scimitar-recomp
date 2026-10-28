@@ -44,20 +44,30 @@ Vita, start them and read their output over Wi-Fi, with nobody at the Vita.
 
 1. **VitaShell** (most HENkaku setups have it; otherwise
    [VitaShell releases](https://github.com/TheOfficialFloW/VitaShell/releases)).
-2. **vitacompanion**, a plugin that keeps an FTP server (port 1337) and a
-   command server (port 1338) running whenever the Vita is on:
-   1. Download `vitacompanion.suprx` from
-      [vitacompanion releases](https://github.com/devnoname120/vitacompanion/releases).
-   2. In VitaShell press SELECT to start its FTP server. Copy the file to `ux0:tai/`,
-      e.g. with Finder → Go → Connect to Server, `ftp://VITA_IP:1337` (read-only in
-      Finder), or `curl -T vitacompanion.suprx ftp://VITA_IP:1337/ux0:/tai/`.
-   3. Edit the taiHEN config: `ux0:tai/config.txt` if it exists, else
-      `ur0:tai/config.txt` (VitaShell opens it as text with X; triangle → Save).
-      Under the `*main` line, add `ux0:tai/vitacompanion.suprx`.
+Plugins go in the folder of the taiHEN config that is in use: `ux0:tai/` when
+`ux0:tai/config.txt` exists, otherwise `ur0:tai/` (the usual Ensō setup, where
+`ux0:tai` doesn't exist). Use the same folder in the config lines below. Copy files
+with VitaShell's FTP server (SELECT), e.g.
+`curl -T FILE ftp://VITA_IP:1337/ur0:/tai/FILE`.
+
+2. **vitacompanion** (1.08 or later), a plugin that keeps an FTP server (port
+   1337) and a command server (port 1338) running whenever the Vita is on.
+   From [vitacompanion releases](https://github.com/devnoname120/vitacompanion/releases),
+   copy both `vitacompanion.suprx` and `vitacompanion_kernel.skprx`. The user
+   module needs the kernel module, and taiHEN loads them separately.
 3. **kubridge** (needed later, for the game, not for the bench; do it now to
-   save a reboot): download `kubridge.skprx` from
-   [kubridge releases](https://github.com/bythos14/kubridge/releases), copy it to
-   `ux0:tai/`, and add `ux0:tai/kubridge.skprx` under the `*KERNEL` line of the same config.
+   save a reboot): copy `kubridge.skprx` from
+   [kubridge releases](https://github.com/bythos14/kubridge/releases).
+   Then add to the end of the config (VitaShell edits it as text with X;
+   triangle → Save):
+
+   ```
+   *KERNEL
+   ur0:tai/vitacompanion_kernel.skprx
+   ur0:tai/kubridge.skprx
+   *main
+   ur0:tai/vitacompanion.suprx
+   ```
 4. Reboot the Vita (hold the power button → Restart).
 5. **Keep it reachable:** Settings → System → Power Save Settings: turn off
    automatic standby (or keep it on the charger with standby off), and leave
