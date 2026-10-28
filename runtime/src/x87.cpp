@@ -16,7 +16,69 @@ namespace {
 
 bool g_qemu = false;
 
+#if defined(__SIZEOF_INT128__) && !defined(SCIMITAR_PORTABLE_U128)
 using u128 = unsigned __int128;
+#else
+// 32-bit hosts (the Vita's ARMv7) have no __int128: the same arithmetic on
+// two 64-bit halves. Only what this file uses; conversions out are explicit.
+struct u128 {
+    uint64_t lo = 0, hi = 0;
+    constexpr u128() = default;
+    constexpr u128(uint64_t v) : lo(v) {}
+    constexpr u128(uint64_t h, uint64_t l) : lo(l), hi(h) {}
+    constexpr explicit operator uint64_t() const { return lo; }
+    constexpr explicit operator bool() const { return (lo | hi) != 0; }
+
+    friend constexpr u128 operator<<(u128 v, int n) {
+        if (n <= 0) return v;
+        if (n >= 128) return {};
+        if (n >= 64) return {v.lo << (n - 64), 0};
+        return {v.hi << n | v.lo >> (64 - n), v.lo << n};
+    }
+    friend constexpr u128 operator>>(u128 v, int n) {
+        if (n <= 0) return v;
+        if (n >= 128) return {};
+        if (n >= 64) return {0, v.hi >> (n - 64)};
+        return {v.hi >> n, v.lo >> n | v.hi << (64 - n)};
+    }
+    friend constexpr u128 operator&(u128 a, u128 b) { return {a.hi & b.hi, a.lo & b.lo}; }
+    friend constexpr u128 operator|(u128 a, u128 b) { return {a.hi | b.hi, a.lo | b.lo}; }
+    friend constexpr u128 operator~(u128 a) { return {~a.hi, ~a.lo}; }
+    friend constexpr u128 operator+(u128 a, u128 b) {
+        const uint64_t lo = a.lo + b.lo;
+        return {a.hi + b.hi + (lo < a.lo), lo};
+    }
+    friend constexpr u128 operator-(u128 a, u128 b) { return {a.hi - b.hi - (a.lo < b.lo), a.lo - b.lo}; }
+    // Products of 64-bit values (what this file multiplies), low 128 bits otherwise.
+    friend constexpr u128 operator*(u128 a, u128 b) {
+        const uint64_t a0 = (uint32_t)a.lo, a1 = a.lo >> 32, b0 = (uint32_t)b.lo, b1 = b.lo >> 32;
+        const uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+        const uint64_t mid = (p00 >> 32) + (uint32_t)p01 + (uint32_t)p10;
+        u128 r{p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32), (mid << 32) | (uint32_t)p00};
+        r.hi += a.lo * b.hi + a.hi * b.lo;
+        return r;
+    }
+    friend constexpr bool operator==(u128 a, u128 b) { return a.lo == b.lo && a.hi == b.hi; }
+    friend constexpr bool operator!=(u128 a, u128 b) { return !(a == b); }
+    friend constexpr bool operator<(u128 a, u128 b) { return a.hi != b.hi ? a.hi < b.hi : a.lo < b.lo; }
+    friend constexpr bool operator>(u128 a, u128 b) { return b < a; }
+    friend constexpr bool operator<=(u128 a, u128 b) { return !(b < a); }
+    friend constexpr bool operator>=(u128 a, u128 b) { return !(a < b); }
+    // Bit by bit (division is the rare fdiv path).
+    static constexpr void divmod(u128 n, u128 d, u128& q, u128& r) {
+        q = {}, r = {};
+        for (int i = 127; i >= 0; i--) {
+            r = r << 1 | (n >> i & 1);
+            if (r >= d) r = r - d, q = q | (u128{1} << i);
+        }
+    }
+    friend constexpr u128 operator/(u128 n, u128 d) { u128 q, r; divmod(n, d, q, r); return q; }
+    friend constexpr u128 operator%(u128 n, u128 d) { u128 q, r; divmod(n, d, q, r); return r; }
+    u128& operator<<=(int n) { return *this = *this << n; }
+    u128& operator>>=(int n) { return *this = *this >> n; }
+    u128 operator++(int) { const u128 old = *this; *this = *this + 1; return old; }
+};
+#endif
 
 enum Class { kZeroC, kFinite, kInf, kNaN };
 
@@ -341,7 +403,7 @@ inline bool fast_to_int(const X87& s, F80 v, int bits, bool truncate, int64_t* o
     const int shift = 63 - e;  // 1..127
     u128 ip = (u128)v.mant >> shift;
     const u128 rest = (u128)v.mant & (((u128)1 << shift) - 1), half = (u128)1 << (shift - 1);
-    if (round_up(truncate ? 3 : rounding(s), sign, rest, half, ip & 1)) ip++;
+    if (round_up(truncate ? 3 : rounding(s), sign, rest, half, (ip & 1) != 0)) ip++;
     const u128 limit = (u128)1 << (bits - 1);
     if (sign ? ip > limit : ip >= limit) return false;
     *out = (int64_t)(sign ? 0 - (uint64_t)ip : (uint64_t)ip);
@@ -607,7 +669,7 @@ F80 rndint(const X87& s, F80 a) {
     default: break;
     }
     if (inc) ip++;
-    F80 r = from_int((int64_t)ip);
+    F80 r = from_int((int64_t)(uint64_t)ip);
     if (u.sign) r.se |= 0x8000;  // keeps -0 for small negatives, as the hardware does
     return r;
 }

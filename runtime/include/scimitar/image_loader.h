@@ -7,13 +7,17 @@
 #include <string>
 
 #include "macho.h"
+#include "scimitar/guest_layout.h"
 #include "scimitar/guest_memory.h"
 
 namespace scimitar {
 
 // Imported data symbols (non-lazy pointer slots bound by dyld) get placeholder
 // storage here until the platform layer provides real objects.
-constexpr uint32_t kImportDataBase = 0x7f000000;
+// 0x7f000000, or with the window layout 0x07f00000, just below the heap.
+inline uint32_t import_data_base() {
+    return guest_layout() == GuestLayout::Window ? 0x07f00000u : 0x7f000000u;
+}
 constexpr uint32_t kImportDataSlot = 64;
 
 struct LoadedImage {

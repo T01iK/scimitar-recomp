@@ -16,6 +16,13 @@ void ldmxcsr(Context& c, uint32_t v) {
     const bool fz = (v >> 15 & 1) || (v >> 6 & 1);
     fpcr = fz ? fpcr | (1ull << 24) : fpcr & ~(1ull << 24);
     __asm__ volatile("msr fpcr, %0" : : "r"(fpcr));
+#elif defined(__arm__)
+    // ARMv7 VFP: FPSCR.FZ (bit 24) likewise.
+    uint32_t fpscr;
+    __asm__ volatile("vmrs %0, fpscr" : "=r"(fpscr));
+    const bool fz = (v >> 15 & 1) || (v >> 6 & 1);
+    fpscr = fz ? fpscr | (1u << 24) : fpscr & ~(1u << 24);
+    __asm__ volatile("vmsr fpscr, %0" : : "r"(fpscr));
 #endif
 }
 

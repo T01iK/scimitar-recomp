@@ -1,4 +1,5 @@
 #include "scimitar/context.h"
+#include "scimitar/guest_layout.h"
 #include "scimitar/guest_memory.h"
 
 #include <cstdio>
@@ -24,9 +25,21 @@ int main() {
     CHECK(mem.read<uint32_t>(0x1ffc) == 0xdeadbeef);
     CHECK(mem.ptr(0x1ffc) == mem.base() + 0x1ffc);
 
-    mem.commit(0xfffff000u, 0x1000);
-    mem.write<uint8_t>(0xffffffffu, 0x5a);
-    CHECK(mem.read<uint8_t>(0xffffffffu) == 0x5a);
+    if (scimitar::guest_layout() == scimitar::GuestLayout::Full) {
+        mem.commit(0xfffff000u, 0x1000);
+        mem.write<uint8_t>(0xffffffffu, 0x5a);
+        CHECK(mem.read<uint8_t>(0xffffffffu) == 0x5a);
+    } else {
+        // The last page of a smaller layout; committing twice is harmless.
+        const uint32_t last = (uint32_t)(GuestMemory::size() - 0x1000);
+        mem.commit(last, 0x1000);
+        mem.commit(last, 0x1000);
+        mem.write<uint8_t>(last + 0xfff, 0x5a);
+        CHECK(mem.read<uint8_t>(last + 0xfff) == 0x5a);
+        CHECK(mem.read<uint8_t>(last) == 0);
+    }
+    if (scimitar::guest_layout() == scimitar::GuestLayout::Window)
+        CHECK(GuestMemory::size() == 64u << 20);  // SCIMITAR_GUEST_WINDOW_MB=62, rounded up
 
     // Unaligned access works (x86 code relies on it).
     mem.write<uint32_t>(0x1001, 0x11223344);

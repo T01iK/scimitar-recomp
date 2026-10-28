@@ -37,6 +37,7 @@ LoadedImage load_image(GuestMemory& mem, const std::string& path) {
 
     // Bind pointer slots: weak symbols the image defines point at the
     // definition; anything else gets zeroed placeholder storage.
+    const uint32_t kImportDataBase = import_data_base();
     uint32_t next = kImportDataBase;
     for (const auto& [slot, imp] : img.pointer_slots()) {
         uint32_t target = imp.internal;

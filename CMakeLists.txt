@@ -34,6 +34,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     return()
 endif()
 
+# PS Vita (cmake -DCMAKE_TOOLCHAIN_FILE=/opt/vitasdk/share/vita.toolchain.cmake ...):
+# the bench, from a Mac build's translated kernels; see platform/vita/README.md.
+if(VITA)
+    include(platform/vita/vita.cmake)
+    return()
+endif()
+
 add_library(scimitar_macho STATIC recomp/src/macho.cpp recomp/src/pe.cpp)
 target_include_directories(scimitar_macho PUBLIC recomp/src)
 
@@ -44,6 +51,8 @@ target_link_libraries(scimitar_runtime PUBLIC scimitar_macho)
 add_executable(guest_memory_test tests/runtime/guest_memory_test.cpp)
 target_link_libraries(guest_memory_test PRIVATE scimitar_runtime)
 add_test(NAME guest_memory COMMAND guest_memory_test)
+add_test(NAME guest_memory_window COMMAND guest_memory_test)
+set_tests_properties(guest_memory_window PROPERTIES ENVIRONMENT SCIMITAR_GUEST_WINDOW_MB=62)
 
 set(LZO_FIXTURE ${CMAKE_SOURCE_DIR}/fixtures/ac2-1.0.1/lzo1x_decompress_safe.bin)
 set(LZO_FIXTURE_ADDR 0x0015c1c0)
@@ -78,6 +87,46 @@ add_executable(lzo_recomp_test tests/lzo/recomp_test.cpp ${LZO_GEN})
 target_link_libraries(lzo_recomp_test PRIVATE scimitar_runtime)
 add_test(NAME lzo_recomp COMMAND lzo_recomp_test ${LZO_VECTORS}
          ${LZO_VECTORS}/oracle-lzo2.01.tsv)
+
+# scimitar-bench (tests/bench/README.md): synthetic kernels built as an i386
+# Windows executable (needs MinGW's i686 GCC), translated, and run against the
+# same kernels compiled natively; the PS Vita build runs the same files.
+find_program(MINGW32_GCC i686-w64-mingw32-gcc)
+if(MINGW32_GCC)
+    set(BENCH_EXE ${CMAKE_BINARY_DIR}/bench/kernels.exe)
+    set(BENCH_GEN ${CMAKE_BINARY_DIR}/gen/bench_kernels.cpp)
+    set(BENCH_ROOTS bench_vecmath bench_particles bench_hash bench_sort bench_entities bench_tree
+        bench_text bench_double walker_update guard_update prop_update walker_priority
+        guard_priority prop_priority)
+    set(bench_root_args)
+    foreach(r ${BENCH_ROOTS})
+        list(APPEND bench_root_args --root ${r})
+    endforeach()
+    # Like the game's compiler: SSE floating point, frame pointers, no vectorizing.
+    add_custom_command(
+        OUTPUT ${BENCH_EXE}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/bench
+        COMMAND ${MINGW32_GCC} -DBENCH_GUEST -O2 -march=prescott -mfpmath=sse -fno-tree-vectorize
+                -fno-omit-frame-pointer -fno-math-errno -fno-tree-loop-distribute-patterns
+                -fno-asynchronous-unwind-tables -fno-stack-protector -mno-stack-arg-probe
+                -ffreestanding -nostdlib -Wl,-e,_bench_entry -Wl,--image-base=0x00400000
+                -Wl,--disable-dynamicbase -o ${BENCH_EXE} ${CMAKE_SOURCE_DIR}/tests/bench/kernels.c
+        DEPENDS tests/bench/kernels.c
+        COMMENT "Building the bench kernels for i386 Windows")
+    add_custom_command(
+        OUTPUT ${BENCH_GEN}
+        COMMAND scimitar-recomp --image ${BENCH_EXE} ${bench_root_args} --out ${BENCH_GEN}
+        DEPENDS scimitar-recomp ${BENCH_EXE}
+        COMMENT "Translating the bench kernels")
+    add_custom_target(bench_sources DEPENDS ${BENCH_EXE} ${BENCH_GEN} ${LZO_GEN})
+    add_executable(scimitar-bench tests/bench/bench.cpp tests/bench/main_host.cpp
+                   tests/bench/kernels.c ${BENCH_GEN} ${LZO_GEN})
+    set_source_files_properties(tests/bench/kernels.c PROPERTIES COMPILE_OPTIONS
+                                "-O2;-fno-math-errno;-fno-vectorize;-fno-slp-vectorize")
+    set_source_files_properties(${BENCH_GEN} PROPERTIES COMPILE_OPTIONS "-O2")  # as the game's
+    target_link_libraries(scimitar-bench PRIVATE scimitar_runtime)
+    add_test(NAME bench_checksums COMMAND scimitar-bench ${BENCH_EXE} ${LZO_VECTORS}/140.lzo)
+endif()
 
 # Oracle: runs the original x86 fixture in Unicorn (optional dependency).
 find_package(PkgConfig)

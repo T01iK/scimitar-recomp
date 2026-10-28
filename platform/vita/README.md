@@ -1,0 +1,71 @@
+# PS Vita
+
+The Vita build (VitaSDK, `-mcpu=cortex-a9 -mthumb`) of the runtime and, so far,
+the bench (tests/bench) as a homebrew app. Findings and numbers are in the PS
+Vita section of [docs/NEW_PLATFORMS.md](../../docs/NEW_PLATFORMS.md).
+
+What is Vita-specific in the runtime:
+- **Guest memory** uses the window layout (`scimitar/guest_layout.h`): guest
+  addresses from 0 up to the window's size (512 MB unless set), with the heap
+  from 0x08000000. Built with `SCIMITAR_VITA_KUBRIDGE`, the window is address
+  space reserved with kubridge's `kuKernelMemReserve` and pages are committed
+  as used; without it, the whole window is one ordinary memory block (the
+  bench, whose window is 40 MB).
+- **x87**: `x87.cpp`'s 128-bit significands use a two-word type where the
+  compiler has no `__int128` (tested on the Mac with `-DSCIMITAR_PORTABLE_U128`).
+- **SSE**: the scalar fallbacks of `sse.h` (VFP is IEEE like SSE; ARMv7 NEON
+  flushes denormals, so it is not used for SSE lanes).
+
+## Build
+
+The translator runs on the Mac: the Vita build takes the translated sources
+from a Mac build.
+
+```bash
+cmake --build build --target bench_sources
+cmake -S . -B build-vita -DCMAKE_TOOLCHAIN_FILE=/opt/vitasdk/share/vita.toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-vita -j 10
+```
+
+Output: `build-vita/scimitar-bench.vpk` (title ID `SCIM00001`) and `eboot.bin`.
+
+## Setting up the Vita (once)
+
+For a PS Vita with HENkaku and Ensō. This lets the Mac copy builds to the
+Vita, start them and read their output over Wi-Fi, with nobody at the Vita.
+
+1. **VitaShell** (most HENkaku setups have it; otherwise
+   [VitaShell releases](https://github.com/TheOfficialFloW/VitaShell/releases)).
+2. **vitacompanion**, a plugin that keeps an FTP server (port 1337) and a
+   command server (port 1338) running whenever the Vita is on:
+   1. Download `vitacompanion.suprx` from
+      [vitacompanion releases](https://github.com/devnoname120/vitacompanion/releases).
+   2. In VitaShell press SELECT to start its FTP server. Copy the file to `ux0:tai/`,
+      e.g. with Finder → Go → Connect to Server, `ftp://VITA_IP:1337` (read-only in
+      Finder), or `curl -T vitacompanion.suprx ftp://VITA_IP:1337/ux0:/tai/`.
+   3. Edit the taiHEN config: `ux0:tai/config.txt` if it exists, else
+      `ur0:tai/config.txt` (VitaShell opens it as text with X; triangle → Save).
+      Under the `*main` line, add `ux0:tai/vitacompanion.suprx`.
+3. **kubridge** (needed later, for the game, not for the bench; do it now to
+   save a reboot): download `kubridge.skprx` from
+   [kubridge releases](https://github.com/bythos14/kubridge/releases), copy it to
+   `ux0:tai/`, and add `ux0:tai/kubridge.skprx` under the `*KERNEL` line of the same config.
+4. Reboot the Vita (hold the power button → Restart).
+5. **Keep it reachable:** Settings → System → Power Save Settings: turn off
+   automatic standby (or keep it on the charger with standby off), and leave
+   Wi-Fi on. Note the Vita's IP address (Settings → Network → Wi-Fi Settings →
+   the connected network; VitaShell also shows it when its FTP server is on).
+   A fixed DHCP lease in the router keeps it the same.
+6. **Install the bench once:** from the Mac,
+   `curl -T build-vita/scimitar-bench.vpk ftp://VITA_IP:1337/ux0:/data/`, then on the
+   Vita in VitaShell open `ux0:data/scimitar-bench.vpk` (X) and install it. A
+   "scimitar bench" bubble appears.
+
+From then on `tools/vita_bench.sh VITA_IP` copies the current `eboot.bin`,
+starts the app, prints its progress and exits when the report is complete.
+By hand: start the "scimitar bench" bubble; the screen stays black for about two
+minutes and the app closes itself. The report is
+`ux0:data/scimitar-bench/results.txt`.
+
+Useful vitacompanion commands: `echo destroy | nc VITA_IP 1338` (stops the running
+app), `echo launch SCIM00001 | nc VITA_IP 1338`, `echo reboot | nc VITA_IP 1338`.

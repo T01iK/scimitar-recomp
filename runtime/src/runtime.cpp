@@ -1,6 +1,10 @@
 #include "scimitar/runtime.h"
 
+#if defined(__APPLE__)
 #include <mach/mach_time.h>
+#else
+#include <time.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -157,12 +161,18 @@ FatalHook g_fatal_hook = nullptr;
 }
 
 uint64_t rdtsc() {
+#if defined(__APPLE__)
     static mach_timebase_info_data_t tb = [] {
         mach_timebase_info_data_t t;
         mach_timebase_info(&t);
         return t;
     }();
     return mach_absolute_time() * tb.numer / tb.denom;
+#else
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+#endif
 }
 
 void cpuid(Context& c) {
