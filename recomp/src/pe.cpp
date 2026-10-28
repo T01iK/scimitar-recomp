@@ -188,6 +188,28 @@ void Image::load_pe() {
                     exports_.push_back({"ordinal_" + std::to_string(o), image_base_ + f});
     }
 
+    // Base relocations: which words hold addresses (the image is loaded at
+    // its preferred base, so none is applied).
+    dir(5, &rva, &size);
+    if (rva) {
+        const size_t end = file_offset(image_base_ + rva) + size;
+        for (size_t b = file_offset(image_base_ + rva); b + 8 <= end;) {
+            const uint32_t page = u32(data_, b), block = u32(data_, b + 4);
+            if (block < 8) break;
+            for (uint32_t k = 0; k < (block - 8) / 2; k++) {
+                const uint16_t e = u16(data_, b + 8 + 2 * k);
+                if (e >> 12 != 3) continue;  // HIGHLOW; the rest is padding
+                const uint32_t site = image_base_ + page + (e & 0xfff);
+                if (const uint8_t* q = at(site, 4)) {
+                    uint32_t v;
+                    std::memcpy(&v, q, 4);
+                    relocations_[site] = v;
+                }
+            }
+            b += block;
+        }
+    }
+
     // Static TLS.
     dir(9, &rva, &size);
     if (rva) {

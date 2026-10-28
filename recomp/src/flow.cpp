@@ -819,7 +819,15 @@ size_t discover_pe_functions(Image& image) {
         std::memcpy(&rel, p + 1, 4);
         return image.code_section(a + 5 + (uint32_t)rel) != nullptr;
     };
+    // With base relocations (Revelations), every code address in data or in
+    // an instruction's immediate is relocated: those are certain, and other
+    // words are not addresses at all.
+    const auto& relocs = image.relocations();
+    std::set<uint32_t> reloc_targets;
+    for (const auto& [site, target] : relocs)
+        if (image.code_section(target)) reloc_targets.insert(target);
     auto plausible = [&](uint32_t a) {
+        if (!relocs.empty()) return reloc_targets.count(a) != 0;
         return image.code_section(a) && (a % 16 == 0 || byte_at(a - 1) == 0xcc || byte_at(a - 1) == 0xc3 ||
                                          byte_at(a - 3) == 0xc2 || thunk(a));
     };
@@ -848,10 +856,17 @@ size_t discover_pe_functions(Image& image) {
     for (const Vtable& v : image.vtables())
         for (size_t k = 0; k < v.slots.size(); k++)
             add(v.slots[k], rtti_class(v.type) + "::vf" + std::to_string(k), false);
-    // Words in data: code addresses that look like a start, and any code
+    // Words in data: with relocations, the relocated ones that hold a code
+    // address (at any alignment: the C runtime's x87 dispatch tables are
+    // packed); switch tables inside code are the functions' own.
+    if (!relocs.empty())
+        for (const auto& [site, target] : relocs)
+            if (!image.code_section(site) && image.code_section(target)) add(target, sub(target), false);
+    // Without: code addresses that look like a start, and any code
     // address in a run of them (tables of code addresses, such as the C
     // runtime's x87 dispatch tables, whose entries are labels).
-    for (const Section& sec : image.sections()) {
+    static const std::vector<Section> kNone;
+    for (const Section& sec : relocs.empty() ? image.sections() : kNone) {
         if (sec.flags & 0x20000000u) continue;  // code
         auto word = [&](uint32_t a, uint32_t* v) {
             if (a < sec.addr || a + 4 > sec.addr + sec.size) return false;

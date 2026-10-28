@@ -70,6 +70,9 @@ public:
     const std::vector<Export>& exports() const { return exports_; }
     const std::vector<Vtable>& vtables() const { return vtables_; }
     const TlsDirectory& tls() const { return tls_; }
+    // PE: base relocations (IMAGE_REL_BASED_HIGHLOW), site -> the address the
+    // word there holds. Empty for images without a .reloc section (AC1).
+    const std::map<uint32_t, uint32_t>& relocations() const { return relocations_; }
     // The executable section holding `addr`, or nullptr.
     const Section* code_section(uint32_t addr) const;
     // PE functions have no symbols: discover_functions finds their starts and
@@ -126,6 +129,7 @@ private:
     std::vector<Vtable> vtables_;
     std::map<uint32_t, size_t> vtable_at_;  // vtable address -> index in vtables_
     TlsDirectory tls_;
+    std::map<uint32_t, uint32_t> relocations_;
     void load_pe();
 };
 
