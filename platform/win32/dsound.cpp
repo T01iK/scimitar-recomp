@@ -133,7 +133,7 @@ void start_mixer() {
                     AudioUnitInitialize(unit) == noErr && AudioOutputUnitStart(unit) == noErr)
                     return;
             }
-            std::fprintf(stderr, "ac1: no sound output; DirectSound plays silently\n");
+            std::fprintf(stderr, "%s: no sound output; DirectSound plays silently\n", process().game_id.c_str());
         }
         std::thread([] {
             auto next = clock::now();

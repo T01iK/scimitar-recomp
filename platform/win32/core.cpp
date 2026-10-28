@@ -247,14 +247,17 @@ void missing_import(Context& c) {
 }  // namespace
 
 void load_process(GuestMemory& m, const recomp::Image& image, const std::string& host_exe,
-                  const std::vector<std::string>& args) {
+                  const std::vector<std::string>& args, const std::string& game_id) {
     g_mem = &m;
     Process& p = process();
     p.image = &image;
+    p.game_id = game_id;
+    p.game_dir = "C:\\";
+    for (char ch : game_id) p.game_dir += (char)std::toupper((unsigned char)ch);
     const size_t slash = host_exe.rfind('/');
     p.host_dir = slash == std::string::npos ? "." : host_exe.substr(0, slash);
     const std::string name = slash == std::string::npos ? host_exe : host_exe.substr(slash + 1);
-    p.exe_path = "C:\\AC1\\" + name;
+    p.exe_path = p.game_dir + "\\" + name;
     p.command_line = "\"" + p.exe_path + "\"";
     for (size_t k = 1; k < args.size(); k++) p.command_line += " " + args[k];
 
@@ -287,7 +290,7 @@ std::string support_dir() {
         const char* home = std::getenv("HOME");
         std::string d = std::string(home ? home : "/tmp") + "/Library/Application Support/scimitar-recomp";
         ::mkdir(d.c_str(), 0755);
-        d += "/ac1";
+        d += "/" + process().game_id;
         ::mkdir(d.c_str(), 0755);
         return d;
     }();
@@ -298,14 +301,14 @@ std::string host_path(const std::string& win) {
     std::string s = win;
     for (char& ch : s)
         if (ch == '\\') ch = '/';
-    // Drives: "C:/AC1" (the executable's folder as the game sees it) is the
+    // Drives: "C:/AC1" (game_dir: the executable's folder as the game sees it) is the
     // game folder; "D:" (special folders: saves, settings) and the rest of
     // C: live in the port's own folder, never elsewhere on this Mac.
     if (s.size() >= 2 && s[1] == ':') {
         const char drive = (char)std::toupper((unsigned char)s[0]);
         std::string rest = s.substr(2);
         if (!rest.empty() && rest[0] != '/') rest = "/" + rest;
-        const std::string own = "/AC1";
+        const std::string own = "/" + process().game_dir.substr(3);
         if (drive == 'C' && rest.size() >= own.size() && strncasecmp(rest.c_str(), own.c_str(), own.size()) == 0 &&
             (rest.size() == own.size() || rest[own.size()] == '/'))
             return process().host_dir + rest.substr(own.size());

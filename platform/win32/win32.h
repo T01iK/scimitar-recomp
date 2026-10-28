@@ -114,7 +114,9 @@ uint32_t current_thread_id();
 // The executable as loaded: its image, base and path.
 struct Process {
     const recomp::Image* image = nullptr;
-    std::string exe_path;     // Windows-style, "C:\Games\AC1\AssassinsCreed_Dx9.exe"
+    std::string game_id;      // "ac1", "acr": names the port's folders and log lines
+    std::string game_dir;     // the executable's folder as the game sees it, "C:\AC1"
+    std::string exe_path;     // Windows-style, "C:\AC1\AssassinsCreed_Dx9.exe"
     std::string host_dir;     // the game's folder on this Mac
     std::string command_line; // as GetCommandLineA returns it
     uint32_t peb = 0;
@@ -122,14 +124,14 @@ struct Process {
 Process& process();
 // Fills the import address table and the static-TLS index; call once.
 void load_process(GuestMemory& m, const recomp::Image& image, const std::string& host_exe,
-                  const std::vector<std::string>& args);
+                  const std::vector<std::string>& args, const std::string& game_id = "ac1");
 
 // Windows paths as host paths: '\' becomes '/', the game's drive letter maps
 // to the game folder's volume ("C:\..." to "/..."), relative paths stay
 // relative (the host working directory is the game folder).
 std::string host_path(const std::string& win);
 // The port's folder for the game's own files outside its install folder:
-// ~/Library/Application Support/scimitar-recomp/ac1.
+// ~/Library/Application Support/scimitar-recomp/<game id>.
 std::string support_dir();
 
 // Shims reached only through GetProcAddress (not imported by the executable).

@@ -154,13 +154,13 @@ W32(kernel32, GetCurrentProcessId) { ret(c, 0x1000, 0); }
 W32(kernel32, ExitProcess) {
     trace("ExitProcess(%u)", arg(c, 0));
     std::fflush(nullptr);
-    std::fprintf(stderr, "ac1: ExitProcess(%u)\n", arg(c, 0));
+    std::fprintf(stderr, "%s: ExitProcess(%u)\n", process().game_id.c_str(), arg(c, 0));
     _exit((int)arg(c, 0));
 }
 
 W32(kernel32, TerminateProcess) {
     std::fflush(nullptr);
-    std::fprintf(stderr, "ac1: TerminateProcess(%u)\n", arg(c, 1));
+    std::fprintf(stderr, "%s: TerminateProcess(%u)\n", process().game_id.c_str(), arg(c, 1));
     _exit((int)arg(c, 1));
 }
 

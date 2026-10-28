@@ -560,7 +560,8 @@ W32(user32, UnhookWindowsHookEx) { ret(c, 1, 1); }
 W32(user32, CallNextHookEx) { ret(c, 0, 4); }
 
 W32(user32, MessageBoxA) {
-    std::fprintf(stderr, "ac1: message box \"%s\": %s\n", gstr(arg(c, 2)).c_str(), gstr(arg(c, 1)).c_str());
+    std::fprintf(stderr, "%s: message box \"%s\": %s\n", process().game_id.c_str(), gstr(arg(c, 2)).c_str(),
+                 gstr(arg(c, 1)).c_str());
     const uint32_t type = arg(c, 3) & 0xf;
     ret(c, type == 4 || type == 3 ? 6 : 1, 4);  // IDYES for yes/no boxes, else IDOK
 }

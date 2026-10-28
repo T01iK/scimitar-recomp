@@ -350,7 +350,7 @@ W32(kernel32, FindNextFileA) {
 W32(kernel32, FindClose) { ret(c, close_handle(arg(c, 0)), 1); }
 
 W32(kernel32, GetCurrentDirectoryA) {
-    const std::string dir = "C:\\AC1";
+    const std::string& dir = process().game_dir;
     const uint32_t size = arg(c, 0);
     if (size <= dir.size()) return ret(c, (uint32_t)dir.size() + 1, 2);
     ret(c, put_str(arg(c, 1), size, dir), 2);
@@ -367,7 +367,7 @@ W32(kernel32, GetFullPathNameA) {
     for (char& ch : name)
         if (ch == '/') ch = '\\';
     if (!(name.size() >= 2 && name[1] == ':') && !(name.size() >= 1 && name[0] == '\\'))
-        name = "C:\\AC1\\" + name;
+        name = process().game_dir + "\\" + name;
     const uint32_t size = arg(c, 1), buf = arg(c, 2), file_part = arg(c, 3);
     if (size <= name.size()) return ret(c, (uint32_t)name.size() + 1, 4);
     const uint32_t n = put_str(buf, size, name);
@@ -379,7 +379,7 @@ W32(kernel32, GetFullPathNameA) {
 }
 
 W32(kernel32, GetTempPathA) {
-    const std::string dir = "C:\\AC1\\temp\\";
+    const std::string dir = process().game_dir + "\\temp\\";
     ::mkdir((process().host_dir + "/temp").c_str(), 0755);
     ret(c, put_str(arg(c, 1), arg(c, 0), dir), 2);
 }
