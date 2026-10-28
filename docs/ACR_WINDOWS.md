@@ -200,4 +200,72 @@ months.
 
 ## Status
 
-See the end of this file for what has been built; updated as work lands.
+### 2026-10-28 (night)
+
+How far it gets: **the recompiled `ACRSP.exe` starts, creates its window and
+Direct3D 9 device, plays the Ubisoft logo and the disclaimer videos, loads the
+title-screen archives and runs its main loop** (51,600 frames and 3.4 million
+draw calls presented in two minutes, no crash). Nothing it draws is visible
+yet: the Direct3D 9 layer (AC1's, in progress) clears the screen and counts
+draws but does not execute them. Sound is silent the same way (DirectSound
+voices advance, nothing is mixed to the host yet).
+
+The run, step by step (`SCIMITAR_TRACE_WIN32=1`): the MSVC C runtime and the
+static initializers; `WinMain`; the special folders, `localization.lang`, the
+INI and registry lookups (absent); eight engine threads; Wwise opens the 22
+PC sound packs; `DataPC.forge` and `DataPC_extra.forge`; DirectInput keyboard
+and mouse; `CreateWindowExA("Assassin's Creed Revelations")` from an engine
+thread; `DataPC_ACFE_Masyaf.forge` through an I/O completion port;
+`Direct3DCreate9`, `CreateDevice` (1920x1080), format checks, shader
+constant tables; the GPU vendor libraries (absent); `ubi_logo.bik`;
+`DataPC_WhiteRoom.forge`, `DataPC_TitleScreen.forge`; device `Reset`;
+`warning_disclaimer.bik`, `enddemo.bik`; the main loop.
+
+How it is built (until it has a CMake target): `../build-acr` (outside the
+repository) holds a recompiler with the changes below, the translated image
+(64 parts) and scripts that link `acr` from it, the runtime, the Mac platform
+library and `platform/win32` (AC1's Windows layer plus the files listed
+below), and run it hidden and muted.
+
+- **Function discovery with relocations.** With AC1's PE front end
+  (commit 58f49bb) plus relocation-driven discovery (code addresses only from
+  relocated data words outside code and relocated immediates): 274,547
+  functions, **100.0% translatable**, 8.18M instructions. Without relocations
+  the same front end found 188,802 functions and 6.5M instructions: code
+  reached only through vtables was missing (the C runtime stores the address
+  of a `TlsAlloc` wrapper that follows a `ret`, without padding, and calls it),
+  and ~200 "functions" were data decoded as code. The 17 left as stubs: 16
+  short pieces with `int 6` (probably data) and one MMX `movntq` copy loop.
+- **The whole image translates and compiles**: 37 s to translate, about
+  5 minutes to compile at `-O2` on 10 cores, 179 MB of objects.
+- **Translator fixes** (both PE only): a function whose entry jumps back to
+  code below it started at the lowest address instead of its entry (a static
+  initializer ran its constructor with `ecx` = 0); MSVC's backward `memcpy`
+  jump table (`cmp $8, %ecx; jb L` ... `L: neg %ecx; jmp *T(,%ecx,4)`, the
+  eight words ending at T) was read forwards.
+- **ACR's imports beyond AC1's** (`platform/win32`): `orbit_msvc.cpp` (the 22
+  `thiscall` Orbit methods over the Mac ports' `orbit.cpp`, listeners through
+  proxies, UTF-16 names; saves in `scimitar-recomp/acr/saves`), `uplay.cpp`
+  (Uplay R1 offline: started, owned, no DLC), `kernel32_acr.cpp`
+  (wide-character twins over the ANSI functions, `ReadFileEx`/`SleepEx`
+  completion routines, I/O completion ports, file mappings, toolhelp),
+  `acr_misc.cpp` (USER32, SHELL32, ole32, registry, dbghelp, Winsock, D3DX's
+  texture requirements and `D3DXGetShaderConstantTableEx`, DirectSound 8 as a
+  COM class), `games/acr/main.cpp`.
+- **Fixes in the shared Windows layer**: USER32's AppKit work runs on the host
+  main thread (Revelations creates and pumps its window on an engine thread,
+  so its guest main thread runs on a host thread of its own); overlapped reads
+  on a file tied to a completion port queue their packet; DirectInput's
+  keyboard and mouse GUIDs were compared wrongly (every device was refused);
+  a texture's level surfaces now share the texture's reference count.
+- **Names from ACB Mac** (scripts outside the repository): 1,932 seed pairs
+  from unique strings and constants, extended along call graphs and through
+  vtables (GCC's two destructor slots folded to MSVC's one): 4,862-5,511 ACR
+  functions and 478-574 vtables named. Recovering held-out seeds, every match
+  was correct (42 of 42), but recall is low: most functions are reached only
+  virtually and many vtables changed length between the games. Enough to name
+  `Engine::Initialize` and `Initialize_BootStrapEngine` in backtraces.
+
+Next: the Direct3D 9 renderer (shared with AC1; the D3D9 bytecode translator
+from the PC-data work and the Metal backend are its parts), the host mix for
+DirectSound, XInput through the virtual pad, then the title screen and menus.
