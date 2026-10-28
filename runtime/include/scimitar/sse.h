@@ -355,7 +355,58 @@ inline X pshufd(const X&, const X& s, int imm) {
     return r;
 }
 
+// Saturating and multiplying word/byte arithmetic (MSVC builds' sound mixers).
+inline int16_t sat16(int32_t x) { return (int16_t)(x < -32768 ? -32768 : x > 32767 ? 32767 : x); }
+inline uint16_t usat16(int32_t x) { return (uint16_t)(x < 0 ? 0 : x > 65535 ? 65535 : x); }
+inline X paddsw(X d, const X& s) { for (int i = 0; i < 8; i++) set16(d, i, (uint16_t)sat16((int16_t)u16(d, i) + (int16_t)u16(s, i))); return d; }
+inline X psubsw(X d, const X& s) { for (int i = 0; i < 8; i++) set16(d, i, (uint16_t)sat16((int16_t)u16(d, i) - (int16_t)u16(s, i))); return d; }
+inline X paddusw(X d, const X& s) { for (int i = 0; i < 8; i++) set16(d, i, usat16(u16(d, i) + u16(s, i))); return d; }
+inline X psubusw(X d, const X& s) { for (int i = 0; i < 8; i++) set16(d, i, usat16(u16(d, i) - u16(s, i))); return d; }
+inline X paddb(X d, const X& s) { for (int i = 0; i < 16; i++) d.b[i] = (uint8_t)(d.b[i] + s.b[i]); return d; }
+inline X psubb(X d, const X& s) { for (int i = 0; i < 16; i++) d.b[i] = (uint8_t)(d.b[i] - s.b[i]); return d; }
+inline X pmullw(X d, const X& s) { for (int i = 0; i < 8; i++) set16(d, i, (uint16_t)((int16_t)u16(d, i) * (int16_t)u16(s, i))); return d; }
+inline X pmulhw(X d, const X& s) { for (int i = 0; i < 8; i++) set16(d, i, (uint16_t)(((int16_t)u16(d, i) * (int16_t)u16(s, i)) >> 16)); return d; }
+inline X pmulhuw(X d, const X& s) { for (int i = 0; i < 8; i++) set16(d, i, (uint16_t)(((uint32_t)u16(d, i) * u16(s, i)) >> 16)); return d; }
+inline X pmaddwd(X d, const X& s) {
+    X r;
+    for (int i = 0; i < 4; i++)
+        set32(r, i, (uint32_t)((int32_t)(int16_t)u16(d, 2 * i) * (int16_t)u16(s, 2 * i) +
+                               (int32_t)(int16_t)u16(d, 2 * i + 1) * (int16_t)u16(s, 2 * i + 1)));
+    return r;
+}
+inline X pmuludq(X d, const X& s) { for (int i = 0; i < 2; i++) set64(d, i, (uint64_t)u32(d, 2 * i) * u32(s, 2 * i)); return d; }
+inline X pcmpeqw(X d, const X& s) { for (int i = 0; i < 8; i++) set16(d, i, u16(d, i) == u16(s, i) ? 0xffff : 0); return d; }
+inline X pcmpeqb(X d, const X& s) { for (int i = 0; i < 16; i++) d.b[i] = d.b[i] == s.b[i] ? 0xff : 0; return d; }
+inline X pminsw(X d, const X& s) { for (int i = 0; i < 8; i++) set16(d, i, (int16_t)u16(d, i) < (int16_t)u16(s, i) ? u16(d, i) : u16(s, i)); return d; }
+inline X pmaxsw(X d, const X& s) { for (int i = 0; i < 8; i++) set16(d, i, (int16_t)u16(d, i) > (int16_t)u16(s, i) ? u16(d, i) : u16(s, i)); return d; }
+inline uint32_t pmovmskb(const X& s, int bytes) {
+    uint32_t m = 0;
+    for (int i = 0; i < bytes; i++) m |= (uint32_t)(s.b[i] >> 7) << i;
+    return m;
+}
+inline X pshuflw(const X&, const X& s, int imm) {
+    X r = s;
+    for (int i = 0; i < 4; i++) set16(r, i, u16(s, imm >> (2 * i) & 3));
+    return r;
+}
+inline X pshufhw(const X&, const X& s, int imm) {
+    X r = s;
+    for (int i = 0; i < 4; i++) set16(r, 4 + i, u16(s, 4 + (imm >> (2 * i) & 3)));
+    return r;
+}
+
 // ---- MMX (64-bit) forms, through the SSE helpers on the low half ----
+// Packs: d's elements then s's, which in 64 bits means both in one register.
+inline uint64_t mmx_pack(X (*op)(const X&, const X&), uint64_t d, uint64_t s) {
+    X x = from64(d);
+    set64(x, 1, s);
+    return u64(op(x, X{}), 0);
+}
+inline uint64_t pshufw(uint64_t s, int imm) {
+    uint64_t r = 0;
+    for (int i = 0; i < 4; i++) r |= (s >> (16 * (imm >> (2 * i) & 3)) & 0xffff) << (16 * i);
+    return r;
+}
 inline uint64_t mmx(X (*op)(X, const X&), uint64_t d, uint64_t s) {
     return u64(op(from64(d), from64(s)), 0);
 }
@@ -374,6 +425,14 @@ inline X cvtpi2ps(X d, uint64_t s) {
     set(d, 0, (float)(int32_t)(uint32_t)s);
     set(d, 1, (float)(int32_t)(uint32_t)(s >> 32));
     return d;
+}
+
+// cvt(t)ps2pi: the low two floats to two int32 in an MMX register.
+inline uint64_t cvttps2pi(const X& s) {
+    return (uint32_t)cvtt_i32(f32(s, 0)) | (uint64_t)(uint32_t)cvtt_i32(f32(s, 1)) << 32;
+}
+inline uint64_t cvtps2pi(const X& s) {
+    return (uint32_t)cvt_i32(f32(s, 0)) | (uint64_t)(uint32_t)cvt_i32(f32(s, 1)) << 32;
 }
 
 // ---- MXCSR ----

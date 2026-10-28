@@ -93,7 +93,7 @@ std::string feature_of(const Insn& i) {
 
 Translation translate(const Image& image, const Function& f) {
     Translation t;
-    DecodedFunction fn = decode_function(image.at(f.addr, f.end - f.addr), f.addr, f.end, &image);
+    DecodedFunction fn = decode_image_function(image, f);
     t.insns = fn.insns.size();
     for (const auto& [a, i] : fn.insns) {
         t.tables += i.xfer == Xfer::JumpTable;
@@ -112,7 +112,7 @@ Translation translate(const Image& image, const Function& f) {
         // -> "unsupported instruction: mulss"
         const size_t at = t.error.find(" at ");
         const size_t colon = t.error.find(": ", at == std::string::npos ? 0 : at);
-        std::string head = t.error.substr(t.error.find(": ") + 2);
+        std::string head = t.error.rfind("f_", 0) == 0 ? t.error.substr(t.error.find(": ") + 2) : t.error;
         head = head.substr(0, head.find(" at "));
         if (head.rfind("unsupported instruction", 0) == 0 && colon != std::string::npos) {
             std::string mn = t.error.substr(colon + 2);
@@ -135,7 +135,7 @@ std::vector<Translation> translate_all(const Image& image) {
 void list_indirect(const Image& image) {
     for (const Function& f : image.functions()) {
         DecodedFunction fn =
-            decode_function(image.at(f.addr, f.end - f.addr), f.addr, f.end, &image);
+            decode_image_function(image, f);
         const Insn* prev = nullptr;
         for (const auto& [a, i] : fn.insns) {
             if (i.xfer == Xfer::JumpIndirect && prev &&
@@ -310,12 +310,12 @@ int main(int argc, char** argv) {
                 return 1;
             }
             DecodedFunction fn =
-                decode_function(image.at(f->addr, f->end - f->addr), f->addr, f->end, &image);
+                decode_image_function(image, *f);
             std::printf("%08x-%08x %s\n", f->addr, f->end, demangle(f->name).c_str());
             for (const auto& e : fn.errors) std::printf("  ! %s\n", e.c_str());
             for (const auto& [ia, i] : fn.insns) {
                 std::string note;
-                if (i.xfer == Xfer::Call || i.xfer == Xfer::TailCall)
+                if (i.xfer == Xfer::Call || i.xfer == Xfer::TailCall || i.xfer == Xfer::CondTailCall)
                     note = demangle(image.function_at(i.target)->name);
                 else if (i.xfer == Xfer::CallImport || i.xfer == Xfer::TailImport) {
                     const Import& imp = image.stubs().at(i.target);
@@ -340,12 +340,12 @@ int main(int argc, char** argv) {
         }
         for (const Function& f : image.functions()) {
             DecodedFunction fn =
-                decode_function(image.at(f.addr, f.end - f.addr), f.addr, f.end, &image);
+                decode_image_function(image, f);
             for (const auto& [a, i] : fn.insns) {
                 uint32_t t = i.target;
                 if (i.xfer == Xfer::CallImport || i.xfer == Xfer::TailImport)
                     t = image.stubs().at(i.target).internal;
-                if ((i.xfer == Xfer::Call || i.xfer == Xfer::TailCall ||
+                if ((i.xfer == Xfer::Call || i.xfer == Xfer::TailCall || i.xfer == Xfer::CondTailCall ||
                      i.xfer == Xfer::CallImport || i.xfer == Xfer::TailImport) &&
                     targets.count(t)) {
                     std::printf("%08x %s -> %s\n", a, demangle(f.name).c_str(),
@@ -391,8 +391,7 @@ int main(int argc, char** argv) {
         work.pop_back();
         if (!seen.insert(a).second) continue;
         const Function* f = image.function_at(a);
-        const uint8_t* code = image.at(f->addr, f->end - f->addr);
-        DecodedFunction fn = decode_function(code, f->addr, f->end, &image);
+        DecodedFunction fn = decode_image_function(image, *f);
         total_insns += fn.insns.size();
         sizes[a] = fn.insns.size();
         for (const auto& e : fn.errors) {
@@ -414,6 +413,7 @@ int main(int argc, char** argv) {
             switch (i.xfer) {
             case Xfer::Call:
             case Xfer::TailCall:
+            case Xfer::CondTailCall:
                 follow(i.target);
                 break;
             case Xfer::CallImport:

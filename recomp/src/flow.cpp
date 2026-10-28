@@ -22,6 +22,11 @@ bool is_jcc(ZydisMnemonic m) {
     }
 }
 
+bool is_loop(ZydisMnemonic m) {
+    return m == ZYDIS_MNEMONIC_LOOP || m == ZYDIS_MNEMONIC_LOOPE || m == ZYDIS_MNEMONIC_LOOPNE ||
+           m == ZYDIS_MNEMONIC_JECXZ;
+}
+
 bool is_x87(ZydisMnemonic m) {
     switch (m) {
     case ZYDIS_MNEMONIC_FLD: case ZYDIS_MNEMONIC_FST: case ZYDIS_MNEMONIC_FSTP:
@@ -39,6 +44,21 @@ bool is_x87(ZydisMnemonic m) {
     case ZYDIS_MNEMONIC_FCMOVB: case ZYDIS_MNEMONIC_FCMOVBE: case ZYDIS_MNEMONIC_FCMOVE:
     case ZYDIS_MNEMONIC_FCMOVNB: case ZYDIS_MNEMONIC_FCMOVNBE: case ZYDIS_MNEMONIC_FCMOVNE:
     case ZYDIS_MNEMONIC_FCMOVNU: case ZYDIS_MNEMONIC_FCMOVU:
+    // Compares, status word, functions and control (MSVC code and its CRT).
+    case ZYDIS_MNEMONIC_FCOM: case ZYDIS_MNEMONIC_FCOMP: case ZYDIS_MNEMONIC_FCOMPP:
+    case ZYDIS_MNEMONIC_FUCOM: case ZYDIS_MNEMONIC_FUCOMP: case ZYDIS_MNEMONIC_FUCOMPP:
+    case ZYDIS_MNEMONIC_FCOMI: case ZYDIS_MNEMONIC_FCOMIP: case ZYDIS_MNEMONIC_FUCOMI:
+    case ZYDIS_MNEMONIC_FUCOMIP: case ZYDIS_MNEMONIC_FICOM: case ZYDIS_MNEMONIC_FICOMP:
+    case ZYDIS_MNEMONIC_FTST: case ZYDIS_MNEMONIC_FXAM: case ZYDIS_MNEMONIC_FNSTSW:
+    case ZYDIS_MNEMONIC_FSQRT: case ZYDIS_MNEMONIC_FRNDINT: case ZYDIS_MNEMONIC_FSCALE:
+    case ZYDIS_MNEMONIC_FPREM: case ZYDIS_MNEMONIC_FPREM1: case ZYDIS_MNEMONIC_F2XM1:
+    case ZYDIS_MNEMONIC_FYL2X: case ZYDIS_MNEMONIC_FPATAN: case ZYDIS_MNEMONIC_FPTAN:
+    case ZYDIS_MNEMONIC_FSIN: case ZYDIS_MNEMONIC_FCOS: case ZYDIS_MNEMONIC_FSINCOS:
+    case ZYDIS_MNEMONIC_FLDPI: case ZYDIS_MNEMONIC_FLDL2E: case ZYDIS_MNEMONIC_FLDL2T:
+    case ZYDIS_MNEMONIC_FLDLG2: case ZYDIS_MNEMONIC_FLDLN2: case ZYDIS_MNEMONIC_FNCLEX:
+    case ZYDIS_MNEMONIC_FNINIT: case ZYDIS_MNEMONIC_FFREE: case ZYDIS_MNEMONIC_FFREEP:
+    case ZYDIS_MNEMONIC_FNSTENV: case ZYDIS_MNEMONIC_FLDENV: case ZYDIS_MNEMONIC_FNSAVE:
+    case ZYDIS_MNEMONIC_FRSTOR: case ZYDIS_MNEMONIC_FDECSTP: case ZYDIS_MNEMONIC_FINCSTP:
         return true;
     default:
         return false;
@@ -68,6 +88,9 @@ bool is_sse(ZydisMnemonic m) {
     S(PUNPCKLBW) S(PUNPCKHBW) S(PUNPCKLWD) S(PUNPCKHWD) S(PUNPCKLDQ) S(PUNPCKHDQ)
     S(PUNPCKLQDQ) S(PUNPCKHQDQ) S(PACKSSDW) S(PACKSSWB) S(PACKUSWB)
     S(LDMXCSR) S(STMXCSR) S(CVTPI2PS)
+    S(PADDSW) S(PSUBSW) S(PADDUSW) S(PSUBUSW) S(PADDB) S(PSUBB) S(PMULLW) S(PMULHW) S(PMULHUW)
+    S(PMADDWD) S(PMULUDQ) S(PCMPEQW) S(PCMPEQB) S(PMINSW) S(PMAXSW) S(PSHUFLW) S(PSHUFHW)
+    S(PMOVMSKB) S(PEXTRW) S(PINSRW) S(PSHUFW) S(CVTTPS2PI) S(CVTPS2PI)
 #undef S
         return true;
     default:
@@ -76,7 +99,7 @@ bool is_sse(ZydisMnemonic m) {
 }
 
 bool supported_mnemonic(ZydisMnemonic m) {
-    if (is_jcc(m) || is_x87(m) || is_sse(m)) return true;
+    if (is_jcc(m) || is_loop(m) || is_x87(m) || is_sse(m)) return true;
     if (m >= ZYDIS_MNEMONIC_CMOVB && m <= ZYDIS_MNEMONIC_CMOVZ) return true;
     if (m == ZYDIS_MNEMONIC_MUL || m == ZYDIS_MNEMONIC_IMUL) return true;
     if (m == ZYDIS_MNEMONIC_DIV || m == ZYDIS_MNEMONIC_IDIV) return true;
@@ -108,6 +131,15 @@ bool supported_mnemonic(ZydisMnemonic m) {
     case ZYDIS_MNEMONIC_LODSW: case ZYDIS_MNEMONIC_LODSD: case ZYDIS_MNEMONIC_CMPSB:
     case ZYDIS_MNEMONIC_CMPSW: case ZYDIS_MNEMONIC_SCASB: case ZYDIS_MNEMONIC_SCASW:
     case ZYDIS_MNEMONIC_SCASD:
+    case ZYDIS_MNEMONIC_LAHF: case ZYDIS_MNEMONIC_SAHF: case ZYDIS_MNEMONIC_PUSHFD:
+    case ZYDIS_MNEMONIC_POPFD: case ZYDIS_MNEMONIC_PUSHAD: case ZYDIS_MNEMONIC_POPAD:
+    case ZYDIS_MNEMONIC_CLC: case ZYDIS_MNEMONIC_STC: case ZYDIS_MNEMONIC_CMC:
+    case ZYDIS_MNEMONIC_PREFETCHNTA: case ZYDIS_MNEMONIC_PREFETCHT0:
+    case ZYDIS_MNEMONIC_PREFETCHT1: case ZYDIS_MNEMONIC_PREFETCHT2:
+    case ZYDIS_MNEMONIC_LFENCE: case ZYDIS_MNEMONIC_SFENCE: case ZYDIS_MNEMONIC_MFENCE:
+    case ZYDIS_MNEMONIC_PAUSE: case ZYDIS_MNEMONIC_BT: case ZYDIS_MNEMONIC_BTS:
+    case ZYDIS_MNEMONIC_BTR: case ZYDIS_MNEMONIC_BTC: case ZYDIS_MNEMONIC_CMPXCHG:
+    case ZYDIS_MNEMONIC_RCL: case ZYDIS_MNEMONIC_RCR: case ZYDIS_MNEMONIC_XLAT:
         return true;
     default:
         return false;
@@ -172,7 +204,8 @@ uint32_t pic_base(const DecodedFunction& fn, ZydisRegister r) {
 // branches to it. The check may sit in another block that jumps to the
 // table's block, so predecessors through branches are searched as well as the
 // straight-line ones. 0 if none is found within a few instructions.
-uint32_t table_bound(const DecodedFunction& fn, uint32_t jmp_addr) {
+uint32_t table_bound(const DecodedFunction& fn, uint32_t jmp_addr,
+                     ZydisRegister index = ZYDIS_REGISTER_NONE) {
     struct Item { uint32_t addr; int depth; };
     std::vector<Item> work{{jmp_addr, 0}};
     std::set<uint32_t> seen;
@@ -184,6 +217,10 @@ uint32_t table_bound(const DecodedFunction& fn, uint32_t jmp_addr) {
         const Insn* c = previous(fn, jcc.addr);
         if (!c || c->in.mnemonic != ZYDIS_MNEMONIC_CMP ||
             c->ops[1].type != ZYDIS_OPERAND_TYPE_IMMEDIATE)
+            return 0;
+        // When the index register is known, the check must be on it.
+        if (index != ZYDIS_REGISTER_NONE && c->ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+            reg32(c->ops[0].reg.value) != index)
             return 0;
         const uint64_t imm = c->ops[1].imm.value.u & 0xffffffffu;
         if (imm > 4096) return 0;
@@ -199,6 +236,16 @@ uint32_t table_bound(const DecodedFunction& fn, uint32_t jmp_addr) {
             if (p->xfer == Xfer::CondJump) {
                 if (uint32_t n = check(*p, false)) return n;
             }
+            // `and $mask, %index` (MSVC's memcpy): mask + 1 entries.
+            if (index != ZYDIS_REGISTER_NONE && p->in.mnemonic == ZYDIS_MNEMONIC_AND &&
+                is_reg(p->ops[0], index) && p->ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
+                (p->ops[1].imm.value.u & 0xffffffffu) < 4096)
+                return (uint32_t)(p->ops[1].imm.value.u & 0xffffffffu) + 1;
+            if (index != ZYDIS_REGISTER_NONE && p->in.operand_count_visible >= 1 &&
+                is_reg(p->ops[0], index) && p->in.mnemonic != ZYDIS_MNEMONIC_CMP &&
+                p->in.mnemonic != ZYDIS_MNEMONIC_TEST && p->in.mnemonic != ZYDIS_MNEMONIC_PUSH &&
+                p->in.mnemonic != ZYDIS_MNEMONIC_MOVZX)
+                continue;  // the index is computed here: a check before says nothing
             work.push_back({p->addr, it.depth + 1});
         }
         // Branches to this address.
@@ -375,7 +422,44 @@ bool resolve_table(const DecodedFunction& fn, const Insn& j, const Image& image,
     } else {
         return false;
     }
-    const uint32_t bound = table_bound(fn, j.addr);
+    // PE (MSVC): the bounds check must test the index register.
+    const ZydisRegister index = image.is_pe() && op.type == ZYDIS_OPERAND_TYPE_MEMORY && rel == 0
+                                    ? reg32(op.mem.index) : ZYDIS_REGISTER_NONE;
+    uint32_t bound = table_bound(fn, j.addr, index);
+    // MSVC's two-level switch: `movzx %idx, byte T2(%r)` picks the entry from a
+    // byte table that the bounds check covers; the entries are 0..max(T2).
+    const Insn* mz = previous(fn, j.addr);
+    for (int k = 0; k < 4 && mz && mz->falls_through && mz->in.mnemonic != ZYDIS_MNEMONIC_MOVZX &&
+                    !(mz->in.operand_count_visible >= 1 && op.type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                      is_reg(mz->ops[0], reg32(op.mem.index)));
+         k++)
+        mz = previous(fn, mz->addr);  // e.g. a push between them
+    if (image.is_pe() && bound && rel == 0 && op.type == ZYDIS_OPERAND_TYPE_MEMORY && mz &&
+        mz->in.mnemonic == ZYDIS_MNEMONIC_MOVZX && is_reg(mz->ops[0], reg32(op.mem.index)) &&
+        mz->ops[1].type == ZYDIS_OPERAND_TYPE_MEMORY && mz->ops[1].size == 8 &&
+        (mz->ops[1].mem.index == ZYDIS_REGISTER_NONE || mz->ops[1].mem.base == ZYDIS_REGISTER_NONE)) {
+        const uint32_t t2 = static_cast<uint32_t>(mz->ops[1].mem.disp.value);
+        uint32_t n = 0;
+        for (uint32_t k = 0; k < bound; k++) {
+            const uint8_t* b = image.at(t2 + k, 1);
+            if (!b) return false;
+            n = std::max<uint32_t>(n, *b + 1u);
+        }
+        bound = n;
+    }
+    // MSVC's memcpy: `sub $k, %idx; jb T` reaches `jmp *B(,%idx,4)` with idx in
+    // [-k, -1]: the table is the k words below B.
+    if (const Insn* pv = previous(fn, j.addr); index != ZYDIS_REGISTER_NONE && (!pv || !pv->falls_through)) {
+        const Insn* jb = predecessor(fn, j.addr);
+        const Insn* sub = jb ? previous(fn, jb->addr) : nullptr;
+        if (jb && jb->in.mnemonic == ZYDIS_MNEMONIC_JB && jb->target == j.addr && sub &&
+            sub->in.mnemonic == ZYDIS_MNEMONIC_SUB && is_reg(sub->ops[0], index) &&
+            sub->ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && sub->ops[1].imm.value.u <= 16) {
+            const uint32_t k = (uint32_t)sub->ops[1].imm.value.u;
+            table -= 4 * k;
+            bound = k;
+        }
+    }
     const uint32_t limit = bound ? bound : 1024;
     std::set<uint32_t> seen;
     for (uint32_t k = 0; k < limit; k++) {
@@ -384,7 +468,10 @@ bool resolve_table(const DecodedFunction& fn, const Insn& j, const Image& image,
         uint32_t e;
         std::memcpy(&e, p, 4);
         const uint32_t t = rel + e;
-        if (t < fn.start || t >= fn.end) {
+        if (t < fn.lo || t >= fn.end) {
+            // MSVC's memcpy indexes some tables from 1: entry 0 is the code
+            // before them. With a known bound, such entries are skipped.
+            if (bound && image.is_pe()) continue;
             if (bound) {
                 *err = fmt_err("jump table entry outside the function at %08x", j.addr);
                 return false;
@@ -416,12 +503,38 @@ static uint32_t constant_code_slot(const Image& image, uint32_t slot, uint32_t s
     return 0;
 }
 
+DecodedFunction decode_image_function(const Image& image, const Function& f) {
+    if (image.is_pe()) {
+        const Section* s = image.code_section(f.addr);
+        const uint32_t lo = s ? s->addr : f.addr, hi = s ? s->addr + s->size : f.end;
+        const uint8_t* code = image.at(lo, hi - lo);
+        if (!code) code = image.at(f.addr, 1);
+        return decode_function(code ? code + (f.addr - lo) : nullptr, f.addr, hi, &image, lo);
+    }
+    return decode_function(image.at(f.addr, f.end - f.addr), f.addr, f.end, &image);
+}
+
 DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t end,
-                                const Image* image) {
+                                const Image* image, uint32_t lo) {
     DecodedFunction fn;
+    if (!lo || lo > start) lo = start;
     fn.start = start;
+    fn.lo = lo;
     fn.end = end;
     fn.labels.insert(start);
+    const bool pe = image && image->is_pe();
+    // PE: another function's start ends this one (a branch there is a tail call).
+    auto other_function = [&](uint32_t a) { return pe && a != start && image->function_at(a); };
+    // PE: `call/jmp [slot]` through the import address table.
+    auto iat_slot = [&](const Insn& i) -> uint32_t {
+        if (!image || i.in.operand_count_visible < 1) return 0;
+        const auto& op = i.ops[0];
+        if (op.type != ZYDIS_OPERAND_TYPE_MEMORY || op.mem.base != ZYDIS_REGISTER_NONE ||
+            op.mem.index != ZYDIS_REGISTER_NONE || op.mem.segment == ZYDIS_REGISTER_FS)
+            return 0;
+        const uint32_t slot = static_cast<uint32_t>(op.mem.disp.value);
+        return image->stubs().count(slot) && pe ? slot : 0;
+    };
 
     ZydisDecoder dec;
     ZydisDecoderInit(&dec, kMode, ZYDIS_STACK_WIDTH_32);
@@ -436,7 +549,11 @@ DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t en
             work.pop_back();
             bool after_call = false;
             while (!fn.insns.count(a)) {
-                if (a < start || a >= end) {
+                if (other_function(a)) {
+                    fn.falls_into.insert(a);
+                    break;
+                }
+                if (a < lo || a >= end) {
                     // The compiler emits nothing after a call that never returns
                     // (abort, __cxa_throw...), so the next function follows directly.
                     if (!after_call)
@@ -445,7 +562,7 @@ DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t en
                 }
                 Insn i;
                 i.addr = a;
-                if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, code + (a - start), end - a, &i.in,
+                if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, code + ((int64_t)a - start), end - a, &i.in,
                                                          i.ops))) {
                     fn.errors.push_back(fmt_err("cannot decode at %08x", a));
                     break;
@@ -465,15 +582,25 @@ DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t en
                     ZydisCalcAbsoluteAddress(&i.in, &i.ops[0], a, &abs);
                     t = static_cast<uint32_t>(abs);
                 }
-                const bool inside = t >= start && t < end;
+                const bool inside = t >= lo && t < end && !other_function(t);
+                const uint32_t slot = (m == ZYDIS_MNEMONIC_CALL || m == ZYDIS_MNEMONIC_JMP) ? iat_slot(i) : 0;
                 const bool is_stub = image && image->stubs().count(t);
                 const bool is_func = image && image->function_at(t);
 
                 if (m == ZYDIS_MNEMONIC_RET) {
                     i.xfer = Xfer::Ret;
                     i.falls_through = false;
-                } else if (m == ZYDIS_MNEMONIC_HLT || m == ZYDIS_MNEMONIC_UD2) {
-                    i.falls_through = false;  // traps: execution never continues here
+                } else if (m == ZYDIS_MNEMONIC_HLT || m == ZYDIS_MNEMONIC_UD2 ||
+                           (pe && m == ZYDIS_MNEMONIC_INT3)) {
+                    // Traps: execution never continues here. MSVC pads with int3.
+                    i.falls_through = false;
+                } else if (m == ZYDIS_MNEMONIC_CALL && slot) {
+                    i.xfer = Xfer::CallImport;
+                    i.target = slot;
+                } else if (m == ZYDIS_MNEMONIC_JMP && slot) {
+                    i.xfer = Xfer::TailImport;
+                    i.target = slot;
+                    i.falls_through = false;
                 } else if (m == ZYDIS_MNEMONIC_CALL) {
                     if (!direct) i.xfer = Xfer::CallIndirect;
                     else if (t == next) i.xfer = Xfer::CallNext;
@@ -481,7 +608,7 @@ DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t en
                     else if (is_func) i.xfer = Xfer::Call;
                     else fn.errors.push_back(fmt_err("call to a non-function address at %08x", a));
                     i.target = t;
-                } else if (m == ZYDIS_MNEMONIC_JMP || is_jcc(m)) {
+                } else if (m == ZYDIS_MNEMONIC_JMP || is_jcc(m) || is_loop(m)) {
                     const bool cond = m != ZYDIS_MNEMONIC_JMP;
                     i.target = t;
                     i.falls_through = cond;
@@ -490,7 +617,7 @@ DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t en
                         i.ops[0].mem.base == ZYDIS_REGISTER_NONE &&
                         i.ops[0].mem.index == ZYDIS_REGISTER_NONE)
                         slot_target = constant_code_slot(*image, (uint32_t)i.ops[0].mem.disp.value,
-                                                         start, end);
+                                                         lo, end);
                     if (slot_target) {
                         // A switch whose index the compiler folded to a constant:
                         // `jmp *TABLE` through read-only data, a plain jump.
@@ -506,6 +633,8 @@ DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t en
                         work.push_back(t);
                     } else if (!cond && is_stub) {
                         i.xfer = Xfer::TailImport;
+                    } else if (cond && pe && is_func) {
+                        i.xfer = Xfer::CondTailCall;  // MSVC's CRT assembly does this
                     } else if (!cond && is_func) {
                         i.xfer = Xfer::TailCall;
                     } else {
@@ -585,7 +714,157 @@ DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t en
     return fn;
 }
 
+namespace {
+
+// "scimitar::Foo" from MSVC's decorated type name ".?AVFoo@scimitar@@" (nested
+// templates are left as they are).
+std::string rtti_class(const std::string& t) {
+    if (t.size() < 6 || t.compare(0, 4, ".?AV") != 0 && t.compare(0, 4, ".?AU") != 0) return t;
+    std::string body = t.substr(4);
+    if (body.size() >= 2 && body.compare(body.size() - 2, 2, "@@") == 0) body.resize(body.size() - 2);
+    if (body.find('?') != std::string::npos) return body;
+    std::vector<std::string> parts;
+    for (size_t p = 0; p <= body.size();) {
+        const size_t q = body.find('@', p);
+        parts.push_back(body.substr(p, q == std::string::npos ? std::string::npos : q - p));
+        if (q == std::string::npos) break;
+        p = q + 1;
+    }
+    std::string out;
+    for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
+        if (it->empty()) continue;
+        if (!out.empty()) out += "::";
+        out += *it;
+    }
+    return out;
+}
+
+size_t discover_pe_functions(Image& image) {
+    // Strong starts: the entry point, exports, TLS callbacks and direct call
+    // targets in code reached from them. Weak ones: code addresses found as
+    // data (vtables, tables, immediates), which may be constants that happen
+    // to fall in the code range; they are checked once everything is decoded.
+    std::map<uint32_t, std::string> starts;
+    std::set<uint32_t> weak;
+    auto byte_at = [&](uint32_t a) -> int {
+        const uint8_t* p = image.at(a, 1);
+        return p ? *p : -1;
+    };
+    // MSVC aligns functions to 16 bytes with int3 padding: take code
+    // addresses seen as data that look like a start.
+    auto plausible = [&](uint32_t a) {
+        return image.code_section(a) && (a % 16 == 0 || byte_at(a - 1) == 0xcc);
+    };
+    auto add = [&](uint32_t a, const std::string& name, bool strong) {
+        if (!image.code_section(a)) return false;
+        auto [it, fresh] = starts.emplace(a, name);
+        if (fresh && !strong) weak.insert(a);
+        if (!fresh && strong && weak.erase(a)) return true;  // confirmed: decode again
+        return fresh;
+    };
+    char buf[32];
+    auto sub = [&](uint32_t a) {
+        std::snprintf(buf, sizeof buf, "sub_%08x", a);
+        return std::string(buf);
+    };
+    add(image.entry(), "entry", true);
+    for (const Export& e : image.exports()) add(e.addr, e.name, true);
+    if (const uint32_t cb = image.tls().callbacks)
+        for (uint32_t p = cb;; p += 4) {
+            const uint8_t* q = image.at(p, 4);
+            uint32_t v = 0;
+            if (q) std::memcpy(&v, q, 4);
+            if (!v) break;
+            add(v, "tls_callback", true);
+        }
+    for (const Vtable& v : image.vtables())
+        for (size_t k = 0; k < v.slots.size(); k++)
+            add(v.slots[k], rtti_class(v.type) + "::vf" + std::to_string(k), false);
+    for (const Section& sec : image.sections()) {
+        if (sec.flags & 0x20000000u) continue;  // code
+        for (uint32_t a = sec.addr; a + 4 <= sec.addr + sec.size; a += 4) {
+            const uint8_t* p = image.at(a, 4);
+            if (!p) break;
+            uint32_t v;
+            std::memcpy(&v, p, 4);
+            if (plausible(v)) add(v, sub(v), false);
+        }
+    }
+    // Decoding reveals more: calls (strong if the caller is), and addresses
+    // of code taken in code (weak).
+    auto explore = [&](std::vector<uint32_t> pending) {
+        while (!pending.empty()) {
+            image.set_function_starts(starts);
+            std::vector<std::pair<uint32_t, bool>> found;
+            for (uint32_t a : pending) {
+                const Function* f = image.function_at(a);
+                if (!f) continue;
+                const bool strong = !weak.count(a);
+                const DecodedFunction fn = decode_image_function(image, *f);
+                for (const auto& [ia, i] : fn.insns) {
+                    if (i.in.mnemonic == ZYDIS_MNEMONIC_CALL && i.target && i.xfer != Xfer::CallImport &&
+                        i.xfer != Xfer::CallNext && image.code_section(i.target))
+                        found.push_back({i.target, strong});
+                    for (unsigned k = 0; k < i.in.operand_count_visible; k++) {
+                        const auto& op = i.ops[k];
+                        if (op.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !op.imm.is_relative &&
+                            plausible(static_cast<uint32_t>(op.imm.value.u)))
+                            found.push_back({static_cast<uint32_t>(op.imm.value.u), false});
+                    }
+                }
+            }
+            pending.clear();
+            for (auto [t, strong] : found)
+                if (add(t, sub(t), strong)) pending.push_back(t);
+        }
+    };
+    {
+        std::vector<uint32_t> all;
+        for (const auto& [a, n] : starts) all.push_back(a);
+        explore(all);
+    }
+    // Weak starts that are not code: those inside another function's
+    // instruction, targets of a conditional jump elsewhere (MSVC never
+    // branches conditionally to another function), or whose own code does not
+    // decode as a function. Dropping one changes how its neighbours decode, so
+    // repeat until none is left.
+    for (int round = 0; round < 8; round++) {
+        image.set_function_starts(starts);
+        std::vector<std::pair<uint32_t, uint8_t>> insns;  // start, length
+        std::set<uint32_t> jcc_targets, bad;
+        for (const Function& f : image.functions()) {
+            const DecodedFunction fn = decode_image_function(image, f);
+            for (const auto& [ia, i] : fn.insns) {
+                insns.push_back({ia, i.in.length});
+                if ((i.xfer == Xfer::None || i.xfer == Xfer::CondTailCall) && is_jcc(i.in.mnemonic) &&
+                    i.target != f.addr)
+                    jcc_targets.insert(i.target);
+            }
+            if (weak.count(f.addr))
+                for (const std::string& e : fn.errors)
+                    if (e.rfind("unsupported instruction", 0) != 0) bad.insert(f.addr);
+        }
+        std::sort(insns.begin(), insns.end());
+        for (uint32_t w : weak) {
+            if (jcc_targets.count(w)) bad.insert(w);
+            auto it = std::lower_bound(insns.begin(), insns.end(), std::make_pair(w - 15, (uint8_t)0));
+            for (; it != insns.end() && it->first < w; ++it)
+                if (it->first + it->second > w) bad.insert(w);
+        }
+        if (bad.empty()) break;
+        for (uint32_t a : bad) {
+            starts.erase(a);
+            weak.erase(a);
+        }
+    }
+    image.set_function_starts(starts);
+    return starts.size();
+}
+
+}  // namespace
+
 size_t discover_functions(Image& image) {
+    if (image.is_pe()) return discover_pe_functions(image);
     size_t added = 0;
     const Section* text = image.text();
     std::vector<uint32_t> todo;

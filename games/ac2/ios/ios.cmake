@@ -13,7 +13,7 @@ endif()
 
 set(AC2_BUNDLE_ID "local.scimitar.ac2" CACHE STRING "The app's bundle identifier")
 
-add_library(scimitar_macho STATIC recomp/src/macho.cpp)
+add_library(scimitar_macho STATIC recomp/src/macho.cpp recomp/src/pe.cpp)
 target_include_directories(scimitar_macho PUBLIC recomp/src)
 
 add_library(scimitar_runtime STATIC ${SCIMITAR_RUNTIME_SOURCES})

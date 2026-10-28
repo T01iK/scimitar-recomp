@@ -40,6 +40,10 @@ Image::Image(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) fail("cannot open " + path);
     data_.assign(std::istreambuf_iterator<char>(in), {});
+    if (data_.size() > 0x40 && data_[0] == 'M' && data_[1] == 'Z') {
+        load_pe();
+        return;
+    }
     if (u32(data_, 0) != MH_MAGIC || u32(data_, 4) != 7) fail("not a thin i386 Mach-O");
 
     const uint32_t ncmds = u32(data_, 16);
@@ -251,6 +255,13 @@ const Function* Image::function_named(const std::string& name) const {
 
 std::vector<uint32_t> Image::vtable_functions(uint32_t addr) const {
     std::vector<uint32_t> out;
+    if (pe_) {
+        auto v = vtable_at_.find(addr);
+        if (v != vtable_at_.end())
+            for (uint32_t f : vtables_[v->second].slots)
+                if (function_at(f)) out.push_back(f);
+        return out;
+    }
     auto it = data_symbols_.upper_bound(addr);
     if (it == data_symbols_.begin()) return out;
     auto next = it;
@@ -266,6 +277,27 @@ std::vector<uint32_t> Image::vtable_functions(uint32_t addr) const {
         if (function_at(v)) out.push_back(v);
     }
     return out;
+}
+
+const Section* Image::code_section(uint32_t addr) const {
+    for (const Section& s : sections_) {
+        const bool code = pe_ ? (s.flags & 0x20000000u) != 0  // IMAGE_SCN_MEM_EXECUTE
+                              : s.segname == "__TEXT" && (s.flags & 0x80000400u) != 0;
+        if (code && addr >= s.addr && addr < s.addr + s.size) return &s;
+    }
+    return nullptr;
+}
+
+void Image::set_function_starts(const std::map<uint32_t, std::string>& starts) {
+    functions_.clear();
+    functions_.reserve(starts.size());
+    for (const auto& [a, name] : starts) {
+        const Section* s = code_section(a);
+        functions_.push_back({a, s ? s->addr + s->size : a + 1, name});
+    }
+    defined_.clear();
+    for (const Function& f : functions_) defined_.emplace(f.name, f.addr);
+    for (const Export& e : exports_) defined_.emplace(e.name, e.addr);
 }
 
 uint32_t Image::symbol(const std::string& name) const {

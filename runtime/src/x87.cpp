@@ -6,6 +6,8 @@
 // enough to round every operation correctly with a sticky bit.
 #include "scimitar/x87.h"
 
+#include <cmath>
+#include <cstring>
 #include <utility>
 
 namespace scimitar::x87 {
@@ -366,6 +368,164 @@ F80 div(const X87& s, F80 fa, F80 fb) {
     r.exp = a.exp - b.exp - (k - 126);
     normalize(r);
     return pack(r, precision(s), rounding(s));
+}
+
+namespace {
+
+double to_double(F80 v) {
+    const uint64_t b = pack_ieee(unpack(v), 53, 11, 0);
+    double d;
+    std::memcpy(&d, &b, 8);
+    return d;
+}
+
+F80 from_double(double d) {
+    uint64_t b;
+    std::memcpy(&b, &d, 8);
+    return from_f64(b);
+}
+
+}  // namespace
+
+int compare(F80 fa, F80 fb) {
+    const U a = unpack(fa), b = unpack(fb);
+    if (a.cls == kNaN || b.cls == kNaN) return 2;
+    auto key = [](const U& u, int* cls) { *cls = u.cls == kZeroC ? 0 : u.cls == kInf ? 2 : 1; };
+    int ca, cb;
+    key(a, &ca);
+    key(b, &cb);
+    if (ca == 0 && cb == 0) return 0;  // +0 == -0
+    // Magnitude order, then sign.
+    auto mag = [](const U& u, int cls, const U& v, int vcls) {
+        if (cls != vcls) return cls < vcls ? -1 : 1;
+        if (cls != 1) return 0;
+        if (u.exp != v.exp) return u.exp < v.exp ? -1 : 1;
+        return u.sig == v.sig ? 0 : u.sig < v.sig ? -1 : 1;
+    };
+    const bool sa = ca != 0 && a.sign, sb = cb != 0 && b.sign;
+    if (sa != sb) return sa ? -1 : 1;
+    const int m = mag(a, ca, b, cb);
+    return sa ? -m : m;
+}
+
+void examine(X87& s) {
+    const uint32_t p = s.top & 7;
+    uint16_t cc;
+    const F80 v = s.r[p];
+    const U u = unpack(v);
+    if (!(s.valid >> p & 1)) cc = 0x4100;                                   // empty
+    else if (u.cls == kNaN) cc = 0x0100;                                     // NaN
+    else if (u.cls == kInf) cc = 0x0500;                                     // infinity
+    else if (u.cls == kZeroC) cc = 0x4000;                                   // zero
+    else if ((v.se & 0x7fff) == 0) cc = 0x4400;                              // denormal
+    else cc = 0x0400;                                                        // normal
+    if (v.se & 0x8000) cc |= 0x0200;
+    s.sw = (uint16_t)((s.sw & ~0x4700u) | cc);
+}
+
+F80 sqrt(const X87& s, F80 a) {
+    (void)s;
+    const U u = unpack(a);
+    if (u.cls == kZeroC || (u.cls == kInf && !u.sign)) return a;
+    if (u.cls == kNaN) return exact(u);
+    if (u.sign) return kIndefinite;
+    return from_double(std::sqrt(to_double(a)));
+}
+
+F80 rndint(const X87& s, F80 a) {
+    const U u = unpack(a);
+    if (u.cls != kFinite || u.exp >= 63) return a;
+    u128 ip, rest, half;
+    const int shift = kTop - u.exp;
+    if (shift >= 128) {
+        ip = 0, rest = u.sig, half = ~(u128)0;
+    } else {
+        ip = u.sig >> shift;
+        rest = u.sig & (((u128)1 << shift) - 1);
+        half = (u128)1 << (shift - 1);
+    }
+    bool inc = false;
+    switch (rounding(s)) {
+    case 0: inc = rest > half || (rest == half && (ip & 1)); break;
+    case 1: inc = u.sign && rest != 0; break;
+    case 2: inc = !u.sign && rest != 0; break;
+    default: break;
+    }
+    if (inc) ip++;
+    F80 r = from_int((int64_t)ip);
+    if (u.sign) r.se |= 0x8000;  // keeps -0 for small negatives, as the hardware does
+    return r;
+}
+
+F80 scale(F80 a, F80 b) {
+    U u = unpack(a);
+    const double n = std::trunc(to_double(b));
+    if (u.cls != kFinite) return a;
+    if (std::isnan(n)) return kIndefinite;
+    const double c = std::fmax(-70000.0, std::fmin(70000.0, n));
+    u.exp += (int32_t)c;
+    return pack(u, 64, 0);
+}
+
+F80 prem(X87& s, F80 a, F80 b, bool ieee) {
+    const double x = to_double(a), y = to_double(b);
+    const double r = ieee ? std::remainder(x, y) : std::fmod(x, y);
+    const double q = ieee ? std::nearbyint(x / y) : std::trunc(x / y);
+    const uint64_t qi = std::isfinite(q) ? (uint64_t)std::fabs(q) : 0;
+    // Complete reduction (C2 = 0); C0, C3, C1 hold quotient bits 2, 1, 0.
+    s.sw = (uint16_t)((s.sw & ~0x4700u) | (qi & 4 ? 0x0100 : 0) | (qi & 2 ? 0x4000 : 0) |
+                      (qi & 1 ? 0x0200 : 0));
+    return from_double(r);
+}
+
+F80 f2xm1(F80 a) { return from_double(std::exp2(to_double(a)) - 1.0); }
+F80 yl2x(F80 y, F80 x) { return from_double(to_double(y) * std::log2(to_double(x))); }
+F80 patan(F80 y, F80 x) { return from_double(std::atan2(to_double(y), to_double(x))); }
+F80 tan(F80 a) { return from_double(std::tan(to_double(a))); }
+F80 sin(F80 a) { return from_double(std::sin(to_double(a))); }
+F80 cos(F80 a) { return from_double(std::cos(to_double(a))); }
+
+void store_env(const X87& s, uint8_t* p) {
+    std::memset(p, 0, 28);
+    uint16_t tags = 0;
+    for (int k = 0; k < 8; k++)
+        if (!(s.valid >> k & 1)) tags |= 3u << (2 * k);
+    const uint16_t sw = status(s);
+    std::memcpy(p, &s.cw, 2);
+    std::memcpy(p + 4, &sw, 2);
+    std::memcpy(p + 8, &tags, 2);
+}
+
+void load_env(X87& s, const uint8_t* p) {
+    uint16_t cw, sw, tags;
+    std::memcpy(&cw, p, 2);
+    std::memcpy(&sw, p + 4, 2);
+    std::memcpy(&tags, p + 8, 2);
+    s.cw = cw;
+    s.sw = sw & ~0x3800;
+    s.top = sw >> 11 & 7;
+    s.valid = 0;
+    for (int k = 0; k < 8; k++)
+        if ((tags >> (2 * k) & 3) != 3) s.valid |= 1u << k;
+}
+
+void save(X87& s, uint8_t* p) {
+    store_env(s, p);
+    for (int i = 0; i < 8; i++) {  // ST(0)..ST(7)
+        const F80& v = s.r[(s.top + i) & 7];
+        std::memcpy(p + 28 + 10 * i, &v.mant, 8);
+        std::memcpy(p + 36 + 10 * i, &v.se, 2);
+    }
+    init(s);
+}
+
+void restore(X87& s, const uint8_t* p) {
+    load_env(s, p);
+    for (int i = 0; i < 8; i++) {
+        F80& v = s.r[(s.top + i) & 7];
+        std::memcpy(&v.mant, p + 28 + 10 * i, 8);
+        std::memcpy(&v.se, p + 36 + 10 * i, 2);
+    }
 }
 
 }  // namespace scimitar::x87

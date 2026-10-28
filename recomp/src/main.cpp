@@ -113,7 +113,7 @@ static int image_mode(const std::string& path, std::vector<std::string> roots,
         if (bodies.count(a) || overridden.count(a)) continue;
         const Function* f = image.function_at(a);
         DecodedFunction fn =
-            decode_function(image.at(f->addr, f->end - f->addr), f->addr, f->end, &image);
+            decode_image_function(image, *f);
         for (const auto& [ia, i] : fn.insns) indirect_calls += i.xfer == Xfer::CallIndirect;
         insns += fn.insns.size();
         EmitResult r;

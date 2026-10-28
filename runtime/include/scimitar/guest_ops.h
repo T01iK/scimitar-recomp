@@ -63,6 +63,19 @@ template <typename T> inline T atomic_rmw(uint8_t* M, uint32_t a, T v, int op) {
 }
 enum : int { kAtomicAdd = 0, kAtomicSub, kAtomicAnd, kAtomicOr, kAtomicXor, kAtomicXchg };
 
+// lock cmpxchg: stores `desired` if the word holds `expected`; returns the old value.
+template <typename T> inline T atomic_cas(uint8_t* M, uint32_t a, T expected, T desired) {
+    T* p = reinterpret_cast<T*>(M + a);
+    if (a % sizeof(T) == 0) {
+        __atomic_compare_exchange_n(p, &expected, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+        return expected;
+    }
+    T old;
+    std::memcpy(&old, M + a, sizeof(T));
+    if (old == expected) std::memcpy(M + a, &desired, sizeof(T));
+    return old;
+}
+
 // x86 PF: set when the low byte of the result has an even number of 1 bits.
 inline bool parity(uint32_t v) { return (__builtin_popcount(v & 0xff) & 1) == 0; }
 

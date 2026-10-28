@@ -21,6 +21,9 @@ struct Context {
     X87 fpu;
 
     GuestMemory* mem = nullptr;
+    // Windows code addresses its thread environment block through fs (SEH
+    // frames at fs:[0], TLS at fs:[0x2c]): the guest address fs points to.
+    uint32_t fs_base = 0;
 };
 
 }  // namespace scimitar
