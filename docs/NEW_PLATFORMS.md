@@ -37,7 +37,7 @@ What carries over to a new platform:
 | tvOS | Feasible, near-certain | iOS build with the tvOS SDK; storage and saves; Siri Remote excluded | days |
 | Android | Feasible | a new GPU backend (Vulkan, or WebGPU through Dawn); audio; shell; packaging | 2–4 weeks |
 | Emscripten | Feasible on desktop Chrome, with risks | WebGPU backend; threads and file system in the browser; a very large wasm module | 4–8 weeks |
-| PS Vita | Not feasible as a playable game | does not fit in memory, and the CPU is about 25× too slow | — |
+| PS Vita | Not feasible as a playable game | CPU: about 3–7 fps estimated from measured per-frame CPU; memory: about twice what fits | — |
 
 Suggested order: tvOS, then a WebGPU-style backend written once for Android and
 the browser, then Android, then Emscripten. Vita only as a boot-to-title curiosity, if at all.
@@ -50,30 +50,79 @@ Hardware:
 - **Memory:** 512 MB of main RAM, of which homebrew gets roughly 300–365 MB, plus 128 MB of video memory.
 - **GPU:** PowerVR SGX543MP4+, driven through GXM or vitaGL.
 
+Measured 2026-10-28 with Vita-like settings (`/tmp/vita/cpu_run.sh`):
+- **Run:** Florence (`/nobink /world:Firenze`), Metal renderer, 960x544,
+  every quality setting at 0 including `TextureQuality`, hidden and muted, on an M1 Pro.
+- **Speed:** 86 fps.
+- **CPU per frame, from each thread's CPU time over 30 s (2,580 frames):**
+
+| Thread | CPU per frame |
+|---|---|
+| main game thread (simulation, plus our Metal encoding) | 9.2 ms |
+| 7 job workers, about 71% of samples waiting | 2.25 ms each, 15.7 ms together |
+| everything else (audio, loaders, OS) | about 2 ms |
+| **total** | **about 27 ms**, 2.3 cores busy |
+
+- **Memory:** the game's own memory came to 536 MB, and the process to 962 MB.
+  - `/skipmips:2` changes neither, so skipping texture mips doesn't shrink what the game keeps in memory.
+  - Lowering the settings saved only about 200 MB from the 740 MB at default settings.
+
 Blockers:
-1. **Memory.** The game's own memory in Florence is about 740 MB. That is the PC/Mac build's budget, made for 1.5 GB PCs.
-   - On top of that comes the code: an ARMv7 build of the translated game would be on the order of 120–150 MB.
-   - Together that is about three times what a Vita app can have.
-   - The `/skipmips` options and the lowest settings shrink textures, but the
-     world, animation and physics data stay at PC size. The game can't use the
-     PS3 or Xbox 360 data, which was made for 512 MB machines: the formats differ,
-     and the PC executable reads only its own.
-2. **CPU.** The render thread alone needs about 16 ms per frame on an M1 Pro
-   core. A Cortex-A9 at 444 MHz is roughly 25× slower per core: about seven
-   times lower clock and about a third of the work per clock. That points to
-   about 2–5 fps, before counting the cost of translation on an in-order-ish
-   32-bit core. This is an estimate, not a measurement.
+1. **CPU.** A Cortex-A9 at 444 MHz is roughly 15–35× slower per core than an M1
+   Pro core: about seven times lower clock and two to five times less work per clock.
+   - The main thread alone would then need 140–320 ms a frame.
+   - The whole frame, spread perfectly over three cores, would need 135–315 ms.
+   - Either way that is about 3–7 fps. Reaching 25 fps would need the main thread's
+     work cut about sixfold, which is beyond what the settings reach.
+   - Some of the cost is translation. Even the original source compiled natively
+     for the Vita would likely stay in single digits.
+   - This scaling is an estimate. The per-frame CPU above is measured.
+2. **Memory.**
+   - A Vita app gets roughly 300–365 MB plus 128 MB of video memory.
+   - The game alone needs 536 MB at the lowest settings. ARMv7 code for the
+     translated game adds 120–150 MB, and our side (shader caches, staging) adds more.
+   - So it needs about twice what fits.
 3. **Lesser problems, all solvable:**
    - A 32-bit host can't reserve a 2 GB guest block. It would need a "Vita
      layout": image and heap in one small window, with guest addresses wrapping
      to host ones.
    - SGX shaders: 10,598 ARB programs would need to be compiled offline to GXP.
      Compiling on the device is too slow.
-   - The engine expects at least two fast cores.
 
-Best realistic outcome: after a large memory diet, the game reaches the title
-screen at a few frames per second. That would be a tech demo, not a port. The
-only *Assassin's Creed* on Vita (*Liberation*) was a separate game built for it.
+### Console data (Xbox 360, PS3, Vita)
+
+Console data would address memory, not CPU, and only after a large conversion project:
+- **Why it can't be used directly:** both versions are big-endian. Their textures
+  are tiled (Xenos) or swizzled (RSX), and their shaders are console binaries
+  rather than the ARB programs the PC executable translates.
+- **What a converter would take:** loading them would mean rewriting every
+  serialized object type's data. One approach is the PC executable's own readers
+  with a byte-swapping stream, plus converters for textures, vertex formats and
+  shaders.
+- **How much it would save is unknown.** AC2's PC textures are largely the
+  consoles' textures. The consoles fit in 512 MB mostly through tighter engine
+  budgets and no second copy of GPU data in system memory, not through smaller
+  assets. Tracing the guest heap by allocation site (`SCIMITAR_TRACE_ALLOCS`)
+  would show which part of the 536 MB is assets.
+- **Liberation's Vita data and executable don't help AC2.** It is a different
+  game on a later engine branch, written as native code for the Vita's budgets.
+  - What Liberation's 20–30 fps shows is what a game designed for three 444 MHz cores
+    can do: a smaller simulation, fewer NPCs, and hand-tuned ARM code.
+  - It doesn't show that AC2's simulation would fit: AC2's main thread alone already
+    needs 140–320 ms there.
+
+### Ways to get AC2 onto a Vita anyway
+
+- **Streaming:** run the Mac port and stream it to the Vita with Moonlight
+  (`vita-moonlight`) from a Sunshine host. This plays at full speed today, with
+  no porting.
+- **Tech demo:**
+  1. Cross-compile the generated code with VitaSDK.
+  2. Add the 32-bit "Vita layout".
+  3. Write a GXM or vitaGL backend with offline-compiled shaders.
+  4. Put the game through a memory diet.
+
+  The likely result is the title screen, or a few frames per second in a city, after weeks to months of work.
 
 ## Android (arm64)
 
@@ -159,7 +208,5 @@ tvOS-specific problems:
 - **One portable GPU backend:** WebGPU-shaped, written against Dawn or wgpu, with an
   ARB → WGSL translator next to `arb_msl.cpp`. Bring it up on the Mac first, where
   it can be compared with the Metal path frame by frame, then carry it to Android and the browser.
-- **PS Vita:** the only cheap step worth taking is a measurement. Run the Mac build
-  with `/skipmips` and the lowest settings, and record the guest heap and the
-  instructions per frame. That would turn the estimates above into numbers. It
-  is not expected to change the verdict.
+- **PS Vita:** CPU and memory were measured (see PS Vita). The remaining cheap
+  step is a guest-heap trace by allocation site, to see how much console data could save.
