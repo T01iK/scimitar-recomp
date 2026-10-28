@@ -157,10 +157,18 @@ a depth pass and the bloom chain, 900-2,000 draws a frame. All of it by the game
 own D3D9 shaders on Metal. Screenshots are outside the repository
 (`../screenshots/ac1`).
 
-The Animus tutorial renders correctly (Altaïr, the scholars, shadows, fog, bloom and
-colour grading, the HUD). Not done: the frame rate in 3D is low (roughly 10-25 fps at
-2560x1440, unprofiled: one command buffer waited for per frame, a pipeline key built
-per draw, exact 80-bit x87 arithmetic), and keys must be scripted by frame.
+With New Game it plays the opening in the Abstergo lab (Desmond, Lucy, Vidic), the
+Animus menus and the Animus tutorial (Altaïr, the scholars), all rendered correctly:
+shadow maps, fog, bloom, colour grading, the HUD. At 2560x1440 the 3D runs at about
+50 fps on this Mac (one frame in flight). The window fits the screen and takes the
+mouse while the game is active; the game reads the keyboard and mouse through
+DirectInput and a game pad through XInput.
+
+Still to check or do: playing by hand (only scripted runs so far, hidden and muted:
+sound has not been heard), the memories past the tutorial (Solomon's Temple, Masyaf),
+saving and loading a game (the profile is written), fixed-function and FVF draws
+(none seen yet), sRGB, the remaining Direct3D methods (each stops the run with its
+name), and performance beyond this first pass.
 
 What it took at run time, besides the shims:
 - **Code below a function's entry.** A PE function may jump back to code before
@@ -227,7 +235,4 @@ Sound: DirectSound buffers are mixed (volume and pan, 16- and 8-bit PCM) into a 
 output unit at 48 kHz, which drives their play cursors; with `SCIMITAR_MUTE` a timer
 plays them silently. Not yet heard in a run (the owner's test runs are muted).
 
-Left, in order: text entry for the profile name (WM_CHAR); the main menu and a
-level; fixed-function and FVF draws (skipped so far, none seen yet); sRGB, shadow
-samplers; 3D sound; saves past the profile; then testing and performance (one command
-buffer per frame, waited for).
+Sound is mixed but 3D positions are not applied; EAX is reported absent.
