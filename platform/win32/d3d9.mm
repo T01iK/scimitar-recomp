@@ -80,6 +80,33 @@ uint32_t reset_surface(uint32_t obj, uint32_t w, uint32_t h, uint32_t fmt, uint3
 uint32_t g_vt_device = 0;
 uint32_t g_device_object = 0;
 
+uint32_t owner_of(uint32_t obj) {
+    const Surface* s = as<Surface>(obj);
+    return s && s->container ? s->container : obj;
+}
+void add_ref(uint32_t obj) {
+    if (Native* n = native(owner_of(obj))) n->refs++;
+}
+void release(uint32_t obj) {
+    const uint32_t o = owner_of(obj);
+    if (Native* n = native(o))
+        if (!n->refs || !--n->refs) destroy(o);
+}
+void bind(uint32_t& slot, uint32_t obj) {
+    if (slot == obj) return;
+    add_ref(obj);
+    const uint32_t old = slot;
+    slot = obj;
+    release(old);
+}
+
+// SCIMITAR_D3D_TRACE_FRAME=N: the frame whose calls are logged.
+bool frame_traced(const Device* d) {
+    static const uint64_t n =
+        std::getenv("SCIMITAR_D3D_TRACE_FRAME") ? std::strtoull(std::getenv("SCIMITAR_D3D_TRACE_FRAME"), nullptr, 10) : ~0ull;
+    return d->frames == n;
+}
+
 Device* dev(Context& c) {
     Device* d = as<Device>(arg(c, 0));
     if (!d) fatal("IDirect3DDevice9 method on %08x, which is no device", arg(c, 0));
@@ -242,9 +269,9 @@ void d3d_CreateDevice(Context& c) {
           d->hwnd, behavior, d->pp[0], d->pp[1], d->pp[2], d->pp[8], d->pp[9], d->pp[10], d->pp[13]);
     // Direct3D drops the x87 to single precision unless asked not to.
     if (!(behavior & 2)) c.fpu.cw &= (uint16_t)~0x0300u;  // D3DCREATE_FPU_PRESERVE
-    d->backbuffer = new_surface(d->pp[0], d->pp[1], d->pp[2], 1, 0, 0, 0);
-    d->render_targets[0] = d->backbuffer;
-    if (d->pp[9]) d->depth = d->depth_stencil = new_surface(d->pp[0], d->pp[1], d->pp[10], 2, 0, 0, 0);
+    d->backbuffer = new_surface(d->pp[0], d->pp[1], d->pp[2], 1, 0, 0, 0);  // its reference: the swap chain's
+    bind(d->render_targets[0], d->backbuffer);
+    if (d->pp[9]) d->depth = new_surface(d->pp[0], d->pp[1], d->pp[10], 2, 0, 0, 0), bind(d->depth_stencil, d->depth);
     d->viewport[2] = d->pp[0], d->viewport[3] = d->pp[1];
     float one = 1.0f;
     std::memcpy(&d->viewport[5], &one, 4);
@@ -311,12 +338,12 @@ void dv_Reset(Context& c) {
     if (!rd(pp + 4)) wr(pp + 4, (uint32_t)h);
     if (!rd(pp + 8)) wr(pp + 8, FMT_X8R8G8B8);
     for (int k = 0; k < 14; k++) d->pp[k] = rd(pp + 4 * k);
-    trace("Reset: %ux%u", d->pp[0], d->pp[1]);
+    trace("Reset: %ux%u, back buffer %08x", d->pp[0], d->pp[1], d->backbuffer);
     d->backbuffer = reset_surface(d->backbuffer, d->pp[0], d->pp[1], d->pp[2], 1);
-    d->render_targets[0] = d->backbuffer;
-    for (int k = 1; k < 4; k++) d->render_targets[k] = 0;
+    bind(d->render_targets[0], d->backbuffer);
+    for (int k = 1; k < 4; k++) bind(d->render_targets[k], 0);
     if (d->pp[9]) d->depth = reset_surface(d->depth, d->pp[0], d->pp[1], d->pp[10], 2);
-    d->depth_stencil = d->pp[9] ? d->depth : 0;
+    bind(d->depth_stencil, d->pp[9] ? d->depth : 0);
     d->viewport[0] = d->viewport[1] = 0, d->viewport[2] = d->pp[0], d->viewport[3] = d->pp[1];
     d->scissor[0] = d->scissor[1] = 0, d->scissor[2] = d->pp[0], d->scissor[3] = d->pp[1];
     set_default_states(d);
@@ -326,6 +353,9 @@ void dv_Reset(Context& c) {
 
 void dv_Present(Context& c) {
     Device* d = dev(c);
+    if (frame_traced(d))
+        std::fprintf(stderr, "Present(%08x, %08x, hwnd %x, %08x) from %08x\n", arg(c, 1), arg(c, 2), arg(c, 3),
+                     arg(c, 4), rd(c.esp));
     d->frames++;
     if (tracing() && (d->frames < 5 || d->frames % 300 == 0))
         trace("Present: frame %llu, %llu draws so far", (unsigned long long)d->frames, (unsigned long long)d->draws);
@@ -335,8 +365,9 @@ void dv_Present(Context& c) {
 
 void dv_GetBackBuffer(Context& c) {
     Device* d = dev(c);
-    if (Native* n = native(d->backbuffer)) n->refs++;
+    add_ref(d->backbuffer);
     wr(arg(c, 4), d->backbuffer);
+    trace("GetBackBuffer: %08x", d->backbuffer);
     ret(c, D3D_OK, 5);
 }
 void dv_GetRasterStatus(Context& c) {
@@ -364,6 +395,7 @@ uint32_t make_texture(uint32_t vt, uint32_t w, uint32_t h, uint32_t depth, uint3
     t->levels = levels == 0 || levels > full ? full : levels;
     if (usage & 0x400) t->levels = full;  // D3DUSAGE_AUTOGENMIPMAP: the API shows one level, keep the chain
     const uint32_t obj = create(vt, t);
+    trace("  texture %08x", obj);
     const uint32_t faces = cube ? 6 : 1;
     for (uint32_t l = 0; l < t->levels; l++)
         for (uint32_t f = 0; f < faces; f++) {
@@ -422,18 +454,21 @@ void dv_CreateIndexBuffer(Context& c) {
 void dv_CreateRenderTarget(Context& c) {
     // (w, h, fmt, ms, msq, lockable, out, shared)
     wr(arg(c, 7), new_surface(arg(c, 1), arg(c, 2), arg(c, 3), 1, 0, 0, 0));
+    trace("CreateRenderTarget %ux%u format %x: %08x", arg(c, 1), arg(c, 2), arg(c, 3), rd(arg(c, 7)));
     ret(c, D3D_OK, 9);
 }
 
 void dv_CreateDepthStencilSurface(Context& c) {
     // (w, h, fmt, ms, msq, discard, out, shared)
     wr(arg(c, 7), new_surface(arg(c, 1), arg(c, 2), arg(c, 3), 2, 0, 0, 0));
+    trace("CreateDepthStencilSurface %ux%u format %x: %08x", arg(c, 1), arg(c, 2), arg(c, 3), rd(arg(c, 7)));
     ret(c, D3D_OK, 9);
 }
 
 void dv_CreateOffscreenPlainSurface(Context& c) {
     // (w, h, fmt, pool, out, shared)
     wr(arg(c, 5), new_surface(arg(c, 1), arg(c, 2), arg(c, 3), 0, arg(c, 4), 0, 0));
+    trace("CreateOffscreenPlainSurface %ux%u format %x: %08x", arg(c, 1), arg(c, 2), arg(c, 3), rd(arg(c, 5)));
     ret(c, D3D_OK, 7);
 }
 
@@ -473,16 +508,44 @@ void dv_GetRenderTargetData(Context& c) {
 void dv_GetFrontBufferData(Context& c) { ret(c, D3D_OK, 3); }
 void dv_StretchRect(Context& c) {
     // (src, src rect, dst, dst rect, filter)
+    if (frame_traced(dev(c))) {
+        auto rect = [](uint32_t r) {
+            char b[64];
+            if (r) std::snprintf(b, sizeof b, "(%d,%d)-(%d,%d)", (int)rd(r), (int)rd(r + 4), (int)rd(r + 8), (int)rd(r + 12));
+            else std::snprintf(b, sizeof b, "all");
+            return std::string(b);
+        };
+        auto desc = [](uint32_t o) {
+            char b[96];
+            if (const Surface* s = as<Surface>(o))
+                std::snprintf(b, sizeof b, "%ux%u f%x usage %x container %08x", s->width, s->height, s->format, s->usage,
+                              s->container);
+            else
+                std::snprintf(b, sizeof b, "%s", native(o) ? "not a surface" : "released");
+            return std::string(b);
+        };
+        std::fprintf(stderr, "StretchRect(%08x %s [%s] -> %08x %s [%s], filter %u) from %08x\n", arg(c, 1),
+                     rect(arg(c, 2)).c_str(), desc(arg(c, 1)).c_str(), arg(c, 3), rect(arg(c, 4)).c_str(),
+                     desc(arg(c, 3)).c_str(), arg(c, 5), rd(c.esp));
+    }
     r_stretch_rect(dev(c), arg(c, 1), arg(c, 2), arg(c, 3), arg(c, 4), arg(c, 5));
     ret(c, D3D_OK, 6);
 }
-void dv_ColorFill(Context& c) { ret(c, D3D_OK, 4); }
+void dv_ColorFill(Context& c) {
+    if (frame_traced(dev(c))) std::fprintf(stderr, "ColorFill(%08x) not done\n", arg(c, 1));
+    ret(c, D3D_OK, 4);
+}
 
 void dv_SetRenderTarget(Context& c) {
     Device* d = dev(c);
     const uint32_t k = arg(c, 1);
     if (k >= 4 || (k == 0 && !arg(c, 2))) return ret(c, D3DERR_INVALIDCALL, 3);  // target 0 is never unset
-    d->render_targets[k] = arg(c, 2);
+    bind(d->render_targets[k], arg(c, 2));
+    if (frame_traced(d)) {
+        const Surface* s = as<Surface>(arg(c, 2));
+        std::fprintf(stderr, "SetRenderTarget(%u, %08x) %ux%u container %08x level %u, from %08x\n", k, arg(c, 2),
+                     s ? s->width : 0, s ? s->height : 0, s ? s->container : 0, s ? s->level : 0, rd(c.esp));
+    }
     if (k == 0 && arg(c, 2)) {
         if (Surface* s = as<Surface>(arg(c, 2))) {
             d->viewport[0] = d->viewport[1] = 0, d->viewport[2] = s->width, d->viewport[3] = s->height;
@@ -495,19 +558,19 @@ void dv_SetRenderTarget(Context& c) {
 void dv_GetRenderTarget(Context& c) {
     Device* d = dev(c);
     const uint32_t k = arg(c, 1), s = k < 4 ? d->render_targets[k] : 0;
-    if (Native* n = native(s)) n->refs++;
+    add_ref(s);
     wr(arg(c, 2), s);
     ret(c, s ? D3D_OK : D3DERR_NOTFOUND, 3);
 }
 
 void dv_SetDepthStencilSurface(Context& c) {
-    dev(c)->depth_stencil = arg(c, 1);
+    bind(dev(c)->depth_stencil, arg(c, 1));
     ret(c, D3D_OK, 2);
 }
 
 void dv_GetDepthStencilSurface(Context& c) {
     Device* d = dev(c);
-    if (Native* n = native(d->depth_stencil)) n->refs++;
+    add_ref(d->depth_stencil);
     wr(arg(c, 1), d->depth_stencil);
     ret(c, d->depth_stencil ? D3D_OK : D3DERR_NOTFOUND, 2);
 }
@@ -570,13 +633,13 @@ uint32_t sampler_index(uint32_t s) { return s >= 257 ? s - 257 + 16 : s; }  // D
 void dv_GetTexture(Context& c) {
     const uint32_t k = sampler_index(arg(c, 1));
     const uint32_t t = k < 20 ? dev(c)->textures[k] : 0;
-    if (Native* n = native(t)) n->refs++;
+    add_ref(t);
     wr(arg(c, 2), t);
     ret(c, D3D_OK, 3);
 }
 void dv_SetTexture(Context& c) {
     const uint32_t k = sampler_index(arg(c, 1));
-    if (k < 20) dev(c)->textures[k] = arg(c, 2);
+    if (k < 20) bind(dev(c)->textures[k], arg(c, 2));
     ret(c, D3D_OK, 3);
 }
 void dv_GetTextureStageState(Context& c) {
@@ -656,12 +719,12 @@ void dv_CreateVertexDeclaration(Context& c) {
     ret(c, D3D_OK, 3);
 }
 void dv_SetVertexDeclaration(Context& c) {
-    dev(c)->decl = arg(c, 1);
+    bind(dev(c)->decl, arg(c, 1));
     ret(c, D3D_OK, 2);
 }
 void dv_GetVertexDeclaration(Context& c) {
     const uint32_t v = dev(c)->decl;
-    if (Native* n = native(v)) n->refs++;
+    add_ref(v);
     wr(arg(c, 1), v);
     ret(c, D3D_OK, 2);
 }
@@ -695,12 +758,12 @@ void dv_CreateVertexShader(Context& c) {
     ret(c, D3D_OK, 3);
 }
 void dv_SetVertexShader(Context& c) {
-    dev(c)->vs = arg(c, 1);
+    bind(dev(c)->vs, arg(c, 1));
     ret(c, D3D_OK, 2);
 }
 void dv_GetVertexShader(Context& c) {
     const uint32_t v = dev(c)->vs;
-    if (Native* n = native(v)) n->refs++;
+    add_ref(v);
     wr(arg(c, 1), v);
     ret(c, D3D_OK, 2);
 }
@@ -709,12 +772,12 @@ void dv_CreatePixelShader(Context& c) {
     ret(c, D3D_OK, 3);
 }
 void dv_SetPixelShader(Context& c) {
-    dev(c)->ps = arg(c, 1);
+    bind(dev(c)->ps, arg(c, 1));
     ret(c, D3D_OK, 2);
 }
 void dv_GetPixelShader(Context& c) {
     const uint32_t v = dev(c)->ps;
-    if (Native* n = native(v)) n->refs++;
+    add_ref(v);
     wr(arg(c, 1), v);
     ret(c, D3D_OK, 2);
 }
@@ -754,13 +817,14 @@ void dv_SetStreamSource(Context& c) {
     const uint32_t k = arg(c, 1);
     if (k >= 16) return ret(c, D3DERR_INVALIDCALL, 5);
     Device* d = dev(c);
-    d->streams[k][0] = arg(c, 2), d->streams[k][1] = arg(c, 3), d->streams[k][2] = arg(c, 4);
+    bind(d->streams[k][0], arg(c, 2));
+    d->streams[k][1] = arg(c, 3), d->streams[k][2] = arg(c, 4);
     ret(c, D3D_OK, 5);
 }
 void dv_GetStreamSource(Context& c) {
     const uint32_t k = arg(c, 1);
     Device* d = dev(c);
-    if (Native* n = native(d->streams[k][0])) n->refs++;
+    add_ref(d->streams[k][0]);
     wr(arg(c, 2), d->streams[k][0]), wr(arg(c, 3), d->streams[k][1]), wr(arg(c, 4), d->streams[k][2]);
     ret(c, D3D_OK, 5);
 }
@@ -769,12 +833,12 @@ void dv_SetStreamSourceFreq(Context& c) {
     ret(c, D3D_OK, 3);
 }
 void dv_SetIndices(Context& c) {
-    dev(c)->indices = arg(c, 1);
+    bind(dev(c)->indices, arg(c, 1));
     ret(c, D3D_OK, 2);
 }
 void dv_GetIndices(Context& c) {
     const uint32_t v = dev(c)->indices;
-    if (Native* n = native(v)) n->refs++;
+    add_ref(v);
     wr(arg(c, 1), v);
     ret(c, D3D_OK, 2);
 }

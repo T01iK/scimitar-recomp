@@ -1351,7 +1351,8 @@ void r_draw_up(Device* d, uint32_t prim, uint32_t prims, uint32_t data, uint32_t
             }
         }
         // D3D9 unsets stream 0 after a UP draw.
-        d->streams[0][0] = d->streams[0][1] = d->streams[0][2] = 0;
+        bind(d->streams[0][0], 0);
+        d->streams[0][1] = d->streams[0][2] = 0;
     }
 }
 
@@ -1384,8 +1385,9 @@ void r_draw_indexed_up(Device* d, uint32_t prim, uint32_t vertices, uint32_t pri
                 }
             }
         }
-        d->streams[0][0] = d->streams[0][1] = d->streams[0][2] = 0;
-        d->indices = 0;
+        bind(d->streams[0][0], 0);
+        d->streams[0][1] = d->streams[0][2] = 0;
+        bind(d->indices, 0);
     }
 }
 

@@ -47,6 +47,9 @@ struct Texture : Native {
     uint32_t lod = 0;
     id<MTLTexture> tex = nil;
     bool dirty = true;               // some level's guest data is newer than the texture
+    ~Texture() override {
+        for (uint32_t s : surfaces) destroy(s);  // its levels go with it
+    }
 };
 
 struct Buffer : Native {
@@ -100,6 +103,14 @@ struct Device : Native {
     id<MTLCommandQueue> queue = nil;
     Renderer* renderer = nullptr;
 };
+
+// References as Direct3D 9 counts them: a texture's level surfaces count
+// their texture. The device holds one on everything bound to it (render
+// targets, depth, textures, streams, indices, shaders, declaration), so a game
+// may release its own while the object stays bound.
+void add_ref(uint32_t obj);
+void release(uint32_t obj);
+void bind(uint32_t& slot, uint32_t obj);
 
 // Rendering (d3d9_metal.mm).
 void r_init(Device* d);
