@@ -41,6 +41,7 @@ bool pad_state(PadState* out);
 
 // Called once per presented frame: plays SCIMITAR_KEYS and SCIMITAR_PAD.
 void input_frame(uint64_t frame);
+uint64_t presented_frames();  // the last frame input_frame saw (the F6 overlay's frame rate)
 void pad_frame(uint64_t frame);
 
 // DirectInput's view: DIK scan codes (256 bytes, 0x80 = down), and the mouse's

@@ -1,4 +1,5 @@
 // Keyboard and mouse state for DirectInput and USER32 (win32_window.h).
+#include <atomic>
 #include <cstdlib>
 #include <mutex>
 #include <vector>
@@ -77,7 +78,13 @@ MouseState take_mouse_state() {
 // Scripted keys for unattended runs, as the Mac ports take them:
 // SCIMITAR_KEYS="frame:keycode[:hold],..." (Mac key codes: 36 Return, 49
 // Space, 53 Escape, 125 Down); a key is held `hold` frames (default 4).
+namespace {
+std::atomic<uint64_t> g_presented{0};
+}
+uint64_t presented_frames() { return g_presented.load(std::memory_order_relaxed); }
+
 void input_frame(uint64_t frame) {
+    g_presented.store(frame, std::memory_order_relaxed);
     struct Press {
         uint64_t frame, hold;
         unsigned short key;

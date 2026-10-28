@@ -8,11 +8,20 @@
 //
 // SCIMITAR_HIDDEN=1 keeps the window on screen but transparent and
 // click-through, with no Dock icon and no focus taken, as the Mac ports do.
+//
+// As in the Mac ports: Cmd-Return or Ctrl-Cmd-F toggles full screen (the
+// picture keeps the game's aspect, letterboxed), and F6 shows or hides a
+// statistics overlay (frame rate, CPU, memory); SCIMITAR_STATS=1 starts with
+// it shown. Neither F6 nor keys held with Cmd reach the game.
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/CAMetalLayer.h>
 
+#include <mach/mach.h>
+#include <sys/resource.h>
+
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <deque>
@@ -22,6 +31,34 @@
 #include "win32.h"
 #include "macho.h"
 #include "win32_window.h"
+
+// The window's content: the game's Metal view, as large as fits at the game's
+// aspect, centred on black, with the F6 overlay above it.
+@interface ScimitarGameView : NSView
+@property(nonatomic) NSSize aspect;
+@property(nonatomic, strong) NSView* game;
+@property(nonatomic, strong) NSTextField* stats;
+- (void)layoutGame;
+@end
+
+@implementation ScimitarGameView
+- (void)layoutGame {
+    const NSRect b = self.bounds;
+    NSSize a = self.aspect;
+    if (a.width <= 0 || a.height <= 0) a = b.size;
+    const double s = std::min(b.size.width / a.width, b.size.height / a.height);
+    const double w = std::floor(a.width * s), h = std::floor(a.height * s);
+    self.game.frame = NSMakeRect(std::floor((b.size.width - w) / 2), std::floor((b.size.height - h) / 2), w, h);
+    if (self.stats) {
+        const NSRect g = self.game.frame;
+        [self.stats setFrameOrigin:NSMakePoint(g.origin.x + 8, g.origin.y + g.size.height - self.stats.frame.size.height - 8)];
+    }
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)old {
+    (void)old;
+    [self layoutGame];
+}
+@end
 
 namespace scimitar::win32 {
 
@@ -127,9 +164,76 @@ void app_init() {
         NSMenu* menu = [[NSMenu alloc] init];
         [menu addItemWithTitle:@"Quit Assassin's Creed" action:@selector(terminate:) keyEquivalent:@"q"];
         app.submenu = menu;
+        NSMenuItem* view = [[NSMenuItem alloc] init];
+        [bar addItem:view];
+        NSMenu* view_menu = [[NSMenu alloc] initWithTitle:@"View"];
+        [view_menu addItemWithTitle:@"Toggle Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"\r"];
+        NSMenuItem* fs = [view_menu addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:)
+                                       keyEquivalent:@"f"];
+        fs.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand;
+        view.submenu = view_menu;
         NSApp.mainMenu = bar;
         [NSApp finishLaunching];
     });
+}
+
+// ---- the F6 statistics overlay (main thread) ----
+
+constexpr unsigned short kKeyF6 = 97;
+
+ScimitarGameView* game_view_of(NSWindow* w) {
+    return [w.contentView isKindOfClass:ScimitarGameView.class] ? (ScimitarGameView*)w.contentView : nil;
+}
+
+// Frame rate and time, process CPU (100% = one core) and memory, at most twice a second.
+void update_stats(ScimitarGameView* v, bool force) {
+    if (!v.stats || v.stats.hidden) return;
+    using Clock = std::chrono::steady_clock;
+    static Clock::time_point last = Clock::now();
+    static uint64_t last_frames = presented_frames();
+    static double last_cpu = 0;
+    const auto now = Clock::now();
+    const double dt = std::chrono::duration<double>(now - last).count();
+    if (!force && dt < 0.5) return;
+    rusage ru{};
+    getrusage(RUSAGE_SELF, &ru);
+    const double cpu = ru.ru_utime.tv_sec + ru.ru_utime.tv_usec / 1e6 + ru.ru_stime.tv_sec + ru.ru_stime.tv_usec / 1e6;
+    const uint64_t frames = presented_frames();
+    const double fps = dt > 0 ? (frames - last_frames) / dt : 0;
+    const double cpu_pct = dt > 0 && last_cpu > 0 ? (cpu - last_cpu) / dt * 100 : 0;
+    last = now, last_frames = frames, last_cpu = cpu;
+    task_vm_info_data_t vm{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count);
+    const double MB = 1024.0 * 1024.0;
+    char text[256];
+    std::snprintf(text, sizeof text,
+                  "FPS  %5.1f   %5.2f ms\n"
+                  "CPU  %5.0f%%   (%d cores)\n"
+                  "RAM  %5.0f MB footprint, %.0f MB resident",
+                  fps, fps > 0 ? 1000 / fps : 0.0, cpu_pct, (int)NSProcessInfo.processInfo.activeProcessorCount,
+                  vm.phys_footprint / MB, vm.resident_size / MB);
+    v.stats.stringValue = @(text);
+    [v.stats sizeToFit];
+    [v layoutGame];
+}
+
+void toggle_stats(ScimitarGameView* v) {
+    if (!v) return;
+    if (!v.stats) {
+        NSTextField* t = [NSTextField labelWithString:@""];
+        t.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightMedium];
+        t.textColor = NSColor.whiteColor;
+        t.drawsBackground = YES;
+        t.backgroundColor = [NSColor colorWithWhite:0 alpha:0.55];
+        t.usesSingleLineMode = NO;
+        t.maximumNumberOfLines = 0;
+        t.hidden = YES;
+        [v addSubview:t positioned:NSWindowAbove relativeTo:v.game];
+        v.stats = t;
+    }
+    v.stats.hidden = !v.stats.hidden;
+    update_stats(v, true);
 }
 
 // Mac virtual key codes to Windows virtual keys (0: none).
@@ -166,12 +270,19 @@ void pump_cocoa(Context& c) {
             case NSEventTypeKeyUp: {
                 const uint8_t vk = vk_of(e.keyCode);
                 const bool down = e.type == NSEventTypeKeyDown;
+                if (e.keyCode == kKeyF6) {
+                    if (down && !e.isARepeat) toggle_stats(game_view_of(e.window ?: NSApp.keyWindow));
+                    break;
+                }
+                if (down && (e.modifierFlags & NSEventModifierFlagCommand)) {
+                    [NSApp sendEvent:e];  // the menus' shortcuts: Cmd-Q, Cmd-Return
+                    break;
+                }
                 if (vk) {
                     g_keys[vk] = down ? 0x80 : 0;
                     key_event(e.keyCode, down);
                     if (hwnd) post(hwnd, down ? 0x100 : 0x101, vk, down ? (e.isARepeat ? 0x40000001u : 1u) : 0xc0000001u);
                 }
-                if ((e.modifierFlags & NSEventModifierFlagCommand) && down) [NSApp sendEvent:e];
                 break;
             }
             case NSEventTypeFlagsChanged: {
@@ -203,6 +314,7 @@ void pump_cocoa(Context& c) {
                 break;
             }
         }
+        if (NSWindow* w = NSApp.keyWindow ?: NSApp.windows.firstObject) update_stats(game_view_of(w), false);
     });
 }
 
@@ -229,12 +341,19 @@ void window_size(uint32_t hwnd, int* w, int* h) {
 }
 
 void window_resized(Context& c, uint32_t hwnd, int w, int h) {
+    NSWindow* ns = nil;
     {
         std::lock_guard<std::mutex> lk(g_lock);
         auto it = g_windows.find(hwnd);
         if (it == g_windows.end() || (it->second.w == w && it->second.h == h)) return;
         it->second.w = w, it->second.h = h;
+        ns = it->second.ns;
     }
+    if (ns)
+        on_main(^{
+            ns.contentAspectRatio = NSMakeSize(w, h);
+            if (ScimitarGameView* v = game_view_of(ns)) v.aspect = NSMakeSize(w, h), [v layoutGame];
+        });
     trace("window %x resized to %dx%d", hwnd, w, h);
     send(c, hwnd, 0x0005, 0, (uint32_t)(h << 16 | (w & 0xffff)));  // WM_SIZE, SIZE_RESTORED
 }
@@ -312,12 +431,20 @@ W32(user32, CreateWindowExA) {
         ns.acceptsMouseMovedEvents = YES;
         ns.backgroundColor = NSColor.blackColor;
         ns.releasedWhenClosed = NO;
-        NSView* view = [[NSView alloc] initWithFrame:ns.contentView.bounds];
+        ScimitarGameView* content = [[ScimitarGameView alloc] initWithFrame:ns.contentView.bounds];
+        content.wantsLayer = YES;
+        content.layer.backgroundColor = NSColor.blackColor.CGColor;
+        content.aspect = NSMakeSize(w, h);
+        NSView* view = [[NSView alloc] initWithFrame:content.bounds];
         view.wantsLayer = YES;
         CAMetalLayer* layer = [CAMetalLayer layer];
         layer.backgroundColor = NSColor.blackColor.CGColor;
         view.layer = layer;
-        ns.contentView = view;
+        [content addSubview:view];
+        content.game = view;
+        ns.contentView = content;
+        [content layoutGame];
+        if (std::getenv("SCIMITAR_STATS")) toggle_stats(content);
         [ns center];
         wp->ns = ns;
         wp->view = view;
