@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "game.h"
+#include "scimitar/arb_store.h"
 #include "scimitar/guest_heap.h"
 #include "scimitar/image_loader.h"
 #include "scimitar/imports.h"
@@ -63,6 +64,24 @@ void game::log(const char* fmt, ...) {
     std::fprintf(stderr, "%s: %s", kInfo.id, line);
 }
 
+namespace {
+
+// Gear's allocator, for the ARB program store: shrinks a block in place, as
+// MemAllocDl283::Realloc does when it can (and with the allocator's lock).
+bool gear_shrink(Context& c, uint32_t ptr, uint32_t size) {
+    static const uint32_t marker = guest_symbol_or_0("__ZN4Gear13MemPageMarker4pRefE"),
+                          owner = guest_symbol_or_0("__ZNK4Gear13MemPageMarker20GetAllocatorFromDataEPKv"),
+                          dl_realloc = guest_symbol_or_0("__ZN4Gear13MemAllocDl28315InternalReallocEPvj"),
+                          inplace = guest_symbol_or_0("__ZN4Gear13MemAllocDl28324internal_inplace_reallocEPNS0_12malloc_stateEPvm");
+    if (!marker || !owner || !dl_realloc || !inplace || !c.mem->read<uint32_t>(marker)) return false;
+    const uint32_t allocator = call_guest(c, owner, {c.mem->read<uint32_t>(marker), ptr});
+    // A dlmalloc allocator (MemAllocDl283 or one built on it, by its Realloc).
+    if (!allocator || c.mem->read<uint32_t>(c.mem->read<uint32_t>(allocator) + 16) != dl_realloc) return false;
+    return call_guest(c, inplace, {allocator, allocator + 0x30, ptr, size}) == ptr;  // its malloc_state at +0x30
+}
+
+}  // namespace
+
 #if TARGET_OS_IPHONE
 int game::game_main(int argc, char** argv) {
     const std::string default_app = std::string(std::getenv("HOME")) + "/Documents/" + kInfo.app_name;
@@ -89,6 +108,7 @@ int game::game_main(int argc, char** argv) {
     GuestMemory mem;
     LoadedImage image = load_image(mem, binary);
     bind_imports(mem, image);
+    arb_store::set_shrink(gear_shrink);
 
     // The process as the game sees it.
     std::vector<std::string> args = {binary};
@@ -99,11 +119,12 @@ int game::game_main(int argc, char** argv) {
     const uint32_t g_argv = guest_vector(mem, args), g_envp = guest_vector(mem, env);
     const uint32_t g_apple = guest_vector(mem, {"executable_path=" + binary});
 
-    // The main thread.
-    const uint32_t stack = heap::alloc(mem, kMainStackSize, 16);
+    // The main thread (about 20 KB of its stack used in Florence: 1 MB in a small window).
+    const uint32_t main_stack = guest_layout() == GuestLayout::Window ? 1u << 20 : kMainStackSize;
+    const uint32_t stack = heap::alloc(mem, main_stack, 16);
     Context c;
     c.mem = &mem;
-    c.esp = ((stack + kMainStackSize) & ~15u) - 12;
+    c.esp = ((stack + main_stack) & ~15u) - 12;
     set_thread_context(&c);
 
     if (kInfo.start) kInfo.start();

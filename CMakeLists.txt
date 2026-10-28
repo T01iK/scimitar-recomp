@@ -22,7 +22,8 @@ set(SCIMITAR_PLATFORM_SOURCES platform/src/posix_io.cpp platform/src/libc_mem.cp
     platform/src/libc_conv.cpp platform/src/libc_process.cpp platform/src/stdio.cpp
     platform/src/posix_fs.cpp platform/src/data_imports.cpp platform/src/bridge.cpp
     platform/src/cf.cpp platform/src/audio.cpp platform/src/iokit.cpp platform/src/carbon_fork.cpp
-    platform/src/coregraphics.cpp platform/src/bink.cpp platform/src/d3d9_arb.cpp)
+    platform/src/coregraphics.cpp platform/src/bink.cpp platform/src/d3d9_arb.cpp
+    platform/src/arb_store.cpp)
 set(SCIMITAR_METAL_SOURCES platform/src/metal/backend.mm platform/src/metal/shims.mm platform/src/metal/dump.mm)
 set(SCIMITAR_RUNTIME_SOURCES runtime/src/guest_memory.cpp runtime/src/runtime.cpp
     runtime/src/image_loader.cpp runtime/src/x87.cpp runtime/src/sse.cpp)

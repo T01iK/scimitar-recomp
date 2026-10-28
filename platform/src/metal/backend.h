@@ -34,7 +34,9 @@ constexpr int kVertexBufferBase = 1;  // vertex buffers 1..30; constants at 0
 // ---- memory ----
 
 // GPU-visible storage inside guest memory: guest heap blocks wrapped once as
-// MTLBuffers (no copies), sub-allocated in power-of-two classes.
+// MTLBuffers (no copies). Buffers up to 1 MB are sub-allocated from 8 MB chunks
+// in classes four to an octave (a block wastes at most a fifth of its size);
+// larger ones get a heap block of their own, rounded to 16 KB pages.
 struct Block {
     id<MTLBuffer> buffer = nil;
     uint32_t offset = 0;  // in `buffer`
@@ -59,7 +61,8 @@ private:
     GuestMemory* mem_ = nullptr;
     id<MTLDevice> dev_ = nil;
     std::vector<Chunk> chunks_;  // the last one is carved
-    std::vector<Block> free_[32];
+    static constexpr int kClasses = 4 * 12 + 1;  // 256 bytes to 1 MB
+    std::vector<Block> free_[kClasses];
     uint64_t bytes_ = 0;
     Block carve(uint32_t size, int cls);
 };

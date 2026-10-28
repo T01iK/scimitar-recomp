@@ -11,6 +11,7 @@
 #include <pthread.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -204,12 +205,14 @@ std::shared_ptr<GuestThread> thread_by_index(uint32_t k) {
 
 // Attributes live in the guest pthread_attr_t: [0] marker, [4] stack size,
 // [8] detach state.
-constexpr uint32_t kAttrMarker = 0x41545452, kDefaultStack = 1u << 20;
+constexpr uint32_t kAttrMarker = 0x41545452, kDefaultStack = 1u << 20, kWindowStack = 256u << 10;
 
 uint32_t create(Context& c, bool suspended) {
     const uint32_t out = arg32(c, 0), attr = arg32(c, 1), start = arg32(c, 2), arg = arg32(c, 3);
     if (std::getenv("SCIMITAR_TRACE_THREADS"))
-        std::fprintf(stderr, "pthread_create%s(start %08x) from %08x\n", suspended ? "_suspended_np" : "", start,
+        std::fprintf(stderr, "pthread_create%s(start %08x, stack %u KB asked) from %08x\n",
+                     suspended ? "_suspended_np" : "", start,
+                     attr && c.mem->read<uint32_t>(attr) == kAttrMarker ? c.mem->read<uint32_t>(attr + 4) >> 10 : 0,
                      c.mem->read<uint32_t>(c.esp));
     auto t = std::make_shared<GuestThread>();
     t->index = g_next_thread++;
@@ -217,6 +220,9 @@ uint32_t create(Context& c, bool suspended) {
     t->stack_size = kDefaultStack;
     if (attr && c.mem->read<uint32_t>(attr) == kAttrMarker && c.mem->read<uint32_t>(attr + 4) >= 0x10000)
         t->stack_size = c.mem->read<uint32_t>(attr + 4);
+    // In a small window every stack byte is real memory: AC2's threads use at
+    // most 60 KB in Florence (the heap report), so 256 KB each.
+    if (guest_layout() == GuestLayout::Window) t->stack_size = std::min<uint32_t>(t->stack_size, kWindowStack);
     t->stack = heap::alloc(*c.mem, t->stack_size, 16);
     if (!t->stack) return 35;  // EAGAIN
     {

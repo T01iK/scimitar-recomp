@@ -1,6 +1,7 @@
 // Memory and string imports from libSystem.
 #include <cstring>
 
+#include "scimitar/arb_store.h"
 #include "scimitar/imports.h"
 
 namespace scimitar::imports {
@@ -12,6 +13,7 @@ void imp_memcpy(Context& c) {
         fatal("memcpy: range outside guest memory (%08x <- %08x, %u)", dst, src, n);
     // memmove: identical for valid (non-overlapping) calls, defined otherwise.
     std::memmove(c.mem->ptr(dst), c.mem->ptr(src), n);
+    arb_store::on_copy(c, dst, n);  // the loader copying shader program text
     shim_return(c, dst);
 }
 

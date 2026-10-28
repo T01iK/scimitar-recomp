@@ -6,6 +6,7 @@
 #include <chrono>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -209,9 +210,21 @@ struct ClearIn {
 
 // ---- memory ----
 
+namespace {
+// Class k holds 256 * 2^(k/4) bytes, rounded up to 256.
+uint32_t class_size(int k) {
+    static const auto sizes = [] {
+        std::array<uint32_t, 64> s{};
+        for (int i = 0; i < 64; i++) s[i] = ((uint32_t)std::ceil(256.0 * std::exp2(i / 4.0)) + 255) & ~255u;
+        return s;
+    }();
+    return sizes[k];
+}
+}  // namespace
+
 Block Arena::alloc(uint32_t size) {
     size = std::max<uint32_t>(size, 1);
-    if (size > (16u << 20)) {
+    if (size > class_size(kClasses - 1)) {
         const uint32_t n = (size + 16383) & ~16383u;
         const uint32_t g = heap::alloc(*mem_, n, 16384);
         if (!g) fatal("metal: guest heap exhausted (%u bytes for a buffer)", n);
@@ -221,17 +234,17 @@ Block Arena::alloc(uint32_t size) {
         return Block{b, 0, g, n, -1};
     }
     int cls = 0;
-    while ((256u << cls) < size) cls++;
+    while (class_size(cls) < size) cls++;
     if (!free_[cls].empty()) {
         Block b = free_[cls].back();
         free_[cls].pop_back();
         return b;
     }
-    return carve(256u << cls, cls);
+    return carve(class_size(cls), cls);
 }
 
 Block Arena::carve(uint32_t size, int cls) {
-    constexpr uint32_t kChunk = 64u << 20;
+    constexpr uint32_t kChunk = 8u << 20;
     if (chunks_.empty() || chunks_.back().used + size > chunks_.back().size) {
         const uint32_t g = heap::alloc(*mem_, kChunk, 16384);
         if (!g) fatal("metal: guest heap exhausted (a %u-byte buffer arena chunk)", kChunk);

@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "scimitar/arb_store.h"
 #include "scimitar/imports.h"
 #include "scimitar/metal_gl.h"
 #include "scimitar/runtime.h"
@@ -501,7 +502,7 @@ SHIM(glUnmapBufferARB) { shim_return(c, B().unmap_buffer(arg32(c, 0)) ? GL_TRUE 
 // ---- programs ----
 // glProgramStringARB(target, format, length, string)
 SHIM(glProgramStringARB) {
-    const std::string text((const char*)c.mem->ptr(arg32(c, 3)), arg32(c, 2));
+    const std::string text = arb_store::text(*c.mem, arg32(c, 3), arg32(c, 2));
     B().program_string(arg32(c, 0), text);
     RET;
 }

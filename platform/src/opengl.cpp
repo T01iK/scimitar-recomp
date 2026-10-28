@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#include "scimitar/arb_store.h"
 #include "scimitar/guest_heap.h"
 #include "scimitar/imports.h"
 #include "scimitar/runtime.h"
@@ -655,7 +656,7 @@ void imp_glDrawElements(Context& c) { METAL(glDrawElements) log_call(__func__, c
 // ---- programs ----
 void imp_glProgramStringARB(Context& c) { METAL(glProgramStringARB) log_call(__func__, c, 4);
     const GLenum target = arg32(c, 0), format = arg32(c, 1);
-    std::string text((const char*)c.mem->ptr(arg32(c, 3)), arg32(c, 2));
+    std::string text = arb_store::text(*c.mem, arg32(c, 3), arg32(c, 2));
     for (size_t p = text.find("vertex.attrib["); p != std::string::npos; p = text.find("vertex.attrib[", p + 1)) {
         const size_t close = text.find(']', p);
         if (close != std::string::npos && text.compare(close + 1, 10, ".secondary") == 0) text.erase(close + 1, 10);

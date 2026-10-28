@@ -33,7 +33,7 @@ add_executable(scimitar-bench tests/bench/bench.cpp tests/bench/main_vita.cpp te
                ${BENCH_GEN} ${LZO_GEN})
 set_source_files_properties(tests/bench/kernels.c PROPERTIES COMPILE_OPTIONS
                             "-O2;-fno-math-errno;-fno-tree-vectorize")
-set_source_files_properties(${BENCH_GEN} ${LZO_GEN} PROPERTIES COMPILE_OPTIONS "-O2")
+set_source_files_properties(${BENCH_GEN} ${LZO_GEN} PROPERTIES COMPILE_OPTIONS "-O2;-fwrapv-pointer")
 target_link_libraries(scimitar-bench PRIVATE scimitar_runtime pthread SceKernelThreadMgr_stub
                       ScePower_stub SceIofilemgr_stub SceLibKernel_stub)
 vita_create_self(eboot.bin scimitar-bench)
@@ -42,3 +42,21 @@ vita_create_vpk(scimitar-bench.vpk ${VITA_BENCH_TITLEID} eboot.bin
     NAME "scimitar bench"
     FILE ${BENCH_EXE} kernels.exe
     FILE ${CMAKE_SOURCE_DIR}/tests/lzo/vectors/140.lzo 140.lzo)
+
+# The translated game (SCIMITAR_VITA_GAME=ON): the gen/full sources of a Mac
+# build with SCIMITAR_FULL_IMAGE=ON, compiled for the Vita. For now this
+# measures their size and whether a module that large loads (ac2-loadtest).
+option(SCIMITAR_VITA_GAME "Compile the translated AC2 for the Vita" OFF)
+if(SCIMITAR_VITA_GAME)
+    set(SCIMITAR_GEN_DIR "${SCIMITAR_HOST_BUILD}/gen/full"
+        CACHE PATH "The translated game (gen/full of a Mac build with SCIMITAR_FULL_IMAGE=ON)")
+    file(GLOB AC2_GEN_SOURCES "${SCIMITAR_GEN_DIR}/ac2_*.cpp")
+    if(NOT AC2_GEN_SOURCES)
+        message(FATAL_ERROR "No translated game in ${SCIMITAR_GEN_DIR}")
+    endif()
+    add_library(ac2_full STATIC ${AC2_GEN_SOURCES})
+    target_link_libraries(ac2_full PUBLIC scimitar_runtime)
+    # Guest addresses are added to the window's base in 32-bit pointers: let
+    # that wrap rather than be undefined (GCC otherwise bounds loops by it).
+    set_source_files_properties(${AC2_GEN_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2;-fwrapv-pointer")
+endif()

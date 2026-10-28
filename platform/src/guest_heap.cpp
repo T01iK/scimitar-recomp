@@ -20,6 +20,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "scimitar/arb_store.h"
 #include "scimitar/imports.h"
 #include "scimitar/runtime.h"
 
@@ -239,6 +240,7 @@ void report(GuestMemory& m) {
     std::lock_guard<std::mutex> lock(t.mutex);
     struct Sum {
         uint64_t bytes = 0, zero = 0, blocks = 0;
+        uint64_t most_used = 0;  // of one block: its bytes outside whole zero pages
     };
     std::vector<Sum> sums(t.origins.size());
     uint64_t total = 0, total_zero = 0;
@@ -246,13 +248,23 @@ void report(GuestMemory& m) {
         Sum& s = sums[e.second];
         s.bytes += e.first, s.blocks++;
         total += e.first;
+        uint64_t zero = 0;
         for (uint32_t a = (p + 4095) & ~4095u; a + 4096 <= p + e.first; a += 4096)
-            if (zero_page(m.ptr(a))) s.zero += 4096, total_zero += 4096;
+            if (zero_page(m.ptr(a))) zero += 4096;
+        s.zero += zero, total_zero += zero;
+        s.most_used = std::max<uint64_t>(s.most_used, e.first - zero);
     }
     const Usage u = usage();
     std::fprintf(stderr, "heap-report: %llu MB live in %zu blocks (%llu MB of whole zero pages), %llu MB carved\n",
                  (unsigned long long)(total >> 20), t.live.size(), (unsigned long long)(total_zero >> 20),
                  (unsigned long long)(u.carved >> 20));
+    if (arb_store::enabled()) {
+        const arb_store::Stats a = arb_store::stats();
+        std::fprintf(stderr, "heap-report: ARB program store: %llu programs, %llu MB of text moved out: "
+                             "%llu MB given back to the game's allocator, %llu MB of whole pages zeroed\n",
+                     (unsigned long long)a.programs, (unsigned long long)(a.bytes >> 20),
+                     (unsigned long long)(a.shrunk >> 20), (unsigned long long)(a.released >> 20));
+    }
     std::vector<uint32_t> order(sums.size());
     for (uint32_t k = 0; k < order.size(); k++) order[k] = k;
     std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return sums[a].bytes > sums[b].bytes; });
@@ -270,9 +282,10 @@ void report(GuestMemory& m) {
                 where += buf;
             }
         }
-        std::fprintf(stderr, "heap-report: %9llu KB %8llu blocks %9llu KB zero |%s\n",
+        std::fprintf(stderr, "heap-report: %9llu KB %8llu blocks %9llu KB zero %8llu KB most used in one |%s\n",
                      (unsigned long long)(sums[k].bytes >> 10), (unsigned long long)sums[k].blocks,
-                     (unsigned long long)(sums[k].zero >> 10), where.c_str());
+                     (unsigned long long)(sums[k].zero >> 10), (unsigned long long)(sums[k].most_used >> 10),
+                     where.c_str());
     }
 }
 
