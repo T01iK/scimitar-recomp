@@ -260,11 +260,27 @@ below), and run it hidden and muted.
   a texture's level surfaces now share the texture's reference count.
 - **Names from ACB Mac** (scripts outside the repository): 1,932 seed pairs
   from unique strings and constants, extended along call graphs and through
-  vtables (GCC's two destructor slots folded to MSVC's one): 4,862-5,511 ACR
-  functions and 478-574 vtables named. Recovering held-out seeds, every match
-  was correct (42 of 42), but recall is low: most functions are reached only
-  virtually and many vtables changed length between the games. Enough to name
-  `Engine::Initialize` and `Initialize_BootStrapEngine` in backtraces.
+  vtables (GCC's two destructor slots folded to MSVC's one): about 5,200 ACR
+  functions and 480 vtables named. Recovering held-out seeds, every match was
+  correct (42 of 42), but recall is low: most functions are reached only
+  virtually, inlining differs between the compilers and many vtables changed
+  length between the games. Aligning unequal call lists around matched callees
+  names 7,639 but only 79% correctly. Enough to name `Engine::Initialize` and
+  `Initialize_BootStrapEngine` in backtraces.
+
+**The archives' shaders** (extracted from the 22 archives' decompressed
+data: length-prefixed D3D9 programs): 12,728 distinct, 1,982 `vs_3_0` and
+10,742 `ps_3_0` (plus four `ps_1_x`/`ps_2_x`). They use five bool constants:
+`g_VolumeFogEnabled` (b3, 10,285 shaders), `g_UseDepthTextureShadows` (b15 in
+pixel shaders, 8,399), `g_DeconstructionEnabled` (b15 in vertex shaders,
+1,982), `g_SpritesReferencePointEnabled` (b2), `g_HasSun` (b0). The D3D9 →
+ARB → MSL path of the AC2 PC-data work maps bool registers to float
+registers (`ArbOptions::bool_registers`); with AC2's name-based mapping
+(`d3d9_arb_check`) only 2,389 translate, but with every bool register given a
+float slot of its own, as a Direct3D 9 device that copies its bool constants
+there would do, **12,696 of the 12,728 translate, compile with this Mac's
+OpenGL, and convert to MSL that Metal compiles**. Refused: 28 with input usage 5 and four with a
+relative destination register.
 
 Next: the Direct3D 9 renderer (shared with AC1; the D3D9 bytecode translator
 from the PC-data work and the Metal backend are its parts), the host mix for
