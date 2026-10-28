@@ -79,6 +79,47 @@ A shared Direct3D fix: `GetDevice` (on any resource) and `GetDirect3D` add a
 reference as Direct3D's do. The game asks a surface for its device and releases
 it, which destroyed the device right after `CreateDevice`.
 
+## Names
+
+PoP has no symbols and no engine RTTI, so its functions borrow names the way AC1's
+did ([AC1_WINDOWS.md](AC1_WINDOWS.md), "Names from AC2 Mac"), through AC1. Matched
+2026-10-29 (scripts and the result outside the repository, in
+`rea-evidence/pop-names/`; the names come from Ubisoft's binaries):
+
+- **PoP to AC1.** Both are MSVC builds, so equal code (instructions with addresses
+  masked, at least 12 of them, unique on each side) is an anchor: 5,508 pairs.
+  There are also 866 pairs from strings and constants, and 6,041 pairs of very
+  similar code (each the other's best by a margin, 804 of them new). Where two
+  kinds of anchor name the same function, they never disagree (580 times). Pairs
+  then spread along call lists, unique callers, callee sets, vtables (paired
+  through matched constructors, or through slots that point into one AC1 vtable)
+  and gaps in address order. Every pair needs similar code. **12,446 of 59,066**
+  functions are matched. Of half the string and constant anchors held out, spreading
+  recovered 227 correctly, 2 wrongly, and did not reach 183. Of half the
+  equal-code anchors, it recovered 2,199 correctly and 2 wrongly. About half of
+  PoP's code looks like nothing in AC1 (similarity under 0.3).
+- **PoP to AC2 Mac directly** (seeded by the AC1 route, by AC1-paired vtables
+  matched to AC2's vtable of the same class, and by strings): 916 pairs, 295 of
+  them names the AC1 route lacks.
+- **Class IDs.** A Scimitar class's `GetClassID` is `mov $crc32("Name"), %eax;
+  ret` (slot 6), and the names are strings in the executable. That names 2,167 PoP
+  vtables (2,032 classes, PoP's own included: `BhvNPC`, `PopMarketingCamera`), and
+  through them the Object virtuals: slots 0-6 are the destructor, `Serialize`,
+  `FastLoad`, a shared stub, `Duplicate`, `GetClassDescriptor` and `GetClassID`.
+  Checked against them, 245 of 256 names carried over from AC1 or AC2 have the
+  right class. The 11 wrong ones are `FastLoad`/`Duplicate` of classes with the
+  same layout, and there the class ID wins.
+- **Result** (`pop_names.tsv`: address, name, source, counterpart): **16,031
+  functions**. 1,043 have AC2 names (748 through AC1, 295 directly), among them
+  `scimitar::EngineLoop::Enter`, `Engine::Initialize`, `Engine::RegisterClasses`,
+  `GameBootstrap::Initialize` and `LoadingThread::ThreadRun`. 8,990 are a class's
+  standard virtuals from its class ID. 5,998 are only `Class::vslot_N` (from class
+  IDs, AC1's RTTI, or AC1-paired vtables). Tiny functions in many vtables are
+  code the linker folded, and their names say `[shared by N vtables]`.
+
+`rea-evidence/pop-names/scripts/crash.py LOG build-pop/pop` shows the names in
+backtraces. The translation doesn't use them.
+
 ## Status
 
 **2026-10-28 (night): playable from start to gameplay**, hidden and muted in
