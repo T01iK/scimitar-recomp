@@ -200,15 +200,34 @@ months.
 
 ## Status
 
+### 2026-10-28 (night, later)
+
+`build/acr` (`cmake -DSCIMITAR_FULL_IMAGE=ON -DSCIMITAR_GAMES=acr`, target
+`acr`; or `ac1;acr` with AC1) builds from the repository: the executable
+translated whole in 64 parts, linked with AC1's Windows layer and ACR's own
+pieces (7 minutes to build). Run from the repository's root like the other
+ports; it finds `ACRSP.exe` at `../windows-releases/Steam/Assassin's Creed
+Revelations/` (or `$ACR_EXE`, or a path to the `.exe` as the first argument).
+
+How far it gets, unattended (`SCIMITAR_HIDDEN=1 SCIMITAR_MUTE=1`,
+`SCIMITAR_KEYS` pressing Return): the window, the Direct3D 9 device on Metal,
+the Ubisoft logo and the disclaimer (the first frame drawn by the game shows
+the disclaimer's text), the title screen; Return goes on to the menus: the
+game scans its downloadable content archives, reads `version.bin`, loads its
+profile through Orbit (it wrote `acr/saves/p40-1.sav` and its settings INI on
+an earlier run) and starts the "Previously on" video; no crash in two and a
+half minutes. Everything after the disclaimer is black: the game draws 60 to
+110 calls a frame in the menus, all its shaders translate, but nothing shows
+yet (under investigation in the Direct3D 9 renderer, which AC1 brought up
+for its own title screen the same night). Sound: DirectSound is mixed to the
+host (AC1's), untried with sound on.
+
 ### 2026-10-28 (night)
 
-How far it gets: **the recompiled `ACRSP.exe` starts, creates its window and
-Direct3D 9 device, plays the Ubisoft logo and the disclaimer videos, loads the
-title-screen archives and runs its main loop** (51,600 frames and 3.4 million
-draw calls presented in two minutes, no crash). Nothing it draws is visible
-yet: the Direct3D 9 layer (AC1's, in progress) clears the screen and counts
-draws but does not execute them. Sound is silent the same way (DirectSound
-voices advance, nothing is mixed to the host yet).
+How far it got first: the window, the Direct3D 9 device, the Ubisoft logo and
+the disclaimer videos, the title-screen archives and the main loop (51,600
+frames and 3.4 million draw calls in two minutes, no crash), before the
+renderer drew anything.
 
 The run, step by step (`SCIMITAR_TRACE_WIN32=1`): the MSVC C runtime and the
 static initializers; `WinMain`; the special folders, `localization.lang`, the
@@ -221,21 +240,18 @@ constant tables; the GPU vendor libraries (absent); `ubi_logo.bik`;
 `DataPC_WhiteRoom.forge`, `DataPC_TitleScreen.forge`; device `Reset`;
 `warning_disclaimer.bik`, `enddemo.bik`; the main loop.
 
-How it is built (until it has a CMake target): `../build-acr` (outside the
-repository) holds a recompiler with the changes below, the translated image
-(64 parts) and scripts that link `acr` from it, the runtime, the Mac platform
-library and `platform/win32` (AC1's Windows layer plus the files listed
-below), and run it hidden and muted.
-
 - **Function discovery with relocations.** With AC1's PE front end
   (commit 58f49bb) plus relocation-driven discovery (code addresses only from
-  relocated data words outside code and relocated immediates): 274,547
+  relocated data words outside code and relocated immediates; now in
+  `recomp/src/flow.cpp`, for images that have relocations): 274,540
   functions, **100.0% translatable**, 8.18M instructions. Without relocations
   the same front end found 188,802 functions and 6.5M instructions: code
   reached only through vtables was missing (the C runtime stores the address
   of a `TlsAlloc` wrapper that follows a `ret`, without padding, and calls it),
-  and ~200 "functions" were data decoded as code. The 17 left as stubs: 16
-  short pieces with `int 6` (probably data) and one MMX `movntq` copy loop.
+  and ~200 "functions" were data decoded as code. The one left as a stub: an
+  MMX `movntq` copy loop. AC1's later discovery (runs of code addresses in
+  data) finds 254,302 but misses the C runtime's x87 dispatch labels, stored
+  unaligned in `.data` (the game calls one at its title screen).
 - **The whole image translates and compiles**: 37 s to translate, about
   5 minutes to compile at `-O2` on 10 cores, 179 MB of objects.
 - **Translator fixes** (both PE only): a function whose entry jumps back to
