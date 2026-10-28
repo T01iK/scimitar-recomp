@@ -334,6 +334,8 @@ void dv_GetGammaRamp(Context& c) {
 uint32_t make_texture(uint32_t vt, uint32_t w, uint32_t h, uint32_t depth, uint32_t levels, uint32_t usage,
                       uint32_t fmt, uint32_t pool, bool cube, bool volume) {
     auto* t = new Texture;
+    trace("CreateTexture %ux%ux%u levels %u usage %x format %x pool %u%s", w, h, depth, levels, usage, fmt, pool,
+          cube ? " cube" : volume ? " volume" : "");
     t->width = w, t->height = h, t->depth = depth, t->usage = usage, t->format = fmt, t->pool = pool;
     t->cube = cube, t->volume = volume;
     uint32_t full = 1;

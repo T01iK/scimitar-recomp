@@ -394,6 +394,31 @@ bool resolve_table(const DecodedFunction& fn, const Insn& j, const Image& image,
             lea->ops[1].mem.disp.value != 0)
             return false;
         table = static_cast<uint32_t>(op.mem.disp.value);
+    } else if (op.type == ZYDIS_OPERAND_TYPE_REGISTER && image.is_pe() && previous(fn, j.addr) &&
+               previous(fn, j.addr)->in.mnemonic == ZYDIS_MNEMONIC_MOV &&
+               is_reg(previous(fn, j.addr)->ops[0], reg32(op.reg.value)) &&
+               previous(fn, j.addr)->ops[1].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+               previous(fn, j.addr)->ops[1].mem.base == ZYDIS_REGISTER_NONE &&
+               previous(fn, j.addr)->ops[1].mem.index != ZYDIS_REGISTER_NONE &&
+               previous(fn, j.addr)->ops[1].mem.scale == 4) {
+        // MSVC (hand-written assembly): `mov T(,%idx,4), %r; jmp *%r`.
+        const Insn* mv = previous(fn, j.addr);
+        table = static_cast<uint32_t>(mv->ops[1].mem.disp.value);
+        const ZydisRegister idx = reg32(mv->ops[1].mem.index);
+        const uint32_t bounded = table_bound(fn, mv->addr, idx);
+        const uint32_t n = bounded ? bounded : 64;  // no check: the table ends at its first foreign entry
+        std::set<uint32_t> seen;
+        for (uint32_t k = 0; k < n; k++) {
+            const uint8_t* p = image.at(table + 4 * k, 4);
+            if (!p) break;
+            uint32_t e;
+            std::memcpy(&e, p, 4);
+            // Entries that discovery made functions (data pointers) run as tail calls.
+            if (e < fn.lo || e >= fn.end || (!bounded && image.function_at(e))) break;
+            if (seen.insert(e).second) cases->push_back(e);
+        }
+        if (cases->empty()) return false;
+        return true;
     } else if (op.type == ZYDIS_OPERAND_TYPE_REGISTER) {
         const ZydisRegister r = reg32(op.reg.value);
         const Insn* add = previous(fn, j.addr);
@@ -775,6 +800,10 @@ size_t discover_pe_functions(Image& image) {
     // to fall in the code range; they are checked once everything is decoded.
     std::map<uint32_t, std::string> starts;
     std::set<uint32_t> weak;
+    // Targets of direct calls from several functions: entries, whatever else
+    // reaches them (a garbage start's call targets are random, so one caller
+    // is not enough).
+    std::map<uint32_t, std::set<uint32_t>> callers;
     auto byte_at = [&](uint32_t a) -> int {
         const uint8_t* p = image.at(a, 1);
         return p ? *p : -1;
@@ -819,14 +848,24 @@ size_t discover_pe_functions(Image& image) {
     for (const Vtable& v : image.vtables())
         for (size_t k = 0; k < v.slots.size(); k++)
             add(v.slots[k], rtti_class(v.type) + "::vf" + std::to_string(k), false);
+    // Words in data: code addresses that look like a start, and any code
+    // address in a run of them (tables of code addresses, such as the C
+    // runtime's x87 dispatch tables, whose entries are labels).
     for (const Section& sec : image.sections()) {
         if (sec.flags & 0x20000000u) continue;  // code
-        for (uint32_t a = sec.addr; a + 4 <= sec.addr + sec.size; a += 4) {
+        auto word = [&](uint32_t a, uint32_t* v) {
+            if (a < sec.addr || a + 4 > sec.addr + sec.size) return false;
             const uint8_t* p = image.at(a, 4);
-            if (!p) break;
-            uint32_t v;
-            std::memcpy(&v, p, 4);
-            if (plausible(v)) add(v, sub(v), false);
+            if (!p) return false;
+            std::memcpy(v, p, 4);
+            return true;
+        };
+        for (uint32_t a = sec.addr; a + 4 <= sec.addr + sec.size; a += 4) {
+            uint32_t v, w;
+            if (!word(a, &v)) break;
+            if (!image.code_section(v)) continue;
+            const bool in_run = (word(a - 4, &w) && image.code_section(w)) || (word(a + 4, &w) && image.code_section(w));
+            if (plausible(v) || in_run) add(v, sub(v), false);
         }
     }
     // Decoding reveals more: calls (strong if the caller is), and addresses
@@ -842,8 +881,10 @@ size_t discover_pe_functions(Image& image) {
                 const DecodedFunction fn = decode_image_function(image, *f);
                 for (const auto& [ia, i] : fn.insns) {
                     if (i.in.mnemonic == ZYDIS_MNEMONIC_CALL && i.target && i.xfer != Xfer::CallImport &&
-                        i.xfer != Xfer::CallNext && image.code_section(i.target))
+                        i.xfer != Xfer::CallNext && image.code_section(i.target)) {
                         found.push_back({i.target, strong});
+                        callers[i.target].insert(a);
+                    }
                     for (unsigned k = 0; k < i.in.operand_count_visible; k++) {
                         const auto& op = i.ops[k];
                         if (op.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !op.imm.is_relative &&
@@ -873,17 +914,52 @@ size_t discover_pe_functions(Image& image) {
         std::set<uint32_t> jcc_targets, bad;
         for (const Function& f : image.functions()) {
             const DecodedFunction fn = decode_image_function(image, f);
-            bool own_errors = false;
-            if (weak.count(f.addr))
-                for (const std::string& e : fn.errors)
-                    if (e.rfind("unsupported instruction", 0) != 0) own_errors = true;
+            // Only strong functions are evidence against weak starts: a weak
+            // one may be garbage itself (weak starts that disagree with each
+            // other are both kept; splitting code is safe, flags are passed).
+            const bool trusted = !weak.count(f.addr);
             for (const auto& [ia, i] : fn.insns) {
-                // A function dropped for its own errors does not overlap others.
-                if (!own_errors) insns.push_back({ia, i.in.length});
+                if (!trusted) continue;
+                insns.push_back({ia, i.in.length});
+                // MSVC functions never run into the next one (but after calls
+                // that do not return): a weak start this code runs into is
+                // inside it.
+                const uint32_t next = ia + i.in.length;
+                if (i.falls_through && fn.falls_into.count(next) && i.in.mnemonic != ZYDIS_MNEMONIC_CALL &&
+                    i.in.mnemonic != ZYDIS_MNEMONIC_NOP)
+                    jcc_targets.insert(next);
                 if ((i.xfer == Xfer::None || i.xfer == Xfer::CondTailCall) && is_jcc(i.in.mnemonic) &&
                     i.target != f.addr)
                     jcc_targets.insert(i.target);
             }
+            // Instructions a game never runs (I/O, BCD, far pointers, system):
+            // a weak start decoding to them is data.
+            if (weak.count(f.addr))
+                for (const auto& [ia, i] : fn.insns)
+                    switch (i.in.mnemonic) {
+                    case ZYDIS_MNEMONIC_IN: case ZYDIS_MNEMONIC_OUT: case ZYDIS_MNEMONIC_INSB:
+                    case ZYDIS_MNEMONIC_INSD: case ZYDIS_MNEMONIC_INSW: case ZYDIS_MNEMONIC_OUTSB:
+                    case ZYDIS_MNEMONIC_OUTSD: case ZYDIS_MNEMONIC_OUTSW: case ZYDIS_MNEMONIC_LES:
+                    case ZYDIS_MNEMONIC_LDS: case ZYDIS_MNEMONIC_LSS: case ZYDIS_MNEMONIC_LFS:
+                    case ZYDIS_MNEMONIC_LGS: case ZYDIS_MNEMONIC_ENTER: case ZYDIS_MNEMONIC_INT:
+                    case ZYDIS_MNEMONIC_INT1: case ZYDIS_MNEMONIC_INTO: case ZYDIS_MNEMONIC_BOUND:
+                    case ZYDIS_MNEMONIC_AAA: case ZYDIS_MNEMONIC_AAS: case ZYDIS_MNEMONIC_AAM:
+                    case ZYDIS_MNEMONIC_AAD: case ZYDIS_MNEMONIC_DAA: case ZYDIS_MNEMONIC_DAS:
+                    case ZYDIS_MNEMONIC_ARPL: case ZYDIS_MNEMONIC_IRETD: case ZYDIS_MNEMONIC_IRET:
+                    case ZYDIS_MNEMONIC_CLI: case ZYDIS_MNEMONIC_STI: case ZYDIS_MNEMONIC_SALC:
+                    case ZYDIS_MNEMONIC_HLT:
+                        bad.insert(f.addr);
+                        break;
+                    default:
+                        if (i.in.operand_count_visible > 0 && i.ops[0].type == ZYDIS_OPERAND_TYPE_POINTER)
+                            bad.insert(f.addr);  // far call/jmp
+                        for (unsigned k = 0; k < i.in.operand_count_visible; k++)
+                            if (i.ops[k].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                                ZydisRegisterGetClass(i.ops[k].reg.value) == ZYDIS_REGCLASS_SEGMENT &&
+                                i.in.mnemonic != ZYDIS_MNEMONIC_MOV && i.in.mnemonic != ZYDIS_MNEMONIC_PUSH)
+                                bad.insert(f.addr);  // pop es & co.
+                        break;
+                    }
             if (weak.count(f.addr))
                 for (const std::string& e : fn.errors)
                     if (e.rfind("unsupported instruction", 0) != 0) {
@@ -895,7 +971,8 @@ size_t discover_pe_functions(Image& image) {
         }
         std::sort(insns.begin(), insns.end());
         for (uint32_t w : weak) {
-            if (jcc_targets.count(w)) bad.insert(w);
+            const auto cl = callers.find(w);
+            if (jcc_targets.count(w) && (cl == callers.end() || cl->second.size() < 2)) bad.insert(w);
             auto it = std::lower_bound(insns.begin(), insns.end(), std::make_pair(w - 15, (uint8_t)0));
             for (; it != insns.end() && it->first < w; ++it)
                 if (it->first + it->second > w) bad.insert(w);

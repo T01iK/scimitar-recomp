@@ -197,6 +197,23 @@ id<MTLTexture> make_texture(MTLTextureType type, const Format& f, uint32_t w, ui
 
 void upload(id<MTLTexture> tex, const Surface* s, uint32_t level, uint32_t slice, uint32_t depth_slices) {
     const Format f = format_of(s->format);
+    if (const char* dir = std::getenv("SCIMITAR_DUMP_TEXTURES"); dir && level == 0 && s->width >= 256 &&
+                                                                   (s->format == 21 || s->format == 22)) {
+        static int n = 0;
+        ::mkdir(dir, 0755);
+        char path[1024];
+        std::snprintf(path, sizeof path, "%s/tex_%04d_%ux%u.ppm", dir, n++, s->width, s->height);
+        if (FILE* fp = std::fopen(path, "wb")) {
+            std::fprintf(fp, "P6\n%u %u\n255\n", s->width, s->height);
+            for (uint32_t y = 0; y < s->height; y++)
+                for (uint32_t x = 0; x < s->width; x++) {
+                    const uint8_t* p = gptr(s->data + y * s->pitch + 4 * x);
+                    const uint8_t rgb[3] = {p[2], p[1], p[0]};
+                    std::fwrite(rgb, 1, 3, fp);
+                }
+            std::fclose(fp);
+        }
+    }
     if (tex.storageMode == MTLStorageModePrivate) return;
     const uint32_t w = s->width, h = depth_slices > 1 ? s->height / depth_slices : s->height;
     const uint32_t rows = format_rows(s->format, h);
@@ -236,10 +253,31 @@ id<MTLTexture> texture_of(Texture* t) {
     return t->tex;
 }
 
+// A render-target texture as shaders sample it: render targets are made
+// without a swizzle (L8, A8L8, X8R8G8B8 need one), so they get a view.
+std::map<Texture*, id<MTLTexture>> g_views;
+id<MTLTexture> sampled_view(Texture* t) {
+    id<MTLTexture> tex = texture_of(t);
+    if (!is_render_target(t->usage)) return tex;
+    const Format f = format_of(t->format);
+    const MTLTextureSwizzleChannels id_sw = {MTLTextureSwizzleRed, MTLTextureSwizzleGreen, MTLTextureSwizzleBlue,
+                                             MTLTextureSwizzleAlpha};
+    if (std::memcmp(&f.swizzle, &id_sw, sizeof id_sw) == 0) return tex;
+    auto it = g_views.find(t);
+    if (it != g_views.end() && it->second.parentTexture == tex) return it->second;
+    id<MTLTexture> v = [tex newTextureViewWithPixelFormat:tex.pixelFormat textureType:tex.textureType
+                                                   levels:NSMakeRange(0, tex.mipmapLevelCount)
+                                                   slices:NSMakeRange(0, tex.textureType == MTLTextureTypeCube ? 6 : 1)
+                                                  swizzle:f.swizzle];
+    g_views[t] = v;
+    return v;
+}
+
 // The Metal texture a surface draws into or reads from, with its level and slice.
 struct View {
     id<MTLTexture> tex = nil;
     uint32_t level = 0, slice = 0;
+    bool no_alpha = false;  // X8R8G8B8: D3D reads its alpha as 1
     bool operator==(const View& o) const { return tex == o.tex && level == o.level && slice == o.slice; }
 };
 
@@ -249,16 +287,17 @@ View view_of(uint32_t surface) {
     if (s->container) {
         Texture* t = as<Texture>(s->container);
         if (!t) return {};
-        return {texture_of(t), s->level, s->face};
+        return {texture_of(t), s->level, s->face, t->format == FMT_X8R8G8B8};
     }
     if (!s->tex) s->tex = make_texture(MTLTextureType2D, format_of(s->format), s->width, s->height, 1, 1, true);
-    return {s->tex, 0, 0};
+    return {s->tex, 0, 0, s->format == FMT_X8R8G8B8};
 }
 
 // ---- shaders ----
 
 struct Compiled {
     bool ok = false;
+    int id = 0;  // creation order (SCIMITAR_DUMP_SHADERS file number)
     std::string arb;                          // the ARB program
     arb::Program fragment;                    // fragment programs: the MSL
     std::map<uint32_t, arb::Program> vertex;  // vertex programs: by extra varyings | attribute kinds
@@ -287,6 +326,8 @@ Compiled* compile(Shader* s) {
     if (s->compiled) return static_cast<Compiled*>(s->compiled);
     auto* c = new Compiled;
     s->compiled = c;
+    static int next_id = 0;
+    c->id = next_id++;
     ::scimitar::d3d9::Program p = ::scimitar::d3d9::parse(s->tokens.data(), s->tokens.size());
     ::scimitar::d3d9::ArbOptions o;
     o.transpose_column_matrices = false;  // the engine uploads them as its HLSL reads them
@@ -300,6 +341,15 @@ Compiled* compile(Shader* s) {
     if (c->arb.empty()) {
         trace("shader not translated (%s): fallback", err.c_str());
         c->arb = ::scimitar::d3d9::fallback_arb(p);
+    }
+    if (const char* dir = std::getenv("SCIMITAR_DUMP_SHADERS")) {
+        ::mkdir(dir, 0755);
+        char path[1024];
+        std::snprintf(path, sizeof path, "%s/%04d_%s.arb", dir, c->id, s->vertex ? "vs" : "ps");
+        if (FILE* f = std::fopen(path, "w")) {
+            std::fprintf(f, "# %s\n%s", err.c_str(), c->arb.c_str());
+            std::fclose(f);
+        }
     }
     if (!s->vertex) {
         arb::Options ao;
@@ -514,7 +564,7 @@ id<MTLRenderCommandEncoder> pass(Device* d) {
             a.loadAction = MTLLoadActionClear;
             const uint32_t c = r->clear_color;
             a.clearColor = MTLClearColorMake((c >> 16 & 0xff) / 255.0, (c >> 8 & 0xff) / 255.0, (c & 0xff) / 255.0,
-                                             (c >> 24) / 255.0);
+                                             colors[k].no_alpha ? 1.0 : (c >> 24) / 255.0);
         } else {
             a.loadAction = MTLLoadActionLoad;
         }
@@ -734,7 +784,8 @@ bool prepare(Device* d, const Streams& st, id<MTLRenderCommandEncoder> enc) {
     // Blending and outputs.
     const uint32_t* rs = d->render_state;
     char buf[256];
-    std::snprintf(buf, sizeof buf, "|%p|%p|%d,%d,%d,%d,%d|%u,%u,%u,%u,%u,%u,%u,%u|%x,%x,%x,%x|%u", (void*)cv,
+    std::snprintf(buf, sizeof buf, "|%d%d%d%d|%p|%p|%d,%d,%d,%d,%d|%u,%u,%u,%u,%u,%u,%u,%u|%x,%x,%x,%x|%u",
+                  r->colors[0].no_alpha, r->colors[1].no_alpha, r->colors[2].no_alpha, r->colors[3].no_alpha, (void*)cv,
                   (void*)cp, (int)r->color_formats[0], (int)r->color_formats[1], (int)r->color_formats[2],
                   (int)r->color_formats[3], (int)r->depth_format, rs[27], rs[19], rs[20], rs[171], rs[206], rs[207],
                   rs[208], rs[209], rs[168], rs[190], rs[191], rs[192], rs[15] ? rs[25] : 8);
@@ -763,7 +814,8 @@ bool prepare(Device* d, const Streams& st, id<MTLRenderCommandEncoder> enc) {
             if (r->color_formats[k] == MTLPixelFormatInvalid) continue;
             auto* ca = pd.colorAttachments[k];
             ca.pixelFormat = r->color_formats[k];
-            const uint32_t m = masks[k];
+            // X8R8G8B8 targets keep alpha 1 (blending with destination alpha reads 1).
+            const uint32_t m = masks[k] & (r->colors[k].no_alpha ? 7u : 15u);
             // D3DCOLORWRITEENABLE red 1, green 2, blue 4, alpha 8.
             ca.writeMask = (m & 1 ? MTLColorWriteMaskRed : 0) | (m & 2 ? MTLColorWriteMaskGreen : 0) |
                            (m & 4 ? MTLColorWriteMaskBlue : 0) | (m & 8 ? MTLColorWriteMaskAlpha : 0);
@@ -849,6 +901,24 @@ bool prepare(Device* d, const Streams& st, id<MTLRenderCommandEncoder> enc) {
             if (!is_bool) std::memcpy(v, (size_t)(4 * reg + 4) <= consts.size() ? &consts[4 * reg] : consts.data(), 16);
         }
     };
+    // SCIMITAR_D3D_TRACE_FRAME=N: every draw of frame N, with its shaders,
+    // textures and the fragment program's constants.
+    static const uint64_t trace_frame =
+        std::getenv("SCIMITAR_D3D_TRACE_FRAME") ? std::strtoull(std::getenv("SCIMITAR_D3D_TRACE_FRAME"), nullptr, 10) : ~0ull;
+    if (d->frames == trace_frame) {
+        std::fprintf(stderr, "draw: vs %d ps %d rt %lux%lu fmt %d blend %u (%u,%u) z %u ztest %u", cv->id, cp->id,
+                     (unsigned long)tw, (unsigned long)th, (int)r->color_formats[0], rs[27], rs[19], rs[20], rs[14], rs[7]);
+        for (int u = 0; u < 4; u++)
+            if (Texture* tx = as<Texture>(d->textures[u]))
+                std::fprintf(stderr, " t%d %ux%u f%x u%x", u, tx->width, tx->height, tx->format, tx->usage);
+        std::fprintf(stderr, "\n");
+        for (size_t k = 0; k < cp->fragment.params.size() && k < 12; k++) {
+            const arb::ParamRef& ref = cp->fragment.params[k];
+            const float* v = ref.kind == arb::ParamRef::Literal ? ref.value : &d->ps_const[4 * std::min<int>(ref.index, 223)];
+            std::fprintf(stderr, "   P%zu %c%d = %g %g %g %g\n", k, ref.kind == arb::ParamRef::Literal ? 'L' : 'c',
+                         ref.index, v[0], v[1], v[2], v[3]);
+        }
+    }
     std::vector<float> P;
     fill(pv, d->vs_const, d->vs_bool, cv->bools, &P);
     if (!pv.params.empty()) [enc setVertexBytes:P.data() length:P.size() * 4 atIndex:0];
@@ -873,9 +943,11 @@ bool prepare(Device* d, const Streams& st, id<MTLRenderCommandEncoder> enc) {
         const arb::TexTarget t = cp->fragment.textures[u];
         if (t == arb::TexTarget::None) continue;
         id<MTLTexture> tex = nil;
-        if (Texture* tx = as<Texture>(d->textures[u])) tex = texture_of(tx);
+        if (Texture* tx = as<Texture>(d->textures[u])) tex = sampled_view(tx);
         else if (Surface* sf = as<Surface>(d->textures[u])) tex = view_of(d->textures[u]).tex, (void)sf;
         const bool want_cube = t == arb::TexTarget::Cube, want_3d = t == arb::TexTarget::T3D;
+        static const bool no_textures = std::getenv("SCIMITAR_D3D_NO_TEXTURES") != nullptr;  // debugging
+        if (no_textures) tex = nil;
         if (!tex || (tex.textureType == MTLTextureTypeCube) != want_cube || (tex.textureType == MTLTextureType3D) != want_3d)
             tex = want_cube ? r->whitecube : want_3d ? r->white3d : r->white2d;
         [enc setFragmentTexture:tex atIndex:u];

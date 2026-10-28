@@ -1,12 +1,16 @@
 // DirectSound 8 (dsound!DirectSoundCreate8) for the game's DARE sound engine:
-// secondary buffers in guest memory whose play cursors advance with the wall
-// clock at their format's rate, so streaming and mixing logic sees a sound
-// card playing. EAX is absent (EAXDirectSoundCreate8 fails, IKsPropertySet is
+// secondary buffers in guest memory, mixed to a host output unit. EAX is absent (EAXDirectSoundCreate8 fails, IKsPropertySet is
 // not offered), so the engine uses plain DirectSound 3D.
 //
-// Status: buffers, cursors, 3D buffer and listener objects; nothing is heard
-// yet (the host mix of playing buffers is the next piece).
+// Status: buffers, cursors and a stereo mix (volume and pan); 3D buffer and
+// listener settings are accepted but not applied.
+#include <AudioUnit/AudioUnit.h>
+
 #include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <set>
+#include <thread>
 #include <mutex>
 
 #include "com.h"
@@ -20,27 +24,127 @@ constexpr uint32_t DS_OK = 0, DSERR_INVALIDPARAM = 0x80070057u, DSERR_NODRIVER =
 
 using clock = std::chrono::steady_clock;
 
+// The mix: a host output unit pulls 48 kHz stereo and mixes every playing
+// secondary buffer into it (volume and pan; 3D positions are not applied),
+// advancing the buffers' play cursors as it consumes them. Without an output
+// (SCIMITAR_MUTE, or no device) a timer does the same work silently, so the
+// game sees the same cursors either way.
+constexpr double kRate = 48000;
+
+struct Buffer;
+std::mutex g_mix_lock;
+std::set<Buffer*> g_buffers;
+
 struct Buffer : Native {
     bool primary = false, playing = false, looping = false;
     uint32_t flags = 0, size = 0, data = 0;
     uint32_t rate = 44100, channels = 2, bits = 16, block = 4;
-    uint32_t start_pos = 0;          // play cursor when it last started
-    clock::time_point started;
+    double pos = 0;  // play cursor, in frames (mixer-driven)
     int32_t volume = 0, pan = 0;
     uint32_t frequency = 0;
-    uint32_t position() {
-        if (!playing || !size) return start_pos;
-        const double secs = std::chrono::duration<double>(clock::now() - started).count();
-        const uint64_t bytes = (uint64_t)(secs * (frequency ? frequency : rate)) * block;
-        const uint64_t p = start_pos + bytes;
-        if (!looping && p >= size) {
-            playing = false;
-            start_pos = 0;
-            return 0;
-        }
-        return (uint32_t)(p % size);
+    Buffer() {
+        std::lock_guard<std::mutex> l(g_mix_lock);
+        g_buffers.insert(this);
     }
+    Buffer(const Buffer& o) : Native(o) {
+        primary = o.primary, flags = o.flags, size = o.size, data = o.data, rate = o.rate;
+        channels = o.channels, bits = o.bits, block = o.block, volume = o.volume, pan = o.pan, frequency = o.frequency;
+        std::lock_guard<std::mutex> l(g_mix_lock);
+        g_buffers.insert(this);
+    }
+    ~Buffer() override {
+        std::lock_guard<std::mutex> l(g_mix_lock);
+        g_buffers.erase(this);
+    }
+    uint32_t frames() const { return size / block; }
+    uint32_t position() const { return (uint32_t)pos * block % std::max(1u, size); }
 };
+
+// Mixes `n` frames into `out` (interleaved stereo float; null: only advance).
+void mix(float* out, uint32_t n) {
+    std::lock_guard<std::mutex> l(g_mix_lock);
+    if (out) std::memset(out, 0, sizeof(float) * 2 * n);
+    for (Buffer* b : g_buffers) {
+        if (b->primary || !b->playing || !b->frames()) continue;
+        const double step = (b->frequency ? b->frequency : b->rate) / kRate;
+        const float gain = b->volume <= -10000 ? 0.0f : std::pow(10.0f, b->volume / 2000.0f);
+        const float pl = b->pan > 0 ? std::pow(10.0f, -b->pan / 2000.0f) : 1.0f;
+        const float pr = b->pan < 0 ? std::pow(10.0f, b->pan / 2000.0f) : 1.0f;
+        const uint8_t* base = gptr(b->data);
+        const uint32_t frames = b->frames();
+        for (uint32_t k = 0; k < n; k++) {
+            uint32_t f = (uint32_t)b->pos;
+            if (f >= frames) {
+                if (!b->looping) {
+                    b->playing = false;
+                    b->pos = 0;
+                    break;
+                }
+                b->pos -= frames;
+                f = (uint32_t)b->pos;
+            }
+            if (out && gain > 0) {
+                const uint8_t* p = base + f * b->block;
+                float left, right;
+                if (b->bits == 16) {
+                    left = (int16_t)(p[0] | p[1] << 8) / 32768.0f;
+                    right = b->channels > 1 ? (int16_t)(p[2] | p[3] << 8) / 32768.0f : left;
+                } else {
+                    left = (p[0] - 128) / 128.0f;
+                    right = b->channels > 1 ? (p[1] - 128) / 128.0f : left;
+                }
+                out[2 * k] += left * gain * pl;
+                out[2 * k + 1] += right * gain * pr;
+            }
+            b->pos += step;
+        }
+    }
+}
+
+OSStatus render(void*, AudioUnitRenderActionFlags*, const AudioTimeStamp*, UInt32, UInt32 frames,
+                AudioBufferList* io) {
+    float* out = (float*)io->mBuffers[0].mData;
+    mix(out, frames);
+    for (UInt32 k = 0; k < 2 * frames; k++) out[k] = std::fmax(-1.0f, std::fmin(1.0f, out[k]));
+    return noErr;
+}
+
+// Starts the output unit, or the silent clock.
+void start_mixer() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        if (!std::getenv("SCIMITAR_MUTE")) {
+            AudioComponentDescription desc{kAudioUnitType_Output, kAudioUnitSubType_DefaultOutput,
+                                           kAudioUnitManufacturer_Apple, 0, 0};
+            AudioComponent comp = AudioComponentFindNext(nullptr, &desc);
+            AudioUnit unit = nullptr;
+            if (comp && AudioComponentInstanceNew(comp, &unit) == noErr) {
+                AudioStreamBasicDescription f{};
+                f.mSampleRate = kRate;
+                f.mFormatID = kAudioFormatLinearPCM;
+                f.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
+                f.mChannelsPerFrame = 2;
+                f.mBitsPerChannel = 32;
+                f.mFramesPerPacket = 1;
+                f.mBytesPerFrame = f.mBytesPerPacket = 8;
+                AURenderCallbackStruct cb{render, nullptr};
+                if (AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &f, sizeof f) == noErr &&
+                    AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof cb) == noErr &&
+                    AudioUnitInitialize(unit) == noErr && AudioOutputUnitStart(unit) == noErr)
+                    return;
+            }
+            std::fprintf(stderr, "ac1: no sound output; DirectSound plays silently\n");
+        }
+        std::thread([] {
+            auto next = clock::now();
+            for (;;) {
+                next += std::chrono::milliseconds(10);
+                std::this_thread::sleep_until(next);
+                mix(nullptr, (uint32_t)(kRate / 100));
+            }
+        }).detach();
+    });
+}
 
 struct Sound : Native {};
 struct Object3D : Native {
@@ -72,6 +176,7 @@ void ds_CreateSoundBuffer(Context& c) {
     read_format(b, rd(desc + 16));
     b->data = galloc(b->size + 16);
     std::memset(gptr(b->data), b->bits == 8 ? 0x80 : 0, b->size);
+    start_mixer();
     trace("CreateSoundBuffer(flags %08x, %u bytes, %u Hz, %u ch, %u bits)", b->flags, b->size, b->rate,
           b->channels, b->bits);
     wr(out, create(g_vt_buffer, b));
@@ -92,7 +197,7 @@ void ds_DuplicateSoundBuffer(Context& c) {
     Buffer* src = as<Buffer>(arg(c, 1));
     if (!src) return ret(c, DSERR_INVALIDPARAM, 3);
     auto* b = new Buffer(*src);
-    b->refs = 1, b->playing = false, b->start_pos = 0;
+    b->refs = 1;
     wr(arg(c, 2), create(g_vt_buffer, b));
     ret(c, DS_OK, 3);
 }
@@ -130,9 +235,14 @@ void bf_GetCaps(Context& c) {
 
 void bf_GetCurrentPosition(Context& c) {
     Buffer* b = buf(c);
-    const uint32_t p = b->position();
+    uint32_t p;
+    {
+        std::lock_guard<std::mutex> l(g_mix_lock);
+        p = b->position();
+    }
     if (arg(c, 1)) wr(arg(c, 1), p);
-    if (arg(c, 2)) wr(arg(c, 2), b->size ? (p + b->block * (b->rate / 100)) % b->size : 0);
+    // The write cursor: 15 ms ahead, where the mix has not read yet.
+    if (arg(c, 2)) wr(arg(c, 2), b->size ? (p + b->block * (b->rate * 15 / 1000)) % b->size : 0);
     ret(c, DS_OK, 3);
 }
 
@@ -158,7 +268,7 @@ void bf_GetFrequency(Context& c) {
 
 void bf_GetStatus(Context& c) {
     Buffer* b = buf(c);
-    b->position();
+    std::lock_guard<std::mutex> l(g_mix_lock);
     wr(arg(c, 1), (b->playing ? 1u : 0u) | (b->playing && b->looping ? 4u : 0u));
     ret(c, DS_OK, 2);
 }
@@ -168,7 +278,10 @@ void bf_Lock(Context& c) {
     Buffer* b = buf(c);
     uint32_t off = arg(c, 1), n = arg(c, 2);
     const uint32_t flags = arg(c, 7);
-    if (flags & 1) off = b->position();  // DSBLOCK_FROMWRITECURSOR
+    if (flags & 1) {  // DSBLOCK_FROMWRITECURSOR
+        std::lock_guard<std::mutex> l(g_mix_lock);
+        off = b->position();
+    }
     if (flags & 2) n = b->size;          // DSBLOCK_ENTIREBUFFER
     if (!b->size) return ret(c, DSERR_INVALIDPARAM, 8);
     off %= b->size;
@@ -182,8 +295,7 @@ void bf_Lock(Context& c) {
 
 void bf_Play(Context& c) {
     Buffer* b = buf(c);
-    b->start_pos = b->position();
-    b->started = clock::now();
+    std::lock_guard<std::mutex> l(g_mix_lock);
     b->playing = true;
     b->looping = arg(c, 3) & 1;  // DSBPLAY_LOOPING
     ret(c, DS_OK, 4);
@@ -191,8 +303,8 @@ void bf_Play(Context& c) {
 
 void bf_SetCurrentPosition(Context& c) {
     Buffer* b = buf(c);
-    b->start_pos = b->size ? arg(c, 1) % b->size : 0;
-    b->started = clock::now();
+    std::lock_guard<std::mutex> l(g_mix_lock);
+    b->pos = b->size ? (double)(arg(c, 1) % b->size / b->block) : 0;
     ret(c, DS_OK, 2);
 }
 
@@ -206,15 +318,13 @@ void bf_SetPan(Context& c) { buf(c)->pan = (int32_t)arg(c, 1); ret(c, DS_OK, 2);
 
 void bf_SetFrequency(Context& c) {
     Buffer* b = buf(c);
-    b->start_pos = b->position();
-    b->started = clock::now();
     b->frequency = arg(c, 1);
     ret(c, DS_OK, 2);
 }
 
 void bf_Stop(Context& c) {
     Buffer* b = buf(c);
-    b->start_pos = b->position();
+    std::lock_guard<std::mutex> l(g_mix_lock);
     b->playing = false;
     ret(c, DS_OK, 1);
 }
@@ -225,6 +335,10 @@ void bf_SetFX(Context& c) { ret(c, DSERR_INVALIDPARAM, 4); }
 
 // 3D buffers and the listener: settings accepted (and not applied yet).
 template <int N> void ok(Context& c) { ret(c, DS_OK, N); }
+void bf_GetObjectInPath(Context& c) {
+    if (arg(c, 4)) wr(arg(c, 4), 0);
+    ret(c, 0x88780163u, 5);  // DSERR_OBJECTNOTFOUND: no effects
+}
 
 void make_vtables() {
     if (g_vt_ds) return;
@@ -241,7 +355,7 @@ void make_vtables() {
         {"GetStatus", bf_GetStatus}, {"Initialize", ok<3>}, {"Lock", bf_Lock}, {"Play", bf_Play},
         {"SetCurrentPosition", bf_SetCurrentPosition}, {"SetFormat", bf_SetFormat}, {"SetVolume", bf_SetVolume},
         {"SetPan", bf_SetPan}, {"SetFrequency", bf_SetFrequency}, {"Stop", bf_Stop}, {"Unlock", bf_Unlock},
-        {"Restore", bf_Restore}, {"SetFX", bf_SetFX}, {"AcquireResources", nullptr}, {"GetObjectInPath", nullptr}});
+        {"Restore", bf_Restore}, {"SetFX", bf_SetFX}, {"AcquireResources", ok<4>}, {"GetObjectInPath", bf_GetObjectInPath}});
     g_vt_3d = make_vtable("IDirectSound3DBuffer", {
         {"QueryInterface", QueryInterface}, {"AddRef", AddRef}, {"Release", Release},
         {"GetAllParameters", nullptr}, {"GetConeAngles", nullptr}, {"GetConeOrientation", nullptr},

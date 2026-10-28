@@ -146,11 +146,12 @@ discovery changes).
 -DSCIMITAR_GAMES=ac1`): the C runtime starts, the engine reads its settings, creates
 its threads (job, sound, loader), opens the forge archives, creates DirectSound
 buffers and DirectInput devices, creates its window on an engine thread
-(2560x1440 here), Direct3D 9 and a full-screen device, and plays the loading-screen
-video (`videos/LoadingScreen.bik`) through Bink, a texture and a shader pair at
-about 500 frames a second: the first frames rendered by the game's own D3D9
-shaders on Metal. It stays in the loading screen (still to investigate: a loader
-thread waits on an event).
+(2560x1440 here), Direct3D 9 and a full-screen device, plays the loading-screen
+video (`videos/LoadingScreen.bik`) through Bink, and with keys pressed
+(`SCIMITAR_KEYS`) reaches the **title screen** ("Press Any Key To Continue") and the
+profile screens ("Create New Profile", name entry), all drawn by the game's own D3D9
+shaders on Metal (about 70 draws a frame, two dozen pipelines). Screenshots of both
+are outside the repository (`../screenshots/ac1`).
 
 What it took at run time, besides the shims:
 - **Code below a function's entry.** A PE function may jump back to code before
@@ -168,6 +169,16 @@ What it took at run time, besides the shims:
   the guest main thread runs on a host thread of its own and the host main thread
   runs the run loop AppKit needs (the ACR session's scheme); translated frames need
   large host stacks (256 MB for game threads).
+- **Flags across splits**: discovery may start a function inside another (a
+  data word that points there); the code before it then runs into it as a tail
+  call. Such transfers (and PE tail calls) pass the flags in `Context::eflags`, and
+  a function that reads flags before setting them takes them from there. Only
+  strong functions (entry, exports, the call graph) count as evidence against weak
+  starts; weak starts decoding to instructions a game never runs (I/O, BCD, far
+  pointers) are data.
+- **Render targets as textures**: render-target textures are made without a
+  swizzle and sampled through a swizzled view (an L8 target read as red only made the
+  menus pink).
 - **Compile time**: one 29,000-instruction x87 function took clang's optimizer over
   15 minutes; functions with more than 4,000 x87 instructions are left unoptimized.
   Parts of the generated code are chosen by address, and unchanged parts keep their
@@ -192,7 +203,11 @@ Debugging aids: `SCIMITAR_TRACE_WIN32=1` (shim log), `SCIMITAR_SCREENSHOT=dir`
 The generated code is built with line tables: `dsymutil` plus `atos` name the
 generated line, whose comment is the guest instruction.
 
-Left, in order: the loading screen's wait; the main menu (fixed-function and FVF
-draws are skipped so far; render-target formats, sRGB, shadow samplers); sound
-(a mix of the playing DirectSound buffers); XInput; saves; then testing and
-performance.
+Sound: DirectSound buffers are mixed (volume and pan, 16- and 8-bit PCM) into a host
+output unit at 48 kHz, which drives their play cursors; with `SCIMITAR_MUTE` a timer
+plays them silently. Not yet heard in a run (the owner's test runs are muted).
+
+Left, in order: text entry for the profile name (WM_CHAR); the main menu and a
+level; fixed-function and FVF draws (skipped so far, none seen yet); sRGB, shadow
+samplers, D3D9's half-pixel offset; 3D sound; XInput; saves; then testing and
+performance (one command buffer per frame, waited for).

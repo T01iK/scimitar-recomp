@@ -117,7 +117,7 @@ std::string ea(const ZydisDecodedOperand& op) {
         die("unsupported segment %s", ZydisRegisterGetString(m.segment));
     std::string e;
     if (m.segment == ZYDIS_REGISTER_FS) e = "c.fs_base";  // Windows: the thread's TEB
-    if (m.base != ZYDIS_REGISTER_NONE) e += reg_field(m.base);
+    if (m.base != ZYDIS_REGISTER_NONE) e += (e.empty() ? "" : " + ") + std::string(reg_field(m.base));
     if (m.index != ZYDIS_REGISTER_NONE) {
         if (!e.empty()) e += " + ";
         e += reg_field(m.index);
@@ -345,6 +345,16 @@ public:
         if (want & ZF) line(fmt("%szf = r == 0;", indent));
         if (want & SF) line(fmt("%ssf = (r >> %u) & 1;", indent, w - 1));
         if (want & PF) line(fmt("%spf = parity(r);", indent));
+    }
+
+    // PE: functions may be entered with live flags (code split at a start
+    // discovery found inside it, conditional tail calls), so transfers to
+    // other functions other than calls pass them in the Context's eflags.
+    bool passes_flags() const { return image_ && image_->is_pe(); }
+    void store_flags() {
+        if (passes_flags())
+            line("c.eflags = (c.eflags & ~0x8d5u) | (uint32_t)cf | (uint32_t)pf << 2 | (uint32_t)zf << 6 | "
+                 "(uint32_t)sf << 7 | (uint32_t)of << 11;");
     }
 
     void push_return(const Insn& i) {
@@ -1065,6 +1075,7 @@ public:
             return;
         case Xfer::TailCall:
         case Xfer::TailImport:
+            if (i.xfer == Xfer::TailCall) store_flags();
             line(callee(i.target, i.xfer == Xfer::TailImport));
             line("return;");
             return;
@@ -1079,6 +1090,7 @@ public:
                 } else if (image_ && image_->is_pe() && image_->function_at(t)) {
                     // PE: an entry at another function's start runs it.
                     line(fmt("case 0x%08xu:", t));
+                    store_flags();
                     line(callee(t, false));
                     line("return;");
                 }
@@ -1604,6 +1616,7 @@ public:
             if (i.xfer == Xfer::CondTailCall) {
                 const std::string e = cond.expr[0] == '(' ? cond.expr : fmt("(%s)", cond.expr);
                 line(fmt("if %s {", e.c_str()));
+                store_flags();
                 line(callee(i.target, false));
                 line("return;");
                 line("}");
@@ -1729,6 +1742,7 @@ std::string cache_registers(std::string& body) {
 EmitResult emit_function(DecodedFunction& fn, const std::string& cname, const Image* image,
                          const std::string& comment) {
     if (!fn.errors.empty()) die("%s: %s", cname.c_str(), fn.errors.front().c_str());
+    const bool pe = image && image->is_pe();
     for (auto& [a, i] : fn.insns) flag_effects(i);
 
     // Backward flag liveness to a fixed point. Flags are dead after ret, tail
@@ -1744,6 +1758,10 @@ EmitResult emit_function(DecodedFunction& fn, const std::string& cname, const Im
             Insn& i = it->second;
             uint8_t live = 0;
             if (i.falls_through) live |= live_in(i.addr + i.in.length);
+            // PE: flags go along to other functions this code transfers to.
+            if (pe && ((i.falls_through && fn.falls_into.count(i.addr + i.in.length)) || i.xfer == Xfer::TailCall ||
+                       i.xfer == Xfer::CondTailCall || i.xfer == Xfer::JumpTable))
+                live |= ALL;
             if (i.xfer == Xfer::Jump || i.xfer == Xfer::CondJump) live |= live_in(i.target);
             for (uint32_t t : i.cases) live |= live_in(t);
             if (live != i.live_out) {
@@ -1774,6 +1792,7 @@ EmitResult emit_function(DecodedFunction& fn, const std::string& cname, const Im
         em.insn(i);
         if (i.falls_through && fn.falls_into.count(a + i.in.length)) {
             // PE: the code runs on into the next function, as if tail-calling it.
+            em.store_flags();
             em.line(func_symbol(a + i.in.length) + "(c);");
             em.line("return;");
             res.callees.insert(a + i.in.length);
@@ -1801,7 +1820,11 @@ EmitResult emit_function(DecodedFunction& fn, const std::string& cname, const Im
     out += "    using namespace scimitar;\n    using namespace scimitar::ops;\n";
     out += "    uint8_t* const M = c.mem->base();\n";
     out += "    [[maybe_unused]] bool cf = false, pf = false, zf = false, sf = false, of = false;\n";
-    if (live_at_entry) out += "    // NOTE: flags read before being set; they start as false.\n";
+    if (live_at_entry && pe)
+        out += "    // Flags read before being set: passed in by the code that came here.\n"
+               "    cf = c.eflags & 1; pf = c.eflags >> 2 & 1; zf = c.eflags >> 6 & 1; sf = c.eflags >> 7 & 1; "
+               "of = c.eflags >> 11 & 1;\n";
+    else if (live_at_entry) out += "    // NOTE: flags read before being set; they start as false.\n";
     out += regs;
     out += body;
     out += "}\n";
