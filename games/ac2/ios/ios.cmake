@@ -24,7 +24,6 @@ add_library(scimitar_arb_msl STATIC platform/src/arb_msl.cpp)
 target_include_directories(scimitar_arb_msl PUBLIC platform/include)
 
 # No desktop OpenGL: the GL imports all go to the Metal backend (opengl_metal.cpp).
-# No FFmpeg build for iOS yet, so the game skips its videos.
 add_library(scimitar_platform STATIC ${SCIMITAR_PLATFORM_SOURCES} ${SCIMITAR_METAL_SOURCES}
             platform/src/opengl_metal.cpp)
 target_include_directories(scimitar_platform PUBLIC platform/include)
@@ -32,6 +31,28 @@ set_source_files_properties(${SCIMITAR_METAL_SOURCES} PROPERTIES COMPILE_OPTIONS
 target_link_libraries(scimitar_platform PUBLIC scimitar_runtime scimitar_arb_msl
     "-framework CoreFoundation" "-framework Foundation" "-framework CoreGraphics"
     "-framework AudioToolbox" "-framework Metal" "-framework QuartzCore")
+
+# The Bink videos (platform/src/bink.cpp) through FFmpeg's bink decoders, built
+# for iOS by tools/build_ffmpeg_ios.sh (static libraries, outside the repo).
+# Without them the game skips its videos.
+if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
+    set(AC2_FFMPEG_SDK iphonesimulator)
+else()
+    set(AC2_FFMPEG_SDK iphoneos)
+endif()
+set(SCIMITAR_FFMPEG_IOS "$ENV{HOME}/Library/Developer/scimitar/ffmpeg-${AC2_FFMPEG_SDK}"
+    CACHE PATH "FFmpeg's Bink decoders for this SDK (tools/build_ffmpeg_ios.sh)")
+if(EXISTS "${SCIMITAR_FFMPEG_IOS}/lib/libavcodec.a")
+    target_include_directories(scimitar_platform PRIVATE "${SCIMITAR_FFMPEG_IOS}/include")
+    target_compile_definitions(scimitar_platform PRIVATE SCIMITAR_HAVE_FFMPEG)
+    foreach(lib avformat avcodec swscale swresample avutil)
+        target_link_libraries(scimitar_platform PUBLIC "${SCIMITAR_FFMPEG_IOS}/lib/lib${lib}.a")
+    endforeach()
+    message(STATUS "Bink videos: FFmpeg in ${SCIMITAR_FFMPEG_IOS}")
+else()
+    message(STATUS "Bink videos: no FFmpeg in ${SCIMITAR_FFMPEG_IOS} (tools/build_ffmpeg_ios.sh "
+                   "${AC2_FFMPEG_SDK}); the game skips its videos")
+endif()
 
 add_library(ac2_full STATIC ${AC2_GEN_SOURCES})
 target_link_libraries(ac2_full PUBLIC scimitar_runtime)

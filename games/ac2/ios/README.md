@@ -37,7 +37,16 @@ What differs from the Mac:
   at the screen's edges (`games/ac2/view.cpp`, `hud.cpp`). 120 Hz is allowed on iPhone (`CADisableMinimumFrameDurationOnPhone`).
 - **Background.** The game is told it is inactive, its settings are written,
   and the render thread waits at a frame boundary until the app is in front.
-- **Videos.** None yet: FFmpeg is not built for iOS, so the game skips them.
+- **Videos.** The Bink videos play through FFmpeg's bink decoders
+  (`platform/src/bink.cpp`, sound through RemoteIO), built for iOS as static
+  libraries by `tools/build_ffmpeg_ios.sh iphoneos` (or `iphonesimulator`):
+  FFmpeg 9.0.2's source, checked against its SHA-256, configured with only the
+  file protocol, the bink demuxer, the bink and binkaudio decoders, swscale and
+  swresample (about 3.7 MB), installed to
+  `~/Library/Developer/scimitar/ffmpeg-<sdk>`, outside the repo, where
+  `ios.cmake` finds them (`SCIMITAR_FFMPEG_IOS`). Without them the game skips
+  its videos. FFmpeg is LGPL: an app given to others would have to let them
+  relink it against another FFmpeg.
 
 ## The game's files
 
