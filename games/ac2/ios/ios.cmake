@@ -50,7 +50,6 @@ if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
 else()
     set(AC2_PLATFORM iPhoneOS)
 endif()
-configure_file(games/ac2/ios/Info.plist.in ${CMAKE_BINARY_DIR}/Info.plist @ONLY)
 
 # The app icon, made at build time from the local game's Mac icon (game art:
 # never in the repo). Without it the app has no icon.
@@ -115,6 +114,7 @@ if(EXISTS "${AC2_ICON_SOURCE}")
 else()
     message(STATUS "No ${AC2_ICON_SOURCE}: the app has no icon")
 endif()
+configure_file(games/ac2/ios/Info.plist.in ${CMAKE_BINARY_DIR}/Info.plist @ONLY)
 set_target_properties(ac2 PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_BINARY_DIR}/Info.plist
                                      OUTPUT_NAME ac2)
 target_link_libraries(ac2 PRIVATE scimitar_platform
