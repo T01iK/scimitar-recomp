@@ -4,6 +4,12 @@
 
 namespace ac2 {
 void install_pc_data_support();  // pc_data.cpp
+void install_language_menu();    // language.cpp
+
+void start() {
+    install_pc_data_support();
+    install_language_menu();
+}
 }
 
 const game::Info game::kInfo = {
@@ -14,5 +20,5 @@ const game::Info game::kInfo = {
     .default_app = "../steam_depot/33362_5/Assassin's Creed 2.app",
     .saves = "saves",
     .pad_proxy_selected = 0x54c,
-    .start = ac2::install_pc_data_support,
+    .start = ac2::start,
 };

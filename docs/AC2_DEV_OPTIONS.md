@@ -38,7 +38,7 @@ has been tried in play so far: it loads the world directly.
 | `/fullscreen` | `+0x2073` | | |
 | `/shadows`, `/postfx`, `/msaa`, `/lightmode`, `/fardist`, `/loadingrange`, `/layersDepthBias`, `/brightness` | | renderer | rendering parameters |
 | `/skipmips`, `/skipmipscharacter`, `/skipmipsenvironment` | | textures | lower texture mips |
-| `/language:<code>`, `/soundlanguage:<code>` | `+0x17e0`, `+0x17e8` (bit masks) | `SetCurrentTextLanguage`, `SetCurrentSoundLanguage` | text or voice language, by short code (`rus`); overridden at startup by the installed language, so no visible effect (see [Language](#language)) |
+| `/language:<code>`, `/soundlanguage:<code>` | `+0x17e0`, `+0x17e8` (bit masks) | `SetCurrentTextLanguage`, `SetCurrentSoundLanguage` | text or voice language, by short code (`rus`); overridden at startup by the installed language, so no visible effect (see [Language](#language), and `SCIMITAR_TEXT_LANGUAGE`/`SCIMITAR_VOICE_LANGUAGE` there instead) |
 | `/nosound`, `/nobink` | | | no sound, no videos |
 | `/sound*` (about 15: pools, budgets, streamer, thread priorities) | | Wwise setup | sound engine tuning |
 | `/maxthread`, `/heartbeat`, `/quit`, `/autoprofile`, `/profilerout` | | | threads, heartbeat, automatic quit and profiling |
@@ -110,6 +110,30 @@ is presumably applied after the options run (order not traced), and `scimitar::G
 (`MacGetSystemLanguage`, reading `NSLocale preferredLanguages`) has no callers.
 `SCIMITAR_LANGUAGE` only sets what `NSLocale preferredLanguages` returns, so it has
 no effect on the language either.
+
+The port answers the `Language` key with `SCIMITAR_GAME_LANGUAGE` when set
+(`platform/src/cf.cpp`), and replaces `SelectInstalledLanguage`
+(`games/ac2/language.cpp`) so that `SCIMITAR_TEXT_LANGUAGE` sets the text and
+subtitles and `SCIMITAR_VOICE_LANGUAGE` the voices; the launcher sets both.
+The options' Dialogue Language offers the text's language or Italian:
+`OptionsMenu::GetVariable` answers the Flash list `OptionsSupportedLanguages`
+(names joined by `;`) and the row `OptionsSpokenLanguage`, and `SetVariable`
+takes the row back (as the text of a number: row 0 is the text's language,
+`OptionsMenu +0x8c`, any other Italian). The choice goes through
+`GameConfig::ValidateAndSetSoundLanguage`, which accepts only the game's list
+of voice languages, and is saved with the player's options
+(`PlayerOptionsSaveData +0xc`, written when the options menu closes), but
+`PlayerOptionsSaveData::LoadData` keeps a saved one only if it is the text's
+language or Italian and resets any other to the text's.
+
+The port lists every installed voice language there
+(`sounddata/Mac/sounds_<code>.pck`; `games/ac2/language.cpp` wraps
+`GetVariable` and `SetVariable` in the function table, the Flash movie calling
+them through the vtable), and its `ValidateAndSetSoundLanguage` accepts them,
+also in `LoadData`'s reset (found by its return address), so the choice
+survives a restart. `SCIMITAR_VOICE_LANGUAGE` wins at startup, the menu after.
+Tried 2026-11-05: Russian, then French, picked in the menu, each opened its
+`sounds_<code>.pck`, and French came back after a restart.
 
 Tried 2026-10-27: a bundle whose `Info.plist` says `rus` (with `MacOS` and
 `Resources` symlinked to the real app) shows Russian menus and opens

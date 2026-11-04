@@ -13,6 +13,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -126,10 +127,36 @@ float f32(uint32_t bits) {
 
 struct D3D : Native {};
 
-const uint32_t kModes[][2] = {{800, 600},   {1024, 768},  {1152, 864},  {1280, 720},  {1280, 800},
-                              {1280, 1024}, {1440, 900},  {1600, 900},  {1680, 1050}, {1920, 1080},
-                              {1920, 1200}, {2560, 1440}};
-constexpr uint32_t kModeCount = sizeof kModes / sizeof *kModes;
+// The adapter's modes, smallest first: common ones up to the main display's
+// size in pixels, the desktop's size in points (GetAdapterDisplayMode's), and
+// on a Retina display its pixels, the panel's own resolution (the last).
+const std::vector<std::pair<uint32_t, uint32_t>>& modes() {
+    static const std::vector<std::pair<uint32_t, uint32_t>> list = [] {
+        const CGDirectDisplayID d = CGMainDisplayID();
+        const std::pair<uint32_t, uint32_t> points{(uint32_t)CGDisplayPixelsWide(d), (uint32_t)CGDisplayPixelsHigh(d)};
+        std::pair<uint32_t, uint32_t> pixels = points;
+        if (CGDisplayModeRef m = CGDisplayCopyDisplayMode(d)) {
+            const uint32_t w = (uint32_t)CGDisplayModeGetPixelWidth(m), h = (uint32_t)CGDisplayModeGetPixelHeight(m);
+            if (w > pixels.first && h > pixels.second) pixels = {w, h};
+            CGDisplayModeRelease(m);
+        }
+        if (!pixels.first || !pixels.second) pixels = {1920, 1080};
+        static const uint32_t kCommon[][2] = {{800, 600},   {1024, 768},  {1152, 864},  {1280, 720},
+                                              {1280, 800},  {1280, 1024}, {1440, 900},  {1600, 900},
+                                              {1680, 1050}, {1920, 1080}, {1920, 1200}, {2560, 1440},
+                                              {2560, 1600}, {3840, 2160}};
+        std::vector<std::pair<uint32_t, uint32_t>> out;
+        for (const auto& m : kCommon)
+            if (m[0] <= pixels.first && m[1] <= pixels.second) out.emplace_back(m[0], m[1]);
+        for (const auto& m : {points, pixels})
+            if (m.first && m.second && std::find(out.begin(), out.end(), m) == out.end()) out.push_back(m);
+        std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
+            return (uint64_t)a.first * a.second < (uint64_t)b.first * b.second;
+        });
+        return out;
+    }();
+    return list;
+}
 
 void d3d_GetAdapterCount(Context& c) { ret(c, 1, 1); }
 
@@ -146,12 +173,12 @@ void d3d_GetAdapterIdentifier(Context& c) {
     ret(c, D3D_OK, 4);
 }
 
-void d3d_GetAdapterModeCount(Context& c) { ret(c, arg(c, 2) == FMT_X8R8G8B8 ? kModeCount : 0, 3); }
+void d3d_GetAdapterModeCount(Context& c) { ret(c, arg(c, 2) == FMT_X8R8G8B8 ? (uint32_t)modes().size() : 0, 3); }
 
 void d3d_EnumAdapterModes(Context& c) {
     const uint32_t fmt = arg(c, 2), k = arg(c, 3), out = arg(c, 4);
-    if (fmt != FMT_X8R8G8B8 || k >= kModeCount) return ret(c, D3DERR_INVALIDCALL, 5);
-    wr(out, kModes[k][0]), wr(out + 4, kModes[k][1]), wr(out + 8, 60), wr(out + 12, FMT_X8R8G8B8);
+    if (fmt != FMT_X8R8G8B8 || k >= modes().size()) return ret(c, D3DERR_INVALIDCALL, 5);
+    wr(out, modes()[k].first), wr(out + 4, modes()[k].second), wr(out + 8, 60), wr(out + 12, FMT_X8R8G8B8);
     ret(c, D3D_OK, 5);
 }
 

@@ -28,6 +28,9 @@ extern const Info kInfo;
 // A line on stderr prefixed with the game's id ("ac2: ...").
 [[gnu::format(printf, 1, 2)]] void log(const char* fmt, ...);
 
+// Keeps the videos 16:9 on screens of other shapes (intro.cpp).
+void install_video_fit();
+
 // The game's main, run on the guest main thread: loads the image, runs its
 // static initializers and main (games/common/main.cpp). On the Mac this is
 // main(); the iOS shell runs it on a thread of its own.

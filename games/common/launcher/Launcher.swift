@@ -1,0 +1,452 @@
+// The launcher: a settings screen shown before the game starts, the same for
+// every game and for the Mac and iOS. Its choices become the port's
+// environment switches (SCIMITAR_WINDOWED, SCIMITAR_ASPECT, ...) of this
+// process, which the port reads as the game starts, and are kept in the app's
+// user defaults. The C entry points are in launcher.h.
+
+import SwiftUI
+
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+// What the launcher knows about the game (game::Info, games/common/game.h).
+struct LauncherGame {
+    let id: String
+    let title: String
+    let appEnv: String  // the environment variable naming the game's .app
+    let appName: String  // the .app's usual name
+    let defaultApp: String  // where the build found it (Mac) or the Documents copy (iOS)
+}
+
+// The languages of the games' Mac releases (both have these voices,
+// Contents/Resources/sounddata), by scimitar::Language's short names.
+let kLanguages: [(code: String, name: String)] = [
+    ("", "Default"), ("eng", "English"), ("fre", "French"), ("ger", "German"),
+    ("ita", "Italian"), ("spa", "Spanish"), ("rus", "Russian"),
+]
+
+// Their data also has text (no voices) in some of these.
+let kTextLanguages = kLanguages + [
+    ("dan", "Danish"), ("dut", "Dutch"), ("nor", "Norwegian"), ("pol", "Polish"), ("swe", "Swedish"),
+]
+
+// scimitar::Language's numbers, for localization.lang's bit masks.
+let kLanguageNumbers: [String: Int] = [
+    "eng": 1, "fre": 2, "spa": 3, "pol": 4, "ger": 5, "ita": 8, "rus": 12, "dut": 13, "dan": 14, "nor": 15, "swe": 16,
+]
+
+let kPrompts: [(code: String, name: String)] = [
+    ("", "Follow the controller"), ("keyboard", "Keyboard and mouse"), ("xbox", "Xbox"),
+    ("playstation", "PlayStation"),
+]
+
+final class LauncherSettings: ObservableObject {
+    let game: LauncherGame
+    @Published var appPath: String { didSet { if appPath != oldValue { readLanguages() } } }
+    @Published var fullScreen: Bool
+    @Published var fillScreen: Bool
+    @Published var textLanguage: String
+    @Published var voiceLanguage: String
+    @Published var prompts: String
+    @Published var stats: Bool
+    @Published var skipIntro: Bool
+    @Published var options: String
+    @Published var showAtStart: Bool
+
+    private let defaults = UserDefaults.standard
+    private func key(_ name: String) -> String { "\(game.id).\(name)" }
+
+    init(game: LauncherGame) {
+        self.game = game
+        let d = UserDefaults.standard
+        func bool(_ name: String, _ fallback: Bool) -> Bool { d.object(forKey: "\(game.id).\(name)") as? Bool ?? fallback }
+        func string(_ name: String) -> String { d.string(forKey: "\(game.id).\(name)") ?? "" }
+        fullScreen = bool("fullScreen", true)
+        fillScreen = bool("fillScreen", true)
+        textLanguage = string("textLanguage")
+        voiceLanguage = string("voiceLanguage")
+        prompts = string("prompts")
+        stats = bool("stats", false)
+        skipIntro = bool("skipIntro", false)
+        options = string("options")
+        showAtStart = bool("showAtStart", true)
+        appPath = Self.findGame(game, saved: string("appPath"))
+        readLanguages()
+    }
+
+    func save() {
+        defaults.set(appPath, forKey: key("appPath"))
+        defaults.set(fullScreen, forKey: key("fullScreen"))
+        defaults.set(fillScreen, forKey: key("fillScreen"))
+        defaults.set(textLanguage, forKey: key("textLanguage"))
+        defaults.set(voiceLanguage, forKey: key("voiceLanguage"))
+        defaults.set(prompts, forKey: key("prompts"))
+        defaults.set(stats, forKey: key("stats"))
+        defaults.set(skipIntro, forKey: key("skipIntro"))
+        defaults.set(options, forKey: key("options"))
+        defaults.set(showAtStart, forKey: key("showAtStart"))
+    }
+
+    // The choices as the port's switches, for the game this process starts.
+    func apply() {
+        func set(_ name: String, _ value: String?) {
+            if let value { setenv(name, value, 1) } else { unsetenv(name) }
+        }
+        #if os(macOS)
+        set(game.appEnv, appPath)
+        set("SCIMITAR_WINDOWED", fullScreen ? nil : "1")
+        // Metal; OpenGL only when asked for in the environment (tests).
+        if ProcessInfo.processInfo.environment["SCIMITAR_RENDERER"] == nil { set("SCIMITAR_RENDERER", "metal") }
+        #endif
+        set("SCIMITAR_ASPECT", fillScreen ? nil : "16:9")
+        // (A choice the game at appPath lacks, made for another copy, is dropped.)
+        func language(_ code: String, _ list: [(code: String, name: String)]) -> String? {
+            code.isEmpty || !list.contains { $0.code == code } ? nil : code
+        }
+        set("SCIMITAR_TEXT_LANGUAGE", language(textLanguage, textLanguages))
+        set("SCIMITAR_VOICE_LANGUAGE", language(voiceLanguage, voiceLanguages))
+        set("SCIMITAR_BUTTON_PROMPTS", prompts.isEmpty ? nil : prompts)
+        set("SCIMITAR_STATS", stats ? "1" : nil)
+        set("SCIMITAR_SKIP_INTRO", skipIntro ? "1" : nil)
+        let trimmed = options.trimmingCharacters(in: .whitespacesAndNewlines)
+        set("SCIMITAR_GAME_OPTIONS", trimmed.isEmpty ? nil : trimmed)
+    }
+
+    static func isGame(_ path: String) -> Bool {
+        !path.isEmpty && FileManager.default.isReadableFile(atPath: path + "/Contents/MacOS/scimitar_sf")
+    }
+    var gameFound: Bool { Self.isGame(appPath) }
+
+    // The pickers' languages for the game at appPath, read when it changes
+    // (not at each redraw: the disk may be slow).
+    @Published private(set) var textLanguages = kTextLanguages
+    @Published private(set) var voiceLanguages = kLanguages
+    private func readLanguages() {
+        textLanguages = Self.readTextLanguages(appPath)
+        voiceLanguages = Self.readVoiceLanguages(appPath)
+    }
+
+    // The text languages the game has, when it lists them (Brotherhood's
+    // Resources/localization.lang: "LANG", a byte, then the text languages'
+    // big-endian bit mask; see Russian below). Otherwise all (a language AC2 lacks falls back to
+    // its default).
+    private static func readTextLanguages(_ appPath: String) -> [(code: String, name: String)] {
+        guard let d = FileManager.default.contents(atPath: appPath + "/Contents/Resources/localization.lang"),
+              d.count >= 9, d.prefix(4) == Data("LANG".utf8) else { return kTextLanguages }
+        let b = [UInt8](d)
+        var mask = UInt32(b[5]) << 24 | UInt32(b[6]) << 16 | UInt32(b[7]) << 8 | UInt32(b[8])
+        // Russian, which the file leaves out where DataMAC.forge has its text
+        // (the package names are in the forge's index, in its first megabyte;
+        // games/acb/language.cpp does the same).
+        if let f = FileHandle(forReadingAtPath: appPath + "/Contents/Resources/DataMAC.forge") {
+            let index = (try? f.read(upToCount: 1 << 20)) ?? Data()
+            try? f.close()
+            if index.range(of: Data("LocalizationPackage_Russian_Subtitles".utf8)) != nil,
+               index.range(of: Data("LocalizationPackage_Russian\0".utf8)) != nil {
+                mask |= 1 << 12
+            }
+        }
+        return kTextLanguages.filter { l in
+            guard let n = kLanguageNumbers[l.code] else { return true }
+            return mask & (1 << UInt32(n)) != 0
+        }
+    }
+
+    // The voices the game has (sounddata/Mac/sounds_<code>.pck), when known.
+    private static func readVoiceLanguages(_ appPath: String) -> [(code: String, name: String)] {
+        let fm = FileManager.default
+        for dir in ["sounddata", "SoundData"] {
+            let base = appPath + "/Contents/Resources/\(dir)/Mac"
+            if let files = try? fm.contentsOfDirectory(atPath: base), !files.isEmpty {
+                return kLanguages.filter { $0.code.isEmpty || files.contains("sounds_\($0.code).pck") }
+            }
+        }
+        return kLanguages
+    }
+
+    // Where the game may be: the last choice, the environment, where the build
+    // found it, the Applications folders, Steam's library.
+    static func findGame(_ game: LauncherGame, saved: String) -> String {
+        var candidates = [saved]
+        if let env = ProcessInfo.processInfo.environment[game.appEnv] { candidates.append(env) }
+        candidates.append(game.defaultApp)
+        #if os(macOS)
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        candidates += ["/Applications/\(game.appName)", "\(home)/Applications/\(game.appName)"]
+        let steam = "\(home)/Library/Application Support/Steam/steamapps/common"
+        for dir in (try? FileManager.default.contentsOfDirectory(atPath: steam)) ?? [] {
+            candidates.append("\(steam)/\(dir)/\(game.appName)")
+        }
+        #endif
+        let path = candidates.first { isGame($0) } ?? (saved.isEmpty ? game.defaultApp : saved)
+        return (path as NSString).standardizingPath
+    }
+}
+
+struct LauncherView: View {
+    @ObservedObject var settings: LauncherSettings
+    let onPlay: () -> Void
+    let onQuit: (() -> Void)?
+
+    var body: some View {
+        #if os(macOS)
+        VStack(spacing: 0) {
+            header.padding([.horizontal, .top], 20).padding(.bottom, 4)
+            form
+            Divider()
+            HStack {
+                Toggle("Show this window at start", isOn: $settings.showAtStart)
+                    .help("When off, the game starts at once; hold Option while opening the app to see this window.")
+                Spacer()
+                Button("Quit") { onQuit?() }.keyboardShortcut(.cancelAction)
+                Button("Play") { onPlay() }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!settings.gameFound)
+            }
+            .padding(16)
+        }
+        .frame(width: 560)
+        #else
+        NavigationStack {
+            form
+                .navigationTitle(settings.game.title)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Play") { onPlay() }.bold().disabled(!settings.gameFound)
+                    }
+                }
+        }
+        #endif
+    }
+
+    #if os(macOS)
+    private var header: some View {
+        HStack(spacing: 12) {
+            // The app's own icon (the game's, copied at build time): the
+            // game's .app gets the unsupported sign, being a 32-bit app.
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable().frame(width: 48, height: 48)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(settings.game.title).font(.title2.bold())
+                Text("Recompiled for this Mac").foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+    }
+    #endif
+
+    private var form: some View {
+        Form {
+            Section {
+                gameLocation
+            } header: {
+                Text("Game")
+            }
+            Section {
+                #if os(macOS)
+                Picker("Mode", selection: $settings.fullScreen) {
+                    Text("Full screen").tag(true)
+                    Text("Window").tag(false)
+                }
+                .pickerStyle(.segmented)
+                #endif
+                Picker("Screen shape", selection: $settings.fillScreen) {
+                    Text("Fill the screen").tag(true)
+                    Text("16:9 (original)").tag(false)
+                }
+                .pickerStyle(.segmented)
+                #if os(macOS)
+                #endif
+                Toggle("Show frame rate and memory", isOn: $settings.stats)
+                Toggle("Skip intro videos", isOn: $settings.skipIntro)
+            } header: {
+                Text("Display")
+            } footer: {
+                Text(displayFooter).font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Picker("Text and subtitles", selection: $settings.textLanguage) {
+                    ForEach(settings.textLanguages, id: \.code) { Text($0.name).tag($0.code) }
+                }
+                Picker("Voices", selection: $settings.voiceLanguage) {
+                    ForEach(settings.voiceLanguages, id: \.code) { Text($0.name).tag($0.code) }
+                }
+                Picker("Button prompts", selection: $settings.prompts) {
+                    ForEach(kPrompts, id: \.code) { Text($0.name).tag($0.code) }
+                }
+            } header: {
+                Text("Language and controls")
+            } footer: {
+                Text("Voices lists those installed with the game. Button prompts change the HUD's and the memories' controller art.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                TextField("Game options", text: $settings.options, prompt: Text("/name:value ..."))
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+            } header: {
+                Text("Advanced")
+            } footer: {
+                Text("Options for the engine's own command line parser, separated by spaces.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var displayFooter: String {
+        #if os(macOS)
+        "Resolution, including the display's native one, is chosen in the game's options. F6 shows or hides the frame rate while playing."
+        #else
+        "The game always fills the screen at its native resolution."
+        #endif
+    }
+
+    @ViewBuilder private var gameLocation: some View {
+        #if os(macOS)
+        HStack {
+            TextField("Game", text: $settings.appPath, prompt: Text(settings.game.appName))
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+            Button("Choose…") { choose() }
+        }
+        #else
+        LabeledContent("Location", value: (settings.appPath as NSString).abbreviatingWithTildeInPath)
+        #endif
+        if settings.gameFound {
+            Label("Found", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+        } else {
+            Label(notFoundText, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        }
+    }
+
+    private var notFoundText: String {
+        #if os(macOS)
+        "No \(settings.game.appName) here: choose the installed game (the Mac release from Steam)."
+        #else
+        "Copy \(settings.game.appName) from the Mac release into this app's folder (Finder or the Files app, On My iPhone or iPad), then reopen the app."
+        #endif
+    }
+
+    #if os(macOS)
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose \(settings.game.title)"
+        panel.message = "Choose the game's application (\(settings.game.appName))."
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.treatsFilePackagesAsDirectories = false
+        panel.canChooseDirectories = false
+        if settings.gameFound {
+            panel.directoryURL = URL(fileURLWithPath: settings.appPath).deletingLastPathComponent()
+        }
+        if panel.runModal() == .OK, let url = panel.url { settings.appPath = url.path }
+    }
+    #endif
+}
+
+private func game(_ id: UnsafePointer<CChar>, _ title: UnsafePointer<CChar>, _ appEnv: UnsafePointer<CChar>,
+                  _ appName: UnsafePointer<CChar>, _ defaultApp: UnsafePointer<CChar>) -> LauncherGame {
+    LauncherGame(id: String(cString: id), title: String(cString: title), appEnv: String(cString: appEnv),
+                 appName: String(cString: appName), defaultApp: String(cString: defaultApp))
+}
+
+#if os(macOS)
+
+private final class LauncherWindowDelegate: NSObject, NSWindowDelegate {
+    func windowWillClose(_ notification: Notification) { NSApp.stopModal(withCode: .cancel) }
+}
+
+// A menu bar while the launcher shows: Quit, and Edit for the text fields'
+// copy and paste. The game makes its own (MacApplicationInit).
+private func launcherMenu(_ title: String) -> NSMenu {
+    let bar = NSMenu()
+    let app = NSMenu()
+    app.addItem(withTitle: "Quit \(title)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    let appItem = NSMenuItem()
+    appItem.submenu = app
+    bar.addItem(appItem)
+    let edit = NSMenu(title: "Edit")
+    edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+    edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+    edit.addItem(.separator())
+    edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    let editItem = NSMenuItem()
+    editItem.submenu = edit
+    bar.addItem(editItem)
+    return bar
+}
+
+// int scimitar_launcher_run(...): shows the launcher (unless its "show at
+// start" is off and Option is not held) and applies its choices. 1: start the
+// game (the window did not show), 2: start it (the window showed), 0: quit.
+@_cdecl("scimitar_launcher_run")
+public func scimitarLauncherRun(_ id: UnsafePointer<CChar>, _ title: UnsafePointer<CChar>,
+                                _ appEnv: UnsafePointer<CChar>, _ appName: UnsafePointer<CChar>,
+                                _ defaultApp: UnsafePointer<CChar>) -> Int32 {
+    let settings = LauncherSettings(game: game(id, title, appEnv, appName, defaultApp))
+    if !settings.showAtStart && settings.gameFound && !NSEvent.modifierFlags.contains(.option) {
+        settings.apply()
+        return 1
+    }
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    app.mainMenu = launcherMenu(settings.game.title)
+    var play = false
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 600),
+                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    let delegate = LauncherWindowDelegate()
+    window.delegate = delegate
+    window.title = settings.game.title
+    window.isReleasedWhenClosed = false
+    let view = LauncherView(settings: settings,
+                            onPlay: { play = true; app.stopModal() },
+                            onQuit: { app.stopModal() })
+    let hosting = NSHostingView(rootView: view)
+    window.contentView = hosting
+    window.setContentSize(hosting.fittingSize)
+    window.center()
+    app.activate(ignoringOtherApps: true)
+    window.makeKeyAndOrderFront(nil)
+    // SCIMITAR_LAUNCHER_PLAY_AFTER=seconds: Play by itself (tests).
+    if let after = ProcessInfo.processInfo.environment["SCIMITAR_LAUNCHER_PLAY_AFTER"].flatMap(Double.init) {
+        let timer = Timer(timeInterval: after, repeats: false) { _ in play = true; app.stopModal() }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+    }
+    app.runModal(for: window)
+    window.delegate = nil
+    window.orderOut(nil)
+    settings.save()
+    if play { settings.apply() }
+    return play ? 2 : 0
+}
+
+#else
+
+// void* scimitar_launcher_make(..., on_play): the launcher's view controller
+// (retained: the caller takes it with __bridge_transfer). on_play runs on the
+// main thread once the choices are applied.
+@_cdecl("scimitar_launcher_make")
+public func scimitarLauncherMake(_ id: UnsafePointer<CChar>, _ title: UnsafePointer<CChar>,
+                                 _ appEnv: UnsafePointer<CChar>, _ appName: UnsafePointer<CChar>,
+                                 _ defaultApp: UnsafePointer<CChar>,
+                                 _ onPlay: @convention(c) () -> Void) -> UnsafeMutableRawPointer {
+    let settings = LauncherSettings(game: game(id, title, appEnv, appName, defaultApp))
+    let view = LauncherView(settings: settings, onPlay: {
+        settings.save()
+        settings.apply()
+        onPlay()
+    }, onQuit: nil)
+    let controller = UIHostingController(rootView: view)
+    return Unmanaged.passRetained(controller).toOpaque()
+}
+
+#endif

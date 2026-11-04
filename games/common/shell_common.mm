@@ -288,9 +288,11 @@ bool poll_gamepad() {
     static size_t next = 0;
     static std::vector<ScriptedPad> held;
     static bool had_controller = false;
-    // SCIMITAR_PAD_KIND=playstation or xbox: the button art, whatever the controller.
-    static const char* forced_kind = [] {
-        const char* k = std::getenv("SCIMITAR_PAD_KIND");
+    // SCIMITAR_BUTTON_PROMPTS=playstation or xbox (or SCIMITAR_PAD_KIND): the
+    // button art, whatever the controller.
+    static const char* forced_kind = []() -> const char* {
+        const char* k = std::getenv("SCIMITAR_BUTTON_PROMPTS");
+        if (!k || (std::strcmp(k, "playstation") != 0 && std::strcmp(k, "xbox") != 0)) k = std::getenv("SCIMITAR_PAD_KIND");
         if (k) scimitar::set_gamepad_kind(std::strcmp(k, "playstation") == 0 ? scimitar::GamepadKind::PlayStation
                                                                              : scimitar::GamepadKind::Xbox);
         return k;
@@ -455,6 +457,34 @@ void pump_input(Context& c) {
     switch_input(c, poll_gamepad());
 }
 
+// SCIMITAR_DUMP_SWF=dir (with SCIMITAR_EXIT_FRAME): at the exit, every Flash
+// movie in guest memory to dir/swf_<address>.swf, for reading the UI's
+// ActionScript. The UI's own movies stay loaded with "UEF" where an
+// uncompressed SWF has "FWS" (then the version and the length, as in a SWF);
+// they are written with "FWS". The Fire player's built-in ones have "FWS".
+void dump_swf(scimitar::GuestMemory& m, const char* dir) {
+    int n = 0;
+    for (const auto& [start, len] : m.committed()) {
+        const uint8_t* p = m.ptr(start);
+        for (uint64_t k = 0; k + 8 <= len; k++) {
+            const bool uef = p[k] == 'U' && p[k + 1] == 'E' && p[k + 2] == 'F';
+            if (!(uef || (p[k] == 'F' && p[k + 1] == 'W' && p[k + 2] == 'S')) || p[k + 3] < 6 || p[k + 3] > 10) continue;
+            uint32_t size;
+            std::memcpy(&size, p + k + 4, 4);
+            if (size < 64 || size > (64u << 20) || k + size > len) continue;
+            char path[1024];
+            std::snprintf(path, sizeof path, "%s/swf_%08x.swf", dir, (unsigned)(start + k));
+            if (FILE* f = std::fopen(path, "wb")) {
+                std::fwrite("FWS", 1, 3, f);
+                std::fwrite(p + k + 3, 1, size - 3, f);
+                std::fclose(f);
+                n++;
+            }
+        }
+    }
+    game::log("dumped %d movies to %s\n", n, dir);
+}
+
 void count_frame(const std::function<bool(int*, int*, std::vector<uint8_t>*)>& read_pixels) {
     static uint64_t frames = 0;
     static const char* shots = std::getenv("SCIMITAR_SCREENSHOT");
@@ -502,6 +532,7 @@ void count_frame(const std::function<bool(int*, int*, std::vector<uint8_t>*)>& r
     static auto last = std::chrono::steady_clock::now();  // progress line timing
     static const uint64_t exit_frame = std::getenv("SCIMITAR_EXIT_FRAME") ? std::strtoull(std::getenv("SCIMITAR_EXIT_FRAME"), nullptr, 0) : 0;
     if (exit_frame && frames >= exit_frame) {
+        if (const char* dir = std::getenv("SCIMITAR_DUMP_SWF"); dir && g_pump_context) dump_swf(*g_pump_context->mem, dir);
         game::log("exiting after %llu frames (SCIMITAR_EXIT_FRAME)\n", (unsigned long long)frames);
         std::_Exit(0);
     }

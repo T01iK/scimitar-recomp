@@ -50,6 +50,9 @@
 
 #include "game.h"
 #include "shell_common.h"
+#ifdef SCIMITAR_LAUNCHER
+#include "launcher/launcher.h"
+#endif
 #include "scimitar/metal_gl.h"
 #include "scimitar/runtime.h"
 
@@ -414,6 +417,25 @@ static void watch_mouse(GCMouse* m) {
                                                     g_mouse_connected = GCMouse.mice.count > 0;
                                                 }];
     layout();
+#ifdef SCIMITAR_LAUNCHER
+    // The launcher first, over the game's view, unless the run is scripted.
+    bool scripted = false;
+    for (const char* v : {"SCIMITAR_NO_LAUNCHER", "SCIMITAR_KEYS", "SCIMITAR_PAD", "SCIMITAR_EXIT_FRAME"})
+        scripted = scripted || std::getenv(v);
+    if (!scripted) {
+        const std::string documents = std::string(std::getenv("HOME")) + "/Documents/" + game::kInfo.app_name;
+        UIViewController* launcher = (__bridge_transfer UIViewController*)scimitar_launcher_make(
+            game::kInfo.id, game::kInfo.title, game::kInfo.app_env, game::kInfo.app_name, documents.c_str(), [] {
+                [g.window.rootViewController dismissViewControllerAnimated:YES completion:nil];
+                start_game();
+            });
+        launcher.modalPresentationStyle = UIModalPresentationFullScreen;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [vc presentViewController:launcher animated:NO completion:nil];
+        });
+        return;
+    }
+#endif
     start_game();
 }
 - (void)sceneDidBecomeActive:(UIScene*)scene { set_foreground(true); }

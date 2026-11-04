@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -373,8 +374,14 @@ void imp_CFBundleCopyResourcesDirectoryURL(Context& c) {
 void imp_CFBundleCopyPrivateFrameworksURL(Context& c) {
     shim_return(c, make_url(c, bridge::expect(c, arg32(c, 0), Kind::Bundle, "CFBundle").str + "/Contents/Frameworks"));
 }
-// CFTypeRef CFBundleGetValueForInfoDictionaryKey(CFBundleRef, CFStringRef key): from Info.plist
+// CFTypeRef CFBundleGetValueForInfoDictionaryKey(CFBundleRef, CFStringRef key): from Info.plist.
+// SCIMITAR_GAME_LANGUAGE=fre (eng, ger, ita, spa, rus...) answers the
+// "Language" key, from which AC2 picks its text and voices (its text and
+// voices apart: games/ac2/language.cpp).
 void imp_CFBundleGetValueForInfoDictionaryKey(Context& c) {
+    if (const char* lang = std::getenv("SCIMITAR_GAME_LANGUAGE"); lang && *lang &&
+        bridge::text(c, arg32(c, 1)) == "Language")
+        return shim_return(c, bridge::make_string(c, lang));
     const std::string path = info_plist_path(c, arg32(c, 0));
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return shim_return(c, 0);

@@ -2,7 +2,10 @@
 
 Assassin's Creed Brotherhood (Mac, the executable of Steam depot 48193). The
 port shares its entry point, shells and overrides with AC2 (`games/common`);
-what is Brotherhood's own is `game.cpp` (its `game::Info`) and the overrides
+what is Brotherhood's own is `game.cpp` (its `game::Info`), `view.cpp` and
+`hud.cpp` (screen shapes, below), `language.cpp` (text and voice languages
+chosen outside the game, and every one installed offered in the options,
+Russian text included, which the game's own list leaves out), and the overrides
 listed in its `scimitar_add_game(acb ...)` in the top-level CMakeLists.
 Machine-specific paths go in `games/acb/local/`, which git ignores.
 
@@ -14,6 +17,10 @@ cmake --build build --target acb
 build/acb                                     # GL
 SCIMITAR_RENDERER=metal build/acb             # Metal
 ```
+
+`build/ACB.app` is the same port as an app that opens with the launcher (game
+location, full screen or window, screen shape, text and voice languages,
+button prompts, skipping the intro videos; [../common/launcher/README.md](../common/launcher/README.md)).
 
 The game is found at `../steam_depot/48193_15/Assassin's Creed Brotherhood.app`
 (or `$ACB_APP`, or a `.app` passed as the first argument). The switches for
@@ -69,6 +76,20 @@ multiplayer executable could not start), the developer options.
   name again and specifies it without binding it; Apple's GL lands that in the
   new texture, and the Metal backend now does too (otherwise the floor's planar
   reflection and the eyes sample an empty texture).
+- **Screen shapes** (`view.cpp`). As in AC2, the views' `Aspect_16x9` type
+  behaves as `Aspect_Full`, so the picture fills screens that are not 16:9 and
+  the vertical field of view is kept (`SCIMITAR_ASPECT=16:9` keeps the bars);
+  Brotherhood computes it in `View::UpdateViewportSizeConst`. Its UI renderer
+  already fits the 1280x720 stage to the view and centres it, so the UI needs
+  no stage constants; `UIUtils::OffsetToLowerLeft` maps the icons over people
+  (and the money animations) into that centred stage. Checked at 1728x1117 and
+  2560x1080 (`SCIMITAR_EXTRA_MODE`). The HUD goes to the screen's edges with
+  AC2's replacement of `FireItem::Render` (`games/common/hud.cpp`; Brotherhood's
+  layout is `hud.cpp` here). Its Flash player draws nothing that starts outside
+  the 1280x720 stage (AC2's does), so each HUD component is drawn from its own
+  corner instead of being moved there by its clip, and icons over people at the
+  sides of a wider screen (outside the centred stage) are not drawn.
+  The videos stay 16:9 with black bars, as in AC2 (`games/common/intro.cpp`).
 - **Not done for Brotherhood:** AC2's native math replacements
   (`games/ac2/native_math.cpp`). The same functions exist but are compiled
   differently (other instruction order and constants), so each would need its

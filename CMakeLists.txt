@@ -344,20 +344,38 @@ set(SCIMITAR_GEN_OPT "-O2" CACHE STRING "Optimization flags for the translated g
 # The Mac shell functions games/common/shell.mm replaces in every game, and
 # the other common overrides (games/common/overrides.cpp): io_kit::Device's
 # vendor, product and name, for the virtual game pad, and the platform name
-# the UI gets, for its button art.
+# the UI gets, for its button art; and (games/common/intro.cpp) the start of
+# the videos before the title, which can be skipped.
 set(SCIMITAR_SHELL_OVERRIDES)
 foreach(fn _MacApplicationInit _MacCreateWindow _MacInitializeOpenGL _MacSetContextOpenGL
            _MacUpdateOpenGL _MacVSyncOpenGL _MacApplicationLoop _MacGetMouseState _MacGetDisplayID
            __ZNK6io_kit6Device8vendorIdEv __ZNK6io_kit6Device9productIdEv __ZNK6io_kit6Device7productEv
-           __ZN8scimitar15GetPlatformNameENS_8PlatformE)
+           __ZN8scimitar15GetPlatformNameENS_8PlatformE __ZN8scimitar19StartupVideoManager5StartEv)
     list(APPEND SCIMITAR_SHELL_OVERRIDES ${fn})
 endforeach()
 
-# scimitar_add_game(ID BINARY OVERRIDES symbol... SOURCES file...): the port
-# `ID` of the game executable BINARY: ID_full (the translated image, in
-# gen/full/ID_N.cpp) and the executable ID.
+# The launcher (games/common/launcher): SwiftUI, compiled once to an object
+# that every port links. Its C entry points are in launcher.h.
+set(SCIMITAR_LAUNCHER_OBJECT ${CMAKE_BINARY_DIR}/launcher/Launcher.o)
+add_custom_command(
+    OUTPUT ${SCIMITAR_LAUNCHER_OBJECT}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/launcher
+    COMMAND xcrun swiftc -parse-as-library -emit-object -swift-version 5 -O -module-name ScimitarLauncher
+            -target arm64-apple-macos14.0 ${CMAKE_SOURCE_DIR}/games/common/launcher/Launcher.swift
+            -o ${SCIMITAR_LAUNCHER_OBJECT}
+    DEPENDS ${CMAKE_SOURCE_DIR}/games/common/launcher/Launcher.swift
+    COMMENT "Compiling the launcher"
+    VERBATIM)
+add_custom_target(scimitar_launcher DEPENDS ${SCIMITAR_LAUNCHER_OBJECT})
+execute_process(COMMAND xcrun --show-sdk-path OUTPUT_VARIABLE SCIMITAR_MACOS_SDK OUTPUT_STRIP_TRAILING_WHITESPACE)
+
+# scimitar_add_game(ID BINARY APP_NAME name APP_TITLE title OVERRIDES symbol...
+# SOURCES file...): the port `ID` of the game executable BINARY: ID_full (the
+# translated image, in gen/full/ID_N.cpp), the executable ID, and the app
+# APP_NAME.app (the same executable with the launcher, its Info.plist and the
+# installed game's icon) next to it.
 function(scimitar_add_game id binary)
-    cmake_parse_arguments(G "" "" "OVERRIDES;SOURCES" ${ARGN})
+    cmake_parse_arguments(G "" "APP_NAME;APP_TITLE" "OVERRIDES;SOURCES" ${ARGN})
     set(parts 64)
     set(overrides)
     foreach(fn ${SCIMITAR_SHELL_OVERRIDES} ${G_OVERRIDES})
@@ -382,15 +400,30 @@ function(scimitar_add_game id binary)
     set_source_files_properties(${gen} PROPERTIES COMPILE_OPTIONS "${opt}")
 
     set(objc games/common/shell.mm games/common/shell_common.mm)
-    add_executable(${id} games/common/main.cpp games/common/overrides.cpp ${objc} ${G_SOURCES})
+    add_executable(${id} games/common/main.cpp games/common/overrides.cpp games/common/intro.cpp ${objc} ${G_SOURCES})
     target_include_directories(${id} PRIVATE games/common)
     set_source_files_properties(${objc} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # The game's .app (the binary's), where the launcher looks first.
+    get_filename_component(game_app "${binary}" DIRECTORY)
+    get_filename_component(game_app "${game_app}/../.." ABSOLUTE)
+    target_compile_definitions(${id} PRIVATE SCIMITAR_LAUNCHER "SCIMITAR_LAUNCHER_DEFAULT_APP=\"${game_app}\"")
+    add_dependencies(${id} scimitar_launcher)
+    set_property(TARGET ${id} APPEND PROPERTY LINK_DEPENDS ${SCIMITAR_LAUNCHER_OBJECT})
     find_library(COCOA_FW Cocoa REQUIRED)
     find_library(GAMECONTROLLER_FW GameController REQUIRED)
     target_link_libraries(${id} PRIVATE scimitar_platform ${COCOA_FW} ${GAMECONTROLLER_FW}
+        ${SCIMITAR_LAUNCHER_OBJECT} "-framework SwiftUI" "-L${SCIMITAR_MACOS_SDK}/usr/lib/swift" "-L/usr/lib/swift"
         "LINKER:-force_load,$<TARGET_FILE:${id}_full>"
         "LINKER:-force_load,$<TARGET_FILE:scimitar_platform>")
     add_dependencies(${id} ${id}_full)
+    if(G_APP_NAME)
+        add_custom_command(TARGET ${id} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:${id}> -DAPP=${CMAKE_BINARY_DIR}/${G_APP_NAME}.app
+                    -DID=${id} -DNAME=${G_APP_NAME} -DTITLE=${G_APP_TITLE} -DGAME_APP=${game_app}
+                    -P ${CMAKE_SOURCE_DIR}/games/common/launcher/make_app.cmake
+            COMMENT "Making ${G_APP_NAME}.app"
+            VERBATIM)
+    endif()
 endfunction()
 
 if(SCIMITAR_FULL_IMAGE AND APPLE)
@@ -398,8 +431,9 @@ if(SCIMITAR_FULL_IMAGE AND APPLE)
         # AC2 links the Orbit client statically: its library loader installs the
         # local Orbit. Hot math of the render thread, native (native_math.cpp,
         # tested by native_test). The view's aspect fills any screen (view.cpp),
-        # and the HUD's movies keep to its edges (hud.cpp).
-        scimitar_add_game(ac2 "${AC2_BINARY}"
+        # the HUD's movies keep to its edges (hud.cpp), and text and voices
+        # can be in different languages (language.cpp).
+        scimitar_add_game(ac2 "${AC2_BINARY}" APP_NAME AC2 APP_TITLE "Assassin's Creed II"
             OVERRIDES _MacScheduleSwitchMode _MacSwitchModeIfNeeded
                       __ZN2mg11orbitclient13LibraryLoader15PrivLoadLibraryEv
                       __ZN8scimitar4View18UpdateViewportSizeEv __ZN8scimitar8FireItem6RenderEv
@@ -407,18 +441,34 @@ if(SCIMITAR_FULL_IMAGE AND APPLE)
                       __ZN4Gear8Matrix44IfEmLERKS1_ __ZNK4Gear11Quaternion4IfE8ToMatrixERNS_8Matrix44IfEE
                       __ZN8scimitar15IsConstantEqualIN4Gear7Vector4IfEEEEbRKT_S6_
                       __ZN8scimitar6IColor16ConvertFromFloatERKN4Gear7Vector4IfEE
+                      __ZN8scimitar23SelectInstalledLanguageEv
+                      __ZN8scimitar10GameConfig27ValidateAndSetSoundLanguageENS_8LanguageE
             SOURCES games/ac2/game.cpp games/ac2/native_math.cpp games/ac2/view.cpp
-                    games/ac2/hud.cpp)
+                    games/ac2/hud.cpp games/common/hud.cpp games/ac2/language.cpp)
     endif()
     set(ACB_BINARY "${ACB_APP}/Contents/MacOS/scimitar_sf")
     if("acb" IN_LIST SCIMITAR_GAMES AND EXISTS "${ACB_BINARY}")
         # Brotherhood switches modes at once (MacSwitchModeOpenGL), locks the
         # view's focus around drawing, and launches its multiplayer executable,
         # the launcher's updater and other bundles (none are started here).
-        scimitar_add_game(acb "${ACB_BINARY}"
+        # The view's aspect fills any screen, the icons over people follow
+        # (view.cpp), the HUD's movies keep to its edges (hud.cpp), and the
+        # text and voice languages can be chosen outside the game and the options
+        # offer every installed one (language.cpp), and the menus' button art
+        # follows the prompts chosen (GetSelectedPadType, overrides.cpp).
+        scimitar_add_game(acb "${ACB_BINARY}" APP_NAME ACB APP_TITLE "Assassin's Creed Brotherhood"
             OVERRIDES _MacSwitchModeOpenGL _MacLockFocusIfCanDraw _MacUnlockFocus _MacLaunchExecutable
                       _MacCheckUpdaterLaunch _MacLaunchBundle
-            SOURCES games/acb/game.cpp)
+                      __ZNK8scimitar4View23UpdateViewportSizeConstERNS_4RectERNS_14DisplayOptions11AspectRatioE
+                      __ZN8scimitar3ac27UIUtils17OffsetToLowerLeftERN4Gear7Vector2IfEE
+                      __ZN8scimitar8FireItem6RenderEv
+                      __ZN8scimitar17LocalizationUtils26ValidateAndSetTextLanguageENS_8LanguageE
+                      __ZN8scimitar17LocalizationUtils30ValidateAndSetSubtitleLanguageENS_8LanguageE
+                      __ZN8scimitar17LocalizationUtils27ValidateAndSetSoundLanguageENS_8LanguageE
+                      __ZN8scimitar17LocalizationUtils22ReadSupportedLanguagesEv
+                      __ZN8scimitar16PadManagerNative18GetSelectedPadTypeEv
+            SOURCES games/acb/game.cpp games/acb/view.cpp games/acb/hud.cpp games/common/hud.cpp
+                    games/acb/language.cpp)
     endif()
 endif()
 

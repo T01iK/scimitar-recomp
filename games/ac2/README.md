@@ -2,7 +2,11 @@
 
 Assassin's Creed II (Mac 1.0.1). What only AC2 has is here: `game.cpp` (its
 `game::Info`: names, paths, the PadProxyMac offset), `native_math.cpp`,
-`view.cpp`, `hud.cpp`, and the iOS build (`ios/`). The port's entry point, shells and overrides are shared
+`view.cpp`, `hud.cpp`, `language.cpp` (text and voices in different languages, every installed
+voice language in the options),
+and the iOS build (`ios/`). The build also makes `build/AC2.app`, which opens
+with the launcher, the game's settings before it starts
+([../common/launcher/README.md](../common/launcher/README.md)). The port's entry point, shells and overrides are shared
 with Brotherhood in `games/common` (below), and the top-level CMakeLists builds
 it with `scimitar_add_game(ac2 ...)`, which lists the functions AC2 overrides.
 Machine-specific paths (e.g. where the game is installed) go in
@@ -59,11 +63,14 @@ Macs, the iPad and the iPhone); nothing in the options changes it. With the
 replacement, `Aspect_16x9` behaves as the engine's unused `Aspect_Full`: the
 viewport is the whole target, and the projection follows its shape (the
 vertical field of view is kept, so wider screens see more to the sides).
-`SCIMITAR_ASPECT=16:9` keeps the original bars. The UI, Flash movies laid out on a
+`SCIMITAR_ASPECT=16:9` keeps the original bars. The videos (Bink, drawn over the
+whole viewport by `OGLVideoPlayer::ShowFrame`) stay 16:9 with black bars around
+them: `games/common/intro.cpp` wraps `OGLGraphicDevice::SetViewport` for them. The UI, Flash movies laid out on a
 1280x720 stage, is then scaled to fit the screen from its top left; `view.cpp`
 sets the two constants the UI's scale and the icons over people are computed from.
 
-`hud.cpp` (a replacement of `FireItem::Render`) puts the HUD at the screen's edges
+`games/common/hud.cpp` (a replacement of `FireItem::Render`, shared with Brotherhood;
+AC2's layout is `hud.cpp` here) puts the HUD at the screen's edges
 on screens of other shapes: each movie, or each component of the HUD's master
 movie (`HUD_Money`, `HUD_Controls`, ...), moves to its anchor, by its player's
 viewport origin, by its clip's `_x`/`_y` (set as ActionScript's `setProperty` sets
@@ -79,6 +86,7 @@ from the first frame, and again whenever it is used; a key press or a click goes
 to the keyboard and mouse profile (the options still list both). The layout is the
 Xbox 360 one: A legs, X weapon hand, Y head, B empty hand, RT high profile, d-pad, both
 sticks, LB/RB/LT, Start, Back. The HUD shows Xbox buttons, or PlayStation ones for a
-DualShock or DualSense (`SCIMITAR_PAD_KIND=playstation` or `xbox` forces either); it
+DualShock or DualSense (`SCIMITAR_BUTTON_PROMPTS=playstation` or `xbox` forces
+either, `keyboard` keeps the keyboard's; `SCIMITAR_PAD_KIND` is the older name); it
 picks them when a game loads, so after switching between pad and keyboard the prompts
 follow at the next load.

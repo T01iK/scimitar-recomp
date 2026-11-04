@@ -1,0 +1,123 @@
+# games/common/launcher
+
+The ports as apps, and the settings screen they show before the game starts.
+
+## The Mac apps
+
+Building a port also makes its app next to the plain executable:
+`build/AC2.app` for `build/ac2`, `build/ACB.app` for `build/acb`
+(`scimitar_add_game(... APP_NAME ... APP_TITLE ...)` in the top-level
+CMakeLists, then `make_app.cmake` after each link). An app holds:
+
+- the executable, an APFS clone of the port (no extra disk space),
+- an `Info.plist` (`local.scimitar.<id>`, Retina, games category, and the
+  microphone note macOS wants from every app that plays sound through Core
+  Audio; the game records nothing),
+- the installed game's icon, copied at build time (game art never enters the
+  repo; without the game the app has no icon),
+- an ad hoc signature.
+
+The app does not contain the game: it points to the installed one. Copy or
+drag the app anywhere (`/Applications`, the Dock); the settings stay in its
+user defaults (`defaults read local.scimitar.ac2`).
+
+## The launcher
+
+`Launcher.swift` (SwiftUI, one file for the Mac and iOS, compiled with
+`swiftc` to an object the ports link; C entry points in `launcher.h`). It shows
+when the port starts as an app: on the Mac from its `.app` with no arguments
+(not `build/ac2`, not with `SCIMITAR_HIDDEN` or `SCIMITAR_NO_LAUNCHER`), on iOS
+always, unless the run is scripted (`SCIMITAR_KEYS`, `SCIMITAR_PAD`,
+`SCIMITAR_EXIT_FRAME`) or `SCIMITAR_NO_LAUNCHER` is set. On the Mac "Show this
+window at start" can turn it off; holding Option while the app opens brings
+it back.
+
+Each choice becomes one of the port's switches, set in the process's
+environment before the game starts:
+
+| Setting | Switch |
+|---|---|
+| Game (Mac: a path, with Choose…; iOS: the copy in the app's Documents) | `AC2_APP`, `ACB_APP` (`game::Info::app_env`) |
+| Mode: full screen or window (Mac) | `SCIMITAR_WINDOWED=1` |
+| Screen shape: fill the screen or 16:9 (original); the videos are 16:9 with bars either way | `SCIMITAR_ASPECT=16:9` |
+| (always, Mac: Metal; OpenGL only when `SCIMITAR_RENDERER` is already set, for tests) | `SCIMITAR_RENDERER=metal` |
+| Show frame rate and memory | `SCIMITAR_STATS=1` |
+| Skip intro videos (the Ubisoft logo and the disclaimer; `games/common/intro.cpp`) | `SCIMITAR_SKIP_INTRO=1` |
+| Text and subtitles (those the game has, where it lists them: Brotherhood's `localization.lang`, and Russian where its data has it) | `SCIMITAR_TEXT_LANGUAGE=<code>` |
+| Voices (those installed: `sounddata/Mac/sounds_<code>.pck`) | `SCIMITAR_VOICE_LANGUAGE=<code>` |
+| Button prompts in the HUD and the memories' start screens, and Brotherhood's menus: follow the controller, keyboard, Xbox, PlayStation (also with the keyboard) | `SCIMITAR_BUTTON_PROMPTS=keyboard`, `xbox`, `playstation` |
+| Game options | `SCIMITAR_GAME_OPTIONS="/a /b:c"` (added to the command line) |
+
+The menus' button art: Brotherhood draws a legend's or help text's button
+tags (`LocalizationManager::ReplaceTag`) by the selected pad's type
+(`PadManagerNative::GetSelectedPadType`): the keyboard's key in a box, or the
+button library's art under the type's prefix (`360_` for the Xbox 360's); the
+prompts chosen answer that (overrides.cpp). The Mac library has no
+PlayStation art, so PlayStation gets the Xbox art there. AC2's menus draw the
+Xbox 360 art whatever the input (their library has no other), and their
+movies' `PLATFORM` answer is the PC's: a console's would also drop what
+consoles lack (Exit to Desktop, Customize Controls). For tests,
+`SCIMITAR_UI_PLATFORM=ps3` or `xbox` gives every movie that console's answer,
+and `SCIMITAR_UI_PAD_TYPE=<n>` gives Brotherhood's tags that pad type.
+
+On the Mac, Play starts the game in a fresh image of the process (`execv`
+of the same executable, with the choices in its environment and
+`SCIMITAR_NO_LAUNCHER=1`): started in the process that had shown the
+launcher's window, the game's full-screen window stayed black until the
+application was activated again.
+
+The Text and Voices lists are read once for each game location (not at each
+redraw); a choice the chosen copy lacks is not applied.
+
+Where the game is looked for when none was chosen: the environment, where the
+build found it, `/Applications`, `~/Applications`, and Steam's library
+(`~/Library/Application Support/Steam/steamapps/common/*/`).
+
+The resolution (including the display's native one) stays in the game's own
+options.
+
+### Languages
+
+Language codes are `scimitar::Language`'s short names (`eng`, `fre`, `ger`,
+`ita`, `spa`, `rus`; text only: `dan`, `dut`, `nor`, `pol`, `swe`).
+"Default" leaves the game's own options in charge. A language chosen
+here applies at each start; one picked in the game's options menu afterwards
+wins for the rest of that run (and is saved with the options, for the starts
+with "Default").
+
+- AC2 sets text, subtitles and voices from its installed language (the
+  `Info.plist` key `Language`) in `SelectInstalledLanguage`, which
+  `games/ac2/language.cpp` replaces to take the two switches apart.
+  `SCIMITAR_GAME_LANGUAGE=<code>` answers the `Language` key itself
+  (`platform/src/cf.cpp`), for both. A text language the game lacks falls back
+  to its default. Its Dialogue Language option offered only the text's
+  language or Italian, and the saved options kept no other; it now lists every
+  installed voice language (`OptionsMenu::GetVariable` and `SetVariable`
+  wrapped, `GameConfig::ValidateAndSetSoundLanguage` replaced).
+- Brotherhood starts from the system's preferred language (which the port
+  answers with the text language's ISO code, `platform/src/objc.cpp`), then
+  applies its options (`SAVES/OPTIONS`; the ini's `[Language]` only records
+  them) through `LocalizationUtils::ValidateAndSet{Text,Subtitle,Sound}Language`,
+  which `games/acb/language.cpp` replaces so that the chosen languages win.
+  Its options' Subtitle Language offered only the text's language and Spoken
+  Language only the voices `localization.lang` lists; `ReadSupportedLanguages`,
+  replaced there too, keeps the file's text languages and adds every installed
+  voice language, and Russian text: the file leaves it out, but
+  `DataMAC.forge` carries `LocalizationPackage_Russian` and `_Subtitles` and
+  the Cyrillic font, and the forge's index (its first megabyte) names the
+  packages; the launcher's list looks there too.
+
+### Tests
+
+`SCIMITAR_LAUNCHER_PLAY_AFTER=seconds` presses Play by itself:
+
+```bash
+defaults write local.scimitar.ac2 ac2.fullScreen -bool false
+open --env SCIMITAR_MUTE=1 --env SCIMITAR_LAUNCHER_PLAY_AFTER=2 --stderr /tmp/ac2.log build/AC2.app
+```
+
+## Adding a game
+
+`scimitar_add_game` with `APP_NAME` and `APP_TITLE` makes the app; the launcher
+takes the rest from the game's `game::Info`. Switches a game does not support
+are ignored by it.

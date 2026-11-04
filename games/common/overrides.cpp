@@ -136,13 +136,57 @@ void ov__ZN8scimitar15GetPlatformNameENS_8PlatformE(scimitar::Context& c) {
     if (k.fire_return && c.mem->read<uint32_t>(c.esp) == k.fire_return) {
         // FireItem::GetVariable(this, ...) keeps a frame: its `this` is at [ebp + 8].
         const uint32_t vtable = c.mem->read<uint32_t>(c.mem->read<uint32_t>(c.ebp + 8));
-        if (vtable && (vtable == k.hud_vtable || vtable == k.mission_vtable) && scimitar::gamepad_selected())
+        // SCIMITAR_BUTTON_PROMPTS=keyboard: the keyboard's prompts with a controller too;
+        // =xbox or =playstation: the controller's, with the keyboard too (shell_common.mm sets the kind).
+        static const char* const prompts = std::getenv("SCIMITAR_BUTTON_PROMPTS");
+        static const bool keyboard_prompts = prompts && std::strcmp(prompts, "keyboard") == 0,
+                          pad_prompts = prompts && (std::strcmp(prompts, "xbox") == 0 || std::strcmp(prompts, "playstation") == 0);
+        const bool hud = vtable && (vtable == k.hud_vtable || vtable == k.mission_vtable);
+        if ((hud && scimitar::gamepad_selected() && !keyboard_prompts) || (hud && pad_prompts))
             platform = scimitar::gamepad_kind() == scimitar::GamepadKind::PlayStation ? 3 : 0;
+        // SCIMITAR_UI_PLATFORM=ps3 or xbox (for tests): every movie, menus too, gets that
+        // console's answer, with what the menus drop on consoles (Exit to Desktop...).
+        static const char* const ui = std::getenv("SCIMITAR_UI_PLATFORM");
+        if (ui && std::strcmp(ui, "ps3") == 0) platform = 3;
+        if (ui && std::strcmp(ui, "xbox") == 0) platform = 0;
         if (std::getenv("SCIMITAR_TRACE_INPUT"))
             std::fprintf(stderr, "ui: PLATFORM for the FireItem with vtable %08x: %s\n", vtable,
                          (const char*)c.mem->ptr(k.names + 8 * platform));
     }
     scimitar::shim_return(c, k.names + 8 * platform);
+}
+
+// int PadManagerNative::GetSelectedPadType() (Brotherhood): the selected
+// pad's type, 0 for the keyboard and mouse. LocalizationManager::ReplaceTag
+// draws a button tag ([A], [Back]...) in the menus' legends and help texts
+// by it, through CanTagUseImage: the keyboard's key in a box (or the kbm_
+// art for the mouse), and for a pad the art the button library exports under
+// the type's prefix: 3 "360_" (the Xbox 360's), 4 "s2_" (none in the Mac
+// library), any other type the unprefixed names. SCIMITAR_BUTTON_PROMPTS
+// answers those two callers: =keyboard 0, =xbox or =playstation 3 (the Mac
+// library has no PlayStation art); SCIMITAR_UI_PAD_TYPE=<n> (for tests) n.
+void ov__ZN8scimitar16PadManagerNative18GetSelectedPadTypeEv(scimitar::Context& c) {
+    const uint32_t manager = c.mem->read<uint32_t>(c.mem->read<uint32_t>(scimitar::arg32(c, 0) + 4));
+    uint32_t type = c.mem->read<uint32_t>(manager + 0x58c + 0x420 * c.mem->read<uint32_t>(manager + 0x580));
+    static const uint32_t tag_image = [] {
+        const uint32_t a = guest_symbol_or_0("__ZN8scimitar19LocalizationManager14CanTagUseImageERKNS_16LineSupportedTagE");
+        return a ? a + 0x16 : 0;
+    }();
+    static const uint32_t replace_tag = [] {
+        const uint32_t a = guest_symbol_or_0(
+            "__ZN8scimitar19LocalizationManager10ReplaceTagERN4Gear15GearBasicStringIwNS1_9TagMarkerILb0EEENS1_"
+            "29GearDefaultContainerInterfaceEEERKS6_RKNS_16LineSupportedTagE");
+        return a ? a + 0x18 : 0;
+    }();
+    const uint32_t from = c.mem->read<uint32_t>(c.esp);
+    if (from && (from == tag_image || from == replace_tag)) {
+        static const char* const prompts = std::getenv("SCIMITAR_BUTTON_PROMPTS");
+        static const char* const test = std::getenv("SCIMITAR_UI_PAD_TYPE");
+        if (prompts && std::strcmp(prompts, "keyboard") == 0) type = 0;
+        if (prompts && (std::strcmp(prompts, "xbox") == 0 || std::strcmp(prompts, "playstation") == 0)) type = 3;
+        if (test) type = (uint32_t)std::atoi(test);
+    }
+    scimitar::shim_return(c, type);
 }
 
 // bool MacLaunchExecutable(const char* path, const char* arguments)

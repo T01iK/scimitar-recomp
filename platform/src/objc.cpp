@@ -165,8 +165,21 @@ bool class_method(Context& c, const std::string& cls, const std::string& sel, Re
         }
         return *out = id(bridge::make(c, Kind::Dictionary, "NSDictionary", std::move(d))), true;
     }
+    // SCIMITAR_LANGUAGE=fr, or the ISO code of SCIMITAR_TEXT_LANGUAGE (or
+    // SCIMITAR_GAME_LANGUAGE): Brotherhood's first text language
+    // (SelectInstalledLanguage, through MacGetSystemLanguage).
     if (is("NSLocale", "preferredLanguages")) {
         const char* lang = std::getenv("SCIMITAR_LANGUAGE");
+        if (!lang) {
+            const char* game = std::getenv("SCIMITAR_TEXT_LANGUAGE");
+            if (!game || !*game) game = std::getenv("SCIMITAR_GAME_LANGUAGE");
+            static const char* const kIso[][2] = {
+                {"eng", "en"}, {"fre", "fr"}, {"spa", "es"}, {"pol", "pl"}, {"ger", "de"}, {"chi", "zh"},
+                {"hun", "hu"}, {"ita", "it"}, {"jap", "ja"}, {"cze", "cs"}, {"kor", "ko"}, {"rus", "ru"},
+                {"dut", "nl"}, {"dan", "da"}, {"nor", "nb"}, {"swe", "sv"}};
+            for (const auto& [code, iso] : kIso)
+                if (game && std::strcmp(game, code) == 0) lang = iso;
+        }
         return *out = id(bridge::make_array(c, {bridge::make_string(c, lang ? lang : "en")})), true;
     }
     // + componentsFromLocaleIdentifier: -> {NSLocaleLanguageCode: "en", NSLocaleCountryCode: ...}

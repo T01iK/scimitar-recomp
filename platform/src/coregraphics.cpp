@@ -1,6 +1,7 @@
 // CoreGraphics display imports (the pre-10.6 dictionary API the game uses for
 // monitors and modes). There is one display, the main one; it offers common
-// modes up to its own size, as dictionaries with "Width", "Height",
+// modes up to its own size in pixels (a Retina display's native resolution
+// too), as dictionaries with "Width", "Height",
 // "BitsPerPixel", "RefreshRate" and the safe/stretched flags. The display mode
 // is never really changed: the shell reports the game's switches
 // (set_display_mode) and scales its GL surface instead. On iOS, where there is
@@ -34,12 +35,28 @@ std::atomic<int> g_host_w{1920}, g_host_h{1080};
 std::atomic<double> g_host_hz{60};
 uint32_t main_display() { return kMainDisplay; }
 std::pair<int, int> display_size() { return {g_host_w.load(), g_host_h.load()}; }
+std::pair<int, int> display_pixels() { return display_size(); }
 double refresh_rate() { return g_host_hz.load(); }
 #else
 uint32_t main_display() { return CGMainDisplayID(); }
+// The desktop's size in points (on a Retina display half its pixels).
 std::pair<int, int> display_size() {
     const CGDirectDisplayID d = CGMainDisplayID();
     return {(int)CGDisplayPixelsWide(d), (int)CGDisplayPixelsHigh(d)};
+}
+// The desktop mode's size in pixels: the panel's own resolution on a Retina
+// display in its default scaling (3456x2234 for 1728x1117 points).
+std::pair<int, int> display_pixels() {
+    static const std::pair<int, int> px = [] {
+        std::pair<int, int> r = display_size();
+        if (CGDisplayModeRef m = CGDisplayCopyDisplayMode(CGMainDisplayID())) {
+            const int w = (int)CGDisplayModeGetPixelWidth(m), h = (int)CGDisplayModeGetPixelHeight(m);
+            if (w > r.first && h > r.second) r = {w, h};
+            CGDisplayModeRelease(m);
+        }
+        return r;
+    }();
+    return px;
 }
 
 // The main display's refresh rate (60 when it reports none). The game saves
@@ -75,24 +92,34 @@ uint32_t mode_dict(Context& c, int w, int h) {
     return bridge::make(c, bridge::Kind::Dictionary, "NSDictionary", std::move(d));
 }
 
+// The modes offered, smallest first: common ones up to the display's pixels,
+// the desktop's size in points, and on a Retina display its pixels (the last).
 std::vector<std::pair<int, int>> modes() {
-    const auto [W, H] = display_size();
+    const auto [W, H] = display_pixels();
     static const int kModes[][2] = {{800, 600}, {1024, 768}, {1280, 720}, {1280, 800}, {1280, 1024},
                                     {1440, 900}, {1600, 900}, {1680, 1050}, {1920, 1080}, {1920, 1200},
-                                    {2560, 1440}, {2560, 1600}};
+                                    {2560, 1440}, {2560, 1600}, {3840, 2160}};
     std::vector<std::pair<int, int>> out;
     for (const auto& m : kModes)
         if (m[0] <= W && m[1] <= H) out.emplace_back(m[0], m[1]);
-    if (out.empty() || out.back() != std::make_pair(W, H)) out.emplace_back(W, H);
+    auto add = [&](std::pair<int, int> m) {
+        if (std::find(out.begin(), out.end(), m) != out.end()) return;
+        auto at = std::find_if(out.begin(), out.end(), [&](const auto& o) {
+            return (long)o.first * o.second > (long)m.first * m.second;
+        });
+        out.insert(at, m);
+    };
+    add(display_size());
     // SCIMITAR_EXTRA_MODE=WxH: one more mode (tests of other screen shapes, such
-    // as a phone's 2560x1178), before the display's own, which stays the last.
+    // as a phone's 2560x1178).
     static const std::pair<int, int> extra = [] {
         int w = 0, h = 0;
         if (const char* e = std::getenv("SCIMITAR_EXTRA_MODE")) std::sscanf(e, "%dx%d", &w, &h);
         return std::make_pair(w, h);
     }();
-    if (extra.first > 0 && extra.second > 0 && std::find(out.begin(), out.end(), extra) == out.end())
-        out.insert(out.end() - 1, extra);
+    if (extra.first > 0 && extra.second > 0) add(extra);
+    std::erase(out, std::make_pair(W, H));
+    out.emplace_back(W, H);
     return out;
 }
 
@@ -111,10 +138,11 @@ void imp_CGGetActiveDisplayList(Context& c) {
 }
 void imp_CGMainDisplayID(Context& c) { shim_return(c, main_display()); }
 // CFDictionaryRef CGDisplayCurrentMode(CGDirectDisplayID): the mode the game
-// switched to, initially the largest (the desktop's).
+// switched to, initially the desktop's size in points (a first start does not
+// pick a Retina display's four times as many pixels).
 void imp_CGDisplayCurrentMode(Context& c) {
     std::lock_guard<std::mutex> l(g_mode_lock);
-    auto m = modes().back();
+    auto m = display_size();
     if (g_mode_w) m = {g_mode_w, g_mode_h};
     if (!g_current || g_current_w != (uint32_t)m.first || g_current_h != (uint32_t)m.second) {
         g_current = mode_dict(c, m.first, m.second);

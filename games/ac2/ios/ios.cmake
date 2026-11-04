@@ -39,11 +39,34 @@ set(SCIMITAR_GEN_OPT "-O2" CACHE STRING "Optimization flags for the translated g
 separate_arguments(SCIMITAR_GEN_OPT_LIST UNIX_COMMAND "${SCIMITAR_GEN_OPT}")
 set_source_files_properties(${AC2_GEN_SOURCES} PROPERTIES COMPILE_OPTIONS "${SCIMITAR_GEN_OPT_LIST}")
 
-add_executable(ac2 MACOSX_BUNDLE games/common/main.cpp games/common/overrides.cpp games/ac2/game.cpp
-               games/ac2/native_math.cpp games/ac2/view.cpp games/ac2/hud.cpp
+# The launcher (games/common/launcher/Launcher.swift): SwiftUI, shown before
+# the game starts.
+if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
+    set(AC2_SWIFT_SDK iphonesimulator)
+    set(AC2_SWIFT_TARGET arm64-apple-ios${CMAKE_OSX_DEPLOYMENT_TARGET}-simulator)
+else()
+    set(AC2_SWIFT_SDK iphoneos)
+    set(AC2_SWIFT_TARGET arm64-apple-ios${CMAKE_OSX_DEPLOYMENT_TARGET})
+endif()
+set(AC2_LAUNCHER_OBJECT ${CMAKE_BINARY_DIR}/launcher/Launcher.o)
+add_custom_command(
+    OUTPUT ${AC2_LAUNCHER_OBJECT}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/launcher
+    COMMAND xcrun --sdk ${AC2_SWIFT_SDK} swiftc -parse-as-library -emit-object -swift-version 5 -O
+            -module-name ScimitarLauncher -target ${AC2_SWIFT_TARGET}
+            ${CMAKE_SOURCE_DIR}/games/common/launcher/Launcher.swift -o ${AC2_LAUNCHER_OBJECT}
+    DEPENDS ${CMAKE_SOURCE_DIR}/games/common/launcher/Launcher.swift
+    COMMENT "Compiling the launcher"
+    VERBATIM)
+execute_process(COMMAND xcrun --sdk ${AC2_SWIFT_SDK} --show-sdk-path OUTPUT_VARIABLE AC2_SWIFT_SDK_PATH
+                OUTPUT_STRIP_TRAILING_WHITESPACE)
+
+add_executable(ac2 MACOSX_BUNDLE ${AC2_LAUNCHER_OBJECT} games/common/main.cpp games/common/overrides.cpp games/common/intro.cpp games/ac2/game.cpp
+               games/ac2/native_math.cpp games/ac2/view.cpp games/ac2/hud.cpp games/common/hud.cpp games/ac2/language.cpp
                games/ac2/pc_data.cpp
                games/common/shell_ios.mm games/common/shell_common.mm)
 target_include_directories(ac2 PRIVATE games/common)
+target_compile_definitions(ac2 PRIVATE SCIMITAR_LAUNCHER)
 set_source_files_properties(games/common/shell_ios.mm games/common/shell_common.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
     set(AC2_PLATFORM iPhoneSimulator)
@@ -118,7 +141,8 @@ configure_file(games/ac2/ios/Info.plist.in ${CMAKE_BINARY_DIR}/Info.plist @ONLY)
 set_target_properties(ac2 PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_BINARY_DIR}/Info.plist
                                      OUTPUT_NAME ac2)
 target_link_libraries(ac2 PRIVATE scimitar_platform
-    "-framework UIKit" "-framework GameController" "-framework AVFAudio"
+    "-framework UIKit" "-framework GameController" "-framework AVFAudio" "-framework SwiftUI"
+    "-L${AC2_SWIFT_SDK_PATH}/usr/lib/swift" "-L/usr/lib/swift"
     "LINKER:-force_load,$<TARGET_FILE:ac2_full>"
     "LINKER:-force_load,$<TARGET_FILE:scimitar_platform>")
 add_dependencies(ac2 ac2_full)
