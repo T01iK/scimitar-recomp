@@ -439,7 +439,7 @@ if(SCIMITAR_FULL_IMAGE AND APPLE)
     if("ac2" IN_LIST SCIMITAR_GAMES AND EXISTS "${AC2_BINARY}")
         # AC2 links the Orbit client statically: its library loader installs the
         # local Orbit. Hot math of the render thread, native (native_math.cpp,
-        # tested by native_test). The view's aspect fills any screen (view.cpp),
+        # tested by native_test; shader constants, native_gfx.cpp). The view's aspect fills any screen (view.cpp),
         # the HUD's movies keep to its edges (hud.cpp), and text and voices
         # can be in different languages (language.cpp).
         scimitar_add_game(ac2 "${AC2_BINARY}" APP_NAME AC2 APP_TITLE "Assassin's Creed II"
@@ -450,9 +450,12 @@ if(SCIMITAR_FULL_IMAGE AND APPLE)
                       __ZN4Gear8Matrix44IfEmLERKS1_ __ZNK4Gear11Quaternion4IfE8ToMatrixERNS_8Matrix44IfEE
                       __ZN8scimitar15IsConstantEqualIN4Gear7Vector4IfEEEEbRKT_S6_
                       __ZN8scimitar6IColor16ConvertFromFloatERKN4Gear7Vector4IfEE
+                      __ZN8scimitar23update_shader_constantsIN4Gear7Vector4IfEEXadL_ZNS_9SetVSCEnvEjPKS3_jEEEEvjPT_PKS6_j
+                      __ZN8scimitar23update_shader_constantsIN4Gear7Vector4IfEEXadL_ZNS_9SetPSCEnvEjPKS3_jEEEEvjPT_PKS6_j
                       __ZN8scimitar23SelectInstalledLanguageEv
                       __ZN8scimitar10GameConfig27ValidateAndSetSoundLanguageENS_8LanguageE
-            SOURCES games/ac2/game.cpp games/ac2/native_math.cpp games/ac2/view.cpp
+            SOURCES games/ac2/game.cpp games/ac2/native_math.cpp games/ac2/native_gfx.cpp
+                    games/common/native_constants.cpp games/ac2/view.cpp
                     games/ac2/hud.cpp games/common/hud.cpp games/ac2/language.cpp)
     endif()
     set(ACB_BINARY "${ACB_APP}/Contents/MacOS/scimitar_sf")
@@ -485,7 +488,8 @@ if(SCIMITAR_FULL_IMAGE AND APPLE)
                       __ZN8scimitar23update_shader_constantsIN4Gear7Vector4IfEEXadL_ZNS_9SetPSCEnvEjPKS3_jEEEEvjPT_PKS6_j
                       __ZN8scimitar6IColor16ConvertFromFloatERKN4Gear7Vector4IfEE
             SOURCES games/acb/game.cpp games/acb/view.cpp games/acb/hud.cpp games/common/hud.cpp
-                    games/acb/language.cpp games/acb/native_math.cpp games/acb/native_gfx.cpp)
+                    games/acb/language.cpp games/acb/native_math.cpp games/acb/native_gfx.cpp
+                    games/common/native_constants.cpp)
     endif()
 endif()
 

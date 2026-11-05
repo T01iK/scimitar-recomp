@@ -443,6 +443,15 @@ Guest memory is host memory, and Metal can wrap host memory:
   highest settings, frames 1500-3600: 48.6 fps without, 60-75 with 200-500
   draws (300: 60.0, 65.9, 74.9 over three runs); 100 draws gave 55.8, 1000 gave
   52.1. AC2's opening is unchanged (112 fps either way).
+- Guest locks (`platform/include/scimitar/guest_mutex.h`) are an owner word and
+  a count, for the Mac ports' pthread mutexes and the Windows ports' critical
+  sections alike: a held lock fails a trylock with one load. Brotherhood's
+  `Gear::AdaptiveLock` spins 4096 trylocks before it blocks, and the host
+  `std::recursive_mutex` slow path was ~10% of its main thread. Critical
+  sections are also found without the global lock every Enter and Leave took.
+- `update_shader_constants` (vertex and pixel), called for every draw over the
+  whole constant range, is native in AC2 and Brotherhood
+  (`games/common/native_constants.h`, `games/*/native_gfx.cpp`).
 
 ## Presentation (the shell's side)
 

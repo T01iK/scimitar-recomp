@@ -6,6 +6,8 @@
 #include <unistd.h>
 
 #include <atomic>
+
+#include "scimitar/guest_mutex.h"
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -337,36 +339,44 @@ W32(kernel32, WaitForMultipleObjects) {
 
 // ---- critical sections ----
 // The guest CRITICAL_SECTION (24 bytes) keeps an index into a table of host
-// recursive mutexes in its LockSemaphore field (+0x10); OwningThread (+0xc)
+// locks (scimitar/guest_mutex.h) in its LockSemaphore field (+0x10); OwningThread (+0xc)
 // and RecursionCount (+8) are kept up to date for code that reads them.
 
 namespace {
-std::mutex g_cs_lock;
-std::vector<std::unique_ptr<std::recursive_mutex>> g_cs;
-constexpr uint32_t kCsTag = 0x5c000000u;
+// The host locks, in chunks that are never moved or freed, so a lookup needs
+// no lock (it took a global one at every Enter and Leave before).
+constexpr uint32_t kCsTag = 0x5c000000u, kCsChunk = 4096, kCsChunks = 4096;
+std::mutex g_cs_lock;  // guards creation
+std::atomic<GuestMutex*> g_cs_chunks[kCsChunks];
+std::atomic<uint32_t> g_cs_count{0};
 
-std::recursive_mutex& cs_mutex(uint32_t cs) {
+uint32_t cs_new() {
+    std::lock_guard<std::mutex> l(g_cs_lock);
+    const uint32_t n = g_cs_count.load(std::memory_order_relaxed);
+    if (n >= kCsChunk * kCsChunks) fatal("too many critical sections");
+    if (!g_cs_chunks[n / kCsChunk].load(std::memory_order_relaxed))
+        g_cs_chunks[n / kCsChunk].store(new GuestMutex[kCsChunk], std::memory_order_release);
+    g_cs_count.store(n + 1, std::memory_order_release);
+    return kCsTag | n;
+}
+
+GuestMutex& cs_mutex(uint32_t cs) {
     uint32_t id = rd(cs + 0x10);
     if ((id & 0xff000000u) != kCsTag) {
         // Never initialised (zeroed static storage): initialise now.
-        std::lock_guard<std::mutex> l(g_cs_lock);
+        static std::mutex first;
+        std::lock_guard<std::mutex> l(first);
         id = rd(cs + 0x10);
-        if ((id & 0xff000000u) != kCsTag) {
-            g_cs.push_back(std::make_unique<std::recursive_mutex>());
-            id = kCsTag | (uint32_t)(g_cs.size() - 1);
-            wr(cs + 0x10, id);
-        }
+        if ((id & 0xff000000u) != kCsTag) wr(cs + 0x10, id = cs_new());
     }
-    std::lock_guard<std::mutex> l(g_cs_lock);
-    return *g_cs[id & 0xffffff];
+    const uint32_t n = id & 0xffffff;
+    return g_cs_chunks[n / kCsChunk].load(std::memory_order_acquire)[n % kCsChunk];
 }
 
 void cs_init(uint32_t cs) {
     std::memset(gptr(cs), 0, 24);
     wr(cs + 4, 0xffffffffu);  // LockCount
-    std::lock_guard<std::mutex> l(g_cs_lock);
-    g_cs.push_back(std::make_unique<std::recursive_mutex>());
-    wr(cs + 0x10, kCsTag | (uint32_t)(g_cs.size() - 1));
+    wr(cs + 0x10, cs_new());
 }
 }  // namespace
 

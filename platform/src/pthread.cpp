@@ -26,6 +26,7 @@
 #include <unordered_map>
 
 #include "scimitar/guest_heap.h"
+#include "scimitar/guest_mutex.h"
 #include "scimitar/imports.h"
 #include "scimitar/runtime.h"
 
@@ -35,55 +36,7 @@ namespace {
 
 std::mutex g_lock;  // guards the maps below
 
-uint32_t thread_index();
-
-// A guest mutex: recursive, as all of them are here (see the shims below).
-// GuestMutex's try_lock went to Darwin's slow path whenever the
-// mutex was held, and the game's Gear::AdaptiveLock spins up to 4096
-// trylocks before it blocks (task threads polling the scheduler's lock), so
-// that path was ~10% of the main thread. Here a held lock fails a trylock
-// with one plain load; lock spins a little, then sleeps on the owner word.
-class GuestMutex {
-public:
-    bool try_lock() {
-        const uint32_t me = thread_index();
-        uint32_t cur = owner_.load(std::memory_order_relaxed);
-        if (cur == me) return ++count_, true;
-        if (cur != 0 || !owner_.compare_exchange_strong(cur, me, std::memory_order_acquire)) return false;
-        count_ = 1;
-        return true;
-    }
-    void lock() {
-        const uint32_t me = thread_index();
-        uint32_t cur = owner_.load(std::memory_order_relaxed);
-        if (cur == me) return void(++count_);
-        for (int i = 0; i < 128; i++) {
-            if (cur == 0 && owner_.compare_exchange_weak(cur, me, std::memory_order_acquire)) return void(count_ = 1);
-#if defined(__aarch64__)
-            __builtin_arm_yield();
-#endif
-            cur = owner_.load(std::memory_order_relaxed);
-        }
-        waiters_.fetch_add(1, std::memory_order_seq_cst);
-        for (;;) {
-            cur = 0;
-            if (owner_.compare_exchange_strong(cur, me, std::memory_order_seq_cst)) break;
-            owner_.wait(cur, std::memory_order_seq_cst);
-        }
-        waiters_.fetch_sub(1, std::memory_order_relaxed);
-        count_ = 1;
-    }
-    void unlock() {
-        if (--count_) return;
-        owner_.store(0, std::memory_order_seq_cst);
-        if (waiters_.load(std::memory_order_seq_cst)) owner_.notify_one();
-    }
-
-private:
-    std::atomic<uint32_t> owner_{0};  // thread_index() of the holder, 0 when free
-    std::atomic<uint32_t> waiters_{0};
-    uint32_t count_ = 0;  // only touched by the holder
-};
+using scimitar::GuestMutex;  // scimitar/guest_mutex.h
 
 std::map<uint32_t, std::unique_ptr<GuestMutex>>& mutexes() {
     static std::map<uint32_t, std::unique_ptr<GuestMutex>> m;
