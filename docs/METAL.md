@@ -236,6 +236,85 @@ functions, stencil ops and cull faces. Notes:
 - A generation counter per register file makes the "unchanged" check one
   comparison.
 
+## Shader precompile and cache (done)
+
+First-time shader compiles were the stutter on a first view of a scene: a
+cold ACB run of 6,000 frames (title, intro cutscenes, first gameplay) spent
+36.4 s blocked compiling, worst frame 13.2 s; the same run with the system's
+Metal cache warm spent 18 ms. `platform/src/metal/shader_cache.mm` removes it
+like a PC game's "compiling shaders" step:
+
+- **Disk cache**, per game, in `~/Library/Caches/scimitar-recomp/<game>/shaders`
+  (`SCIMITAR_SHADER_CACHE=DIR` overrides): `programs.bin` (the ARB texts the
+  game used), `pipelines.bin` (each pipeline drawn with: its two programs, the
+  vertex variant, the alpha test and `PipeDesc`: formats, blending, vertex
+  layout), `forge.bin` (the programs of the game's archives), and per
+  translator version `v<hash>/archive.bin` (an `MTLBinaryArchive`) and
+  `done.bin`. The version hashes `arb::prelude()` and two sample
+  translations, so a translator change compiles everything again.
+- **The game's programs, from its data**: the `.forge` archives hold every ARB
+  program as text in their LZO1X sections (codec 0 in AC2, 1 in ACB; one
+  decoder). A one-time scan (about 11 s) finds 28,645 distinct programs in
+  ACB's 56 archives. That is the complete program list, without playing; the
+  pairs and fixed-function state of whole pipelines are known only from draws,
+  hence the recording.
+- **Startup precompile** (`ShaderCache::startup`): everything not yet compiled for this translator
+  version (recorded pipelines into the binary archive, archive programs into
+  the system's Metal cache) on all cores. From the launcher, Play runs it
+  first with counts and a percentage in the launcher's window
+  (`scimitar_shader_precompile`, games/common/launcher/README.md); without
+  the launcher the game runs it at its first frame behind a plain bar.
+  Progress is saved as it goes. Cold, ACB's 28,645 programs take about 8.5
+  minutes once; later launches compile only what is new.
+- **Recording**: each new pipeline is appended to `pipelines.bin` at once, and
+  goes into the archive at the next launch.
+- **Background fallback**: a function or pipeline still missing at a draw
+  compiles on another thread. The frame waits at most
+  `SCIMITAR_SHADER_WAIT_MS` (12) in total for such compiles, and a draw whose
+  pipeline is still compiling is skipped (an object can be missing for a
+  frame or two the first time). `SCIMITAR_SHADER_ASYNC=0` waits instead (the
+  old behaviour).
+
+Switches: `SCIMITAR_PRECOMPILE=0` (no startup step), `=recorded` (no archive
+programs), `=background` (archive programs after the first frame on
+`SCIMITAR_PRECOMPILE_THREADS` (2) low-priority threads: measured, it still
+costs the game frames, so it is not the default); `SCIMITAR_PRECOMPILE_FORGE=0`
+skips the scan. On iOS the default is `recorded` with no scan (a phone's
+launch would block for many minutes); setting `SCIMITAR_PRECOMPILE` turns them on.
+
+Measured (6,000 frames from the title through the opening cutscenes, hidden,
+`SCIMITAR_HITCH_MS=20`; "cold" = the system's Metal cache removed):
+
+| Run | Frames over 20 ms | Their time | Compiling in them | Worst compile |
+|---|---|---|---|---|
+| ACB cold, before | 49 | 37.8 s | 36.4 s | 13.2 s |
+| ACB warm system cache, before | 31 | 1.0 s | 18 ms | 6.8 ms |
+| ACB cold, background fallback only | 60 | 4.9 s | 320 ms | — |
+| ACB cold, archive programs compiled during play on all cores | 1,173 | 111 s | 1.9 s | 219 ms |
+| ACB cold, the same on 2 low-priority threads | 190 | 16.5 s | 416 ms | 112 ms |
+| **ACB cold, after the startup precompile** | 33 | 1.3 s | 47 ms | 3.5 ms |
+| AC2 cold, before | 379 | 27.6 s | 19.0 s | 8.3 s |
+| **AC2 cold, after the startup precompile** (24,911 programs, 445 s once) | 222 | 5.8 s | 63 ms | 7.5 ms |
+| AC2, next launch (159 recorded pipelines into the archive in 0.6 s) | 218 | 5.4 s | 11 ms | 2.5 ms |
+
+Ideas checked and dropped (whole pipelines before their first draw):
+- **Pairs from the archives**: a material object stores a block of vertex
+  programs and then a block of fragment programs (140 and 20, 280 and 200 in
+  `DataMAC_LGS302_Catacombs.forge`), not pairs, and the material programs'
+  headers carry no feature switches to match them by. Every combination would
+  be thousands of guesses per object.
+- **Vertex fetch in the shader** (pipelines independent of the vertex
+  layout): of 897 pipelines recorded in ACB play, no program pair was ever
+  drawn with two layouts; removing the layout from the key leaves 897. New
+  pipelines are new program pairs (671 pairs, 1.3 pipelines each).
+What is left: the recording (a pipeline seen once is in the archive from the
+next launch on) and the wait budget.
+
+The frames still over 20 ms after the precompile are not compiles: they are
+the same ones a warm-cache run has (loading, streaming, video). The compiler
+uses every core during the precompile (one `MTLCompilerService` at about
+860% CPU on 10 cores, none idle), so its length is the compile work itself.
+
 ## Buffers without copies
 
 Guest memory is host memory, and Metal can wrap host memory:
@@ -559,8 +638,8 @@ Metal's GPU frame capture (`MTLCaptureManager`) then shows each pass and draw.
   polygon-offset scale and may change z-fighting. Calibrate against the GL
   path's images.
 - **Pipeline compile hitches** on first sight of a program pair (~30 ms each,
-  cold). The binary archive and warming at load should hide them; measure on
-  a cold cache.
+  cold): handled by the startup precompile and background fallback (see
+  "Shader precompile and cache").
 - **Query waits** if the GPU runs more than a frame behind; see the fallback
   above.
 - Formats and read-backs not seen in Florence (menus, videos, saves) need the

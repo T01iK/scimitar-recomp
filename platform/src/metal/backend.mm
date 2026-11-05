@@ -2,6 +2,7 @@
 // pipelines, draws, queries and presentation. GL entry points arrive from
 // shims.mm with host arguments.
 #include "backend.h"
+#include "shader_cache.h"
 
 #include <chrono>
 
@@ -208,6 +209,50 @@ struct ClearIn {
 
 }  // namespace
 
+// The descriptor of a program pipeline: draws (Backend::draw) and the
+// startup precompile (shader_cache.mm) build it from the same state.
+MTLRenderPipelineDescriptor* pipeline_descriptor(id<MTLFunction> vfn, id<MTLFunction> ffn, const PipeDesc& d,
+                                                 uint32_t color_outputs) {
+    MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
+    pd.vertexFunction = vfn;
+    pd.fragmentFunction = ffn;
+    const bool blend = d.blend[0];
+    const uint32_t src = d.blend[1], dst = d.blend[2], eq = d.blend[3], mask = d.blend[4];
+    const MTLColorWriteMask wm = (mask & 1 ? MTLColorWriteMaskRed : 0) | (mask & 2 ? MTLColorWriteMaskGreen : 0) |
+                                 (mask & 4 ? MTLColorWriteMaskBlue : 0) | (mask & 8 ? MTLColorWriteMaskAlpha : 0);
+    // Colour 0, then glDrawBuffers' more targets: the same blending and mask
+    // on every draw buffer the program writes (result.color[k]); the others
+    // keep their contents.
+    for (int k = 0; k < 1 + kMoreColors; k++) {
+        const MTLPixelFormat f = (MTLPixelFormat)d.formats[k == 0 ? 0 : 2 + k];
+        MTLRenderPipelineColorAttachmentDescriptor* ca = pd.colorAttachments[k];
+        ca.pixelFormat = f;
+        if (f == MTLPixelFormatInvalid) continue;
+        const bool written = k == 0 || (color_outputs >> k & 1);
+        ca.blendingEnabled = written && blend;
+        ca.sourceRGBBlendFactor = ca.sourceAlphaBlendFactor = blend_factor(src);
+        ca.destinationRGBBlendFactor = ca.destinationAlphaBlendFactor = blend_factor(dst);
+        ca.rgbBlendOperation = ca.alphaBlendOperation = blend_op(eq);
+        ca.writeMask = written ? wm : MTLColorWriteMaskNone;
+    }
+    pd.depthAttachmentPixelFormat = (MTLPixelFormat)d.formats[1];
+    pd.stencilAttachmentPixelFormat = (MTLPixelFormat)d.formats[2];
+    MTLVertexDescriptor* vd = [MTLVertexDescriptor new];
+    for (uint32_t k = 0; k < d.nu; k++) {
+        const uint32_t* u = d.uses[k];
+        vd.attributes[u[0]].format = (MTLVertexFormat)u[1];
+        vd.attributes[u[0]].offset = u[3];
+        vd.attributes[u[0]].bufferIndex = kVertexBufferBase + u[2];
+    }
+    for (uint32_t k = 0; k < d.nb; k++) {
+        MTLVertexBufferLayoutDescriptor* l = vd.layouts[kVertexBufferBase + k];
+        l.stride = d.binds[k][0];
+        if (d.binds[k][1]) l.stepFunction = MTLVertexStepFunctionConstant, l.stepRate = 0;
+    }
+    pd.vertexDescriptor = vd;
+    return pd;
+}
+
 // ---- memory ----
 
 namespace {
@@ -378,6 +423,56 @@ void Backend::attach_layer(CAMetalLayer* layer, int w, int h) {
     set_default_size(w, h);
 }
 
+void Backend::draw_progress(double done) {
+    @autoreleasepool {
+        if (!layer_) return;
+        CGSize size = layer_.drawableSize;
+        if (size.width < 16 || size.height < 16) {
+            const CGFloat sc = layer_.contentsScale > 0 ? layer_.contentsScale : 1;
+            size = CGSizeMake(layer_.bounds.size.width * sc, layer_.bounds.size.height * sc);
+            if (size.width < 16 || size.height < 16) return;
+            layer_.drawableSize = size;
+        }
+        if (!progress_tex_[0]) {
+            const uint8_t px[2][4] = {{60, 56, 52, 255}, {214, 206, 196, 255}};  // BGRA: track, fill
+            for (int k = 0; k < 2; k++) {
+                MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                              width:1 height:1 mipmapped:NO];
+                progress_tex_[k] = [dev newTextureWithDescriptor:td];
+                [progress_tex_[k] replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:px[k] bytesPerRow:4];
+            }
+        }
+        id<CAMetalDrawable> drawable = [layer_ nextDrawable];
+        if (!drawable) return;
+        static bool told;
+        if (!told) std::fprintf(stderr, "shaders: progress bar in %.0fx%.0f\n", size.width, size.height), told = true;
+        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = drawable.texture;
+        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(0.02, 0.02, 0.025, 1);
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
+        [e setRenderPipelineState:builtin_pipeline("quad_vs", "copy_fs", MTLPixelFormatBGRA8Unorm, MTLPixelFormatInvalid,
+                                                   MTLPixelFormatInvalid, 0xf)];
+        const float r[4] = {0, 1, 1, 0};
+        [e setVertexBytes:r length:sizeof r atIndex:0];
+        [e setFragmentSamplerState:dummy_sampler_ atIndex:0];
+        const NSUInteger W = (NSUInteger)size.width, H = (NSUInteger)size.height;
+        const NSUInteger bw = W * 2 / 5, bh = std::max<NSUInteger>(4, H / 90), x = (W - bw) / 2, y = H * 3 / 4;
+        for (int k = 0; k < 2; k++) {
+            const NSUInteger w = k ? (NSUInteger)(bw * std::clamp(done, 0.0, 1.0)) : bw;
+            if (!w) continue;
+            [e setScissorRect:(MTLScissorRect){x, y, w, bh}];
+            [e setFragmentTexture:progress_tex_[k] atIndex:0];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        }
+        [e endEncoding];
+        [cb presentDrawable:drawable];
+        [cb commit];
+    }
+}
+
 void Backend::set_default_size(int w, int h) {
     if (w <= 0 || h <= 0 || (w == default_w_ && h == default_h_)) return;
     if (enc_ && (pass_.color == default_color_ || pass_.depth == default_ds_)) end_pass();
@@ -404,6 +499,7 @@ void Backend::begin_frame() {
     s.ring.reset();
     for (id<MTLBuffer> v : s.visibility) std::memset(v.contents, 0, v.length);
     s.vis_cur = 0, s.vis_used = 0;
+    shader_cache().new_frame();
     // SCIMITAR_METAL_DUMP_FRAME=N dumps frame N (scripted runs); F7 the next one.
     static const uint64_t dump_frame = std::getenv("SCIMITAR_METAL_DUMP_FRAME") ? std::strtoull(std::getenv("SCIMITAR_METAL_DUMP_FRAME"), nullptr, 0) : 0;
     if (dump_requested.exchange(false) || (dump_frame && frame_ == dump_frame)) dump_begin_frame();
@@ -1418,6 +1514,8 @@ const arb::Program* Backend::vertex_variant(Program& p, uint32_t extra, uint32_t
         arb::Program v = arb::translate(p.text, o);
         id<MTLFunction> f = v.ok ? function(v.msl, -1) : nil;
         it = p.vertex_fns.emplace(key, std::make_pair(f, std::move(v))).first;
+    } else if (!it->second.first && it->second.second.ok) {
+        it->second.first = function(it->second.second.msl, -1);  // was still compiling
     }
     *fn = it->second.first;
     return &it->second.second;
@@ -1429,23 +1527,13 @@ id<MTLFunction> Backend::function(const std::string& msl, int alpha) {
     key += (char)alpha;
     auto it = functions_.find(key);
     if (it != functions_.end()) return it->second;
-    id<MTLFunction> f = nil;
-    if (id<MTLLibrary> lib = library(msl)) {
-        if (alpha < 0) {
-            f = [lib newFunctionWithName:@"arb_main"];
-        } else {
-            MTLFunctionConstantValues* fc = [MTLFunctionConstantValues new];
-            if (alpha < 8) {
-                const uint32_t a = (uint32_t)alpha;
-                [fc setConstantValue:&a type:MTLDataTypeUInt atIndex:arb::kFcAlphaFunc];
-            }
-            NSError* err = nil;
-            const auto t0 = std::chrono::steady_clock::now();
-            f = [lib newFunctionWithName:@"arb_main" constantValues:fc error:&err];
-            compile_ms = compile_ms + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-            if (!f) std::fprintf(stderr, "metal: fragment function: %s\n", err.localizedDescription.UTF8String);
-        }
-    }
+    // Compiled on another thread (shader_cache.mm): nil while it compiles
+    // past this frame's wait budget, and the draw is skipped.
+    bool pending = false;
+    double waited = 0;
+    id<MTLFunction> f = shader_cache().function(dev, msl, alpha, &pending, &waited);
+    compile_ms = compile_ms + waited;
+    if (pending) return nil;
     functions_[key] = f;
     return f;
 }
@@ -1694,80 +1782,43 @@ void Backend::draw(GLenum mode, int first, int count, GLenum index_type, uint32_
     const MTLPixelFormat cf = pass_.color ? pass_.color.pixelFormat : MTLPixelFormatInvalid;
     const MTLPixelFormat df = pass_.depth ? pass_.depth.pixelFormat : MTLPixelFormatInvalid;
     const MTLPixelFormat sf = pass_.stencil ? pass_.stencil.pixelFormat : MTLPixelFormatInvalid;
+    PipeDesc pdesc;
+    std::memset(&pdesc, 0, sizeof pdesc);
+    pdesc.formats[0] = (uint32_t)cf, pdesc.formats[1] = (uint32_t)df, pdesc.formats[2] = (uint32_t)sf;
+    for (int k = 0; k < kMoreColors; k++) pdesc.formats[3 + k] = (uint32_t)pass_.more_format(k);
+    if (st.blend) pdesc.blend[0] = 1, pdesc.blend[1] = st.blend_src, pdesc.blend[2] = st.blend_dst, pdesc.blend[3] = st.blend_eq;
+    pdesc.blend[4] = st.color_mask;
+    pdesc.nu = nu, pdesc.nb = nb;
+    for (int k = 0; k < nu; k++)
+        pdesc.uses[k][0] = (uint32_t)uses[k].index, pdesc.uses[k][1] = (uint32_t)uses[k].format,
+        pdesc.uses[k][2] = (uint32_t)uses[k].binding, pdesc.uses[k][3] = uses[k].offset;
+    for (int k = 0; k < nb; k++) pdesc.binds[k][0] = bindings[k].stride, pdesc.binds[k][1] = bindings[k].constant;
     std::string key;
-    key.reserve(160);
-    auto put = [&](const void* p, size_t n) { key.append((const char*)p, n); };
+    key.reserve(16 + sizeof pdesc);
     const void* fns[2] = {(__bridge const void*)vfn, (__bridge const void*)ffn};
-    put(fns, sizeof fns);
-    const uint32_t formats[3 + kMoreColors] = {(uint32_t)cf, (uint32_t)df, (uint32_t)sf, (uint32_t)pass_.more_format(0),
-                                               (uint32_t)pass_.more_format(1), (uint32_t)pass_.more_format(2)};
-    put(formats, sizeof formats);
-    const uint32_t blend[5] = {st.blend ? 1u : 0u, st.blend ? st.blend_src : 0, st.blend ? st.blend_dst : 0,
-                               st.blend ? st.blend_eq : 0, st.color_mask};
-    put(blend, sizeof blend);
-    for (int k = 0; k < nu; k++) {
-        const uint32_t u[4] = {(uint32_t)uses[k].index, (uint32_t)uses[k].format, (uint32_t)uses[k].binding, uses[k].offset};
-        put(u, sizeof u);
-    }
-    for (int k = 0; k < nb; k++) {
-        const uint32_t b[2] = {bindings[k].stride, bindings[k].constant ? 1u : 0u};
-        put(b, sizeof b);
-    }
+    key.append((const char*)fns, sizeof fns);
+    key.append((const char*)&pdesc, sizeof pdesc);
     id<MTLRenderPipelineState> ps;
     auto pit = pipelines_.find(key);
     if (pit != pipelines_.end()) {
         ps = pit->second;
     } else {
-        MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
-        pd.vertexFunction = vfn;
-        pd.fragmentFunction = ffn;
-        pd.colorAttachments[0].pixelFormat = cf;
-        if (cf != MTLPixelFormatInvalid) {
-            MTLRenderPipelineColorAttachmentDescriptor* ca = pd.colorAttachments[0];
-            ca.blendingEnabled = st.blend;
-            ca.sourceRGBBlendFactor = ca.sourceAlphaBlendFactor = blend_factor(st.blend_src);
-            ca.destinationRGBBlendFactor = ca.destinationAlphaBlendFactor = blend_factor(st.blend_dst);
-            ca.rgbBlendOperation = ca.alphaBlendOperation = blend_op(st.blend_eq);
-            ca.writeMask = (st.color_mask & 1 ? MTLColorWriteMaskRed : 0) | (st.color_mask & 2 ? MTLColorWriteMaskGreen : 0) |
-                           (st.color_mask & 4 ? MTLColorWriteMaskBlue : 0) | (st.color_mask & 8 ? MTLColorWriteMaskAlpha : 0);
+        MTLRenderPipelineDescriptor* pd = pipeline_descriptor(vfn, ffn, pdesc, fbase.color_outputs);
+        if (id<MTLBinaryArchive> a = shader_cache().archive()) pd.binaryArchives = @[a];
+        // Built on another thread (shader_cache.mm); the draw is skipped
+        // while it compiles past this frame's wait budget.
+        bool pending = false;
+        double waited = 0;
+        ps = shader_cache().pipeline(dev, key, pd, &pending, &waited);
+        compile_ms = compile_ms + waited;
+        if (pending) {
+            n_skipped++;
+            return;
         }
-        // glDrawBuffers: the same blending and mask on every draw buffer the
-        // program writes (result.color[k]); the others keep their contents.
-        for (int k = 0; k < kMoreColors; k++) {
-            const MTLPixelFormat mf = pass_.more_format(k);
-            MTLRenderPipelineColorAttachmentDescriptor* ca = pd.colorAttachments[1 + k];
-            ca.pixelFormat = mf;
-            if (mf == MTLPixelFormatInvalid) continue;
-            const bool written = fbase.color_outputs >> (1 + k) & 1;
-            ca.blendingEnabled = written && st.blend;
-            ca.sourceRGBBlendFactor = ca.sourceAlphaBlendFactor = blend_factor(st.blend_src);
-            ca.destinationRGBBlendFactor = ca.destinationAlphaBlendFactor = blend_factor(st.blend_dst);
-            ca.rgbBlendOperation = ca.alphaBlendOperation = blend_op(st.blend_eq);
-            ca.writeMask = !written ? MTLColorWriteMaskNone
-                                    : (st.color_mask & 1 ? MTLColorWriteMaskRed : 0) | (st.color_mask & 2 ? MTLColorWriteMaskGreen : 0) |
-                                          (st.color_mask & 4 ? MTLColorWriteMaskBlue : 0) | (st.color_mask & 8 ? MTLColorWriteMaskAlpha : 0);
-        }
-        pd.depthAttachmentPixelFormat = df;
-        pd.stencilAttachmentPixelFormat = sf;
-        MTLVertexDescriptor* vd = [MTLVertexDescriptor new];
-        for (int k = 0; k < nu; k++) {
-            vd.attributes[uses[k].index].format = uses[k].format;
-            vd.attributes[uses[k].index].offset = uses[k].offset;
-            vd.attributes[uses[k].index].bufferIndex = kVertexBufferBase + uses[k].binding;
-        }
-        for (int k = 0; k < nb; k++) {
-            MTLVertexBufferLayoutDescriptor* l = vd.layouts[kVertexBufferBase + k];
-            l.stride = bindings[k].stride;
-            if (bindings[k].constant) l.stepFunction = MTLVertexStepFunctionConstant, l.stepRate = 0;
-        }
-        pd.vertexDescriptor = vd;
-        NSError* err = nil;
-        const auto t0 = std::chrono::steady_clock::now();
-        ps = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
-        compile_ms = compile_ms + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        if (!ps) std::fprintf(stderr, "metal: pipeline: %s\n", err.localizedDescription.UTF8String);
         pipelines_[key] = ps;
         n_pipelines++;
+        const uint32_t vopts[3] = {fbase.varyings & ~vbase.varyings, uint_mask, int_mask};
+        if (ps) shader_cache().record(vprog.text, fprog.text, vopts, alpha, pdesc);
     }
     if (!ps) {
         n_skipped++;
@@ -2013,6 +2064,16 @@ uint64_t Backend::query_result(GLuint id) {
 // ---- presentation ----
 
 void Backend::present() {
+    // At the game's first present (the window is laid out and on screen by
+    // then; at attach_layer it is not): compile what earlier runs and the
+    // game's archives hold (shader_cache.mm), with a progress bar.
+    static bool precompiled;
+    if (!precompiled && layer_) {
+        precompiled = true;
+        shader_cache().startup(
+            dev, [](size_t done, size_t total, void* b) { static_cast<Backend*>(b)->draw_progress(total ? (double)done / total : 1); },
+            this);
+    }
     @autoreleasepool {
         if (pending_clear_.targets.color || pending_clear_.targets.depth || pending_clear_.targets.stencil) {
             const PassTargets t = pending_clear_.targets;

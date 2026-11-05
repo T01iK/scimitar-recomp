@@ -112,7 +112,7 @@ in the retail Mac build is untested:
 | `/debugmenu:on` | the developer menu |
 | `/unlockall` | everything unlocked |
 | `/dlclocal` | downloadable content from local files |
-| `/world:NAME`, `/mapmenu` | load a world directly (`ACR_Rome_Multi`, `Map_Menu_AC2MP`...) |
+| `/world:NAME`, `/mapmenu` | load a world directly (`ACR_Rome_Multi`, `Map_Menu_AC2MP`...); tried: `build/acb /nobink /world:ACR_Rome` starts in Rome, as in AC2 |
 | `/fast`, `/fardist:1200`, `/shadows:on`, `/postfx:on`, `/msaa:none`, `/skipmips:1` | rendering |
 | `/pausetimeofday`, `/initialtimeofday:15`, `/lightmode:Normal` | time of day |
 | `/VersionInfo`, `/showonlineinfo`, `/scimitaroutput`, `/memdebug`, `/heartbeat` | diagnostics |

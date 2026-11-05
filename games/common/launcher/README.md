@@ -39,6 +39,18 @@ in the window's toolbar, where they collapse behind an overflow button);
 on that tab and shows the window even when "Show this window at start" is off,
 for screenshots. iOS shows them in one scrolling form.
 
+**Compiling shaders.** With the Metal renderer, Play first compiles the
+shaders the cache does not hold yet (`ShaderProgress` in `Launcher.swift`
+calls the port's `scimitar_shader_precompile`, found with `dlsym`;
+`platform/src/metal/shader_cache.mm`, docs/METAL.md "Shader precompile and
+cache"). The window shows "Compiling shaders", a bar and "N of M shaders
+(P%)", then the game starts. The first start compiles every program in the
+game's archives (about 25-29k: minutes on a cold system cache); later starts
+compile only what is new, usually nothing. It is resumable: quit midway and
+the next Play continues. `SCIMITAR_PRECOMPILE=0` skips it. When the launcher
+does not show, the game does the same step itself at its first frame, behind
+a plain progress bar.
+
 Each choice becomes one of the port's switches, set in the process's
 environment before the game starts:
 

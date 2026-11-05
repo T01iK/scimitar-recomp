@@ -487,6 +487,9 @@ private:
     void set_dynamic_state(int target_w, int target_h);
     void bind_constants(const arb::Program& p, Program& prog, int stage);
     void clear_with_draw(GLbitfield mask);
+    // The startup shader precompile's progress bar, straight to the layer (shader_cache.mm).
+    void draw_progress(double done);
+    id<MTLTexture> progress_tex_[2] = {};
 };
 
 Backend& backend();

@@ -231,8 +231,69 @@ final class LauncherSettings: ObservableObject {
     }
 }
 
+// The "Compiling shaders" step after Play (Metal only): the port's
+// scimitar_shader_precompile (platform/src/metal/shader_cache.mm), found with
+// dlsym so a build without it just plays. It compiles what the shader cache
+// does not hold yet: everything on a first start, little or nothing later.
+final class ShaderProgress: ObservableObject {
+    static let shared = ShaderProgress()
+    @Published var active = false
+    @Published var done = 0
+    @Published var total = 0
+
+    private typealias Progress = @convention(c) (Int, Int, UnsafeMutableRawPointer?) -> Void
+    private typealias Precompile = @convention(c) (UnsafePointer<CChar>?, Progress?, UnsafeMutableRawPointer?) -> Int
+
+    // Runs on another thread; `then` runs on the main thread afterwards.
+    func run(appPath: String, then: @escaping () -> Void) {
+        let renderer = getenv("SCIMITAR_RENDERER").map { String(cString: $0) }
+        guard renderer == "metal", getenv("SCIMITAR_PRECOMPILE").map({ String(cString: $0) }) != "0",
+              let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "scimitar_shader_precompile")  // RTLD_DEFAULT
+        else { return then() }
+        let precompile = unsafeBitCast(sym, to: Precompile.self)
+        active = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = appPath.withCString { app in
+                precompile(app, { done, total, _ in
+                    onMain { ShaderProgress.shared.done = done; ShaderProgress.shared.total = total }
+                }, nil)
+            }
+            onMain { ShaderProgress.shared.active = false; then() }
+        }
+    }
+}
+
+// Runs `f` on the main thread, also while the launcher's modal loop runs.
+private func onMain(_ f: @escaping () -> Void) {
+    #if os(macOS)
+    RunLoop.main.perform(inModes: [.common, .modalPanel], block: f)
+    CFRunLoopWakeUp(CFRunLoopGetMain())
+    #else
+    DispatchQueue.main.async(execute: f)
+    #endif
+}
+
+struct ShaderProgressView: View {
+    @ObservedObject var progress: ShaderProgress
+    var body: some View {
+        VStack(spacing: 10) {
+            Text("Compiling shaders").font(.headline)
+            ProgressView(value: Double(progress.done), total: Double(max(progress.total, 1)))
+            Text(progress.total == 0 ? "Looking for the game's shaders…"
+                 : "\(progress.done.formatted()) of \(progress.total.formatted()) shaders (\(progress.done * 100 / max(progress.total, 1))%)")
+                .monospacedDigit()
+            Text("Done once, so the game does not stutter the first time it shows something. Later starts only compile what is new.")
+                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .padding(24)
+        .frame(maxWidth: 420)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
 struct LauncherView: View {
     @ObservedObject var settings: LauncherSettings
+    @ObservedObject var compile = ShaderProgress.shared
     let onPlay: () -> Void
     let onQuit: (() -> Void)?
     #if os(macOS)
@@ -259,15 +320,18 @@ struct LauncherView: View {
             .padding(16)
         }
         .frame(width: 560)
+        .disabled(compile.active)
+        .overlay { if compile.active { ShaderProgressView(progress: compile) } }
         #else
         NavigationStack {
             form
                 .navigationTitle(settings.game.title)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Play") { onPlay() }.bold().disabled(!settings.gameFound)
+                        Button("Play") { onPlay() }.bold().disabled(!settings.gameFound || compile.active)
                     }
                 }
+                .overlay { if compile.active { ShaderProgressView(progress: compile) } }
         }
         #endif
     }
@@ -527,9 +591,13 @@ public func scimitarLauncherRun(_ id: UnsafePointer<CChar>, _ title: UnsafePoint
     window.delegate = delegate
     window.title = settings.game.title
     window.isReleasedWhenClosed = false
-    let view = LauncherView(settings: settings,
-                            onPlay: { play = true; app.stopModal() },
-                            onQuit: { app.stopModal() })
+    // Play: the choices applied, the shaders compiled (with progress in the
+    // window), then the game.
+    let start = {
+        settings.apply()
+        ShaderProgress.shared.run(appPath: settings.appPath) { play = true; app.stopModal() }
+    }
+    let view = LauncherView(settings: settings, onPlay: start, onQuit: { app.stopModal() })
     let hosting = NSHostingView(rootView: view)
     window.contentView = hosting
     window.setContentSize(hosting.fittingSize)
@@ -538,7 +606,7 @@ public func scimitarLauncherRun(_ id: UnsafePointer<CChar>, _ title: UnsafePoint
     window.makeKeyAndOrderFront(nil)
     // SCIMITAR_LAUNCHER_PLAY_AFTER=seconds: Play by itself (tests).
     if let after = ProcessInfo.processInfo.environment["SCIMITAR_LAUNCHER_PLAY_AFTER"].flatMap(Double.init) {
-        let timer = Timer(timeInterval: after, repeats: false) { _ in play = true; app.stopModal() }
+        let timer = Timer(timeInterval: after, repeats: false) { _ in start() }
         RunLoop.main.add(timer, forMode: .modalPanel)
     }
     app.runModal(for: window)
@@ -569,7 +637,7 @@ public func scimitarLauncherMake(_ id: UnsafePointer<CChar>, _ title: UnsafePoin
     let view = LauncherView(settings: settings, onPlay: {
         settings.save()
         settings.apply()
-        onPlay()
+        ShaderProgress.shared.run(appPath: settings.appPath) { onPlay() }
     }, onQuit: nil)
     let controller = LauncherHostingController(rootView: view)
     return Unmanaged.passRetained(controller).toOpaque()
