@@ -210,8 +210,9 @@ W32(kernel32, SetThreadPriorityBoost) { ret(c, 1, 2); }
 W32(kernel32, SetThreadAffinityMask) { ret(c, 0xf, 2); }
 
 W32(kernel32, GetProcessAffinityMask) {
-    if (arg(c, 1)) wr(arg(c, 1), 0xf);
-    if (arg(c, 2)) wr(arg(c, 2), 0xf);
+    const uint32_t mask = std::getenv("SCIMITAR_WIN32_CPUS") ? (1u << std::atoi(std::getenv("SCIMITAR_WIN32_CPUS"))) - 1 : 0xf;
+    if (arg(c, 1)) wr(arg(c, 1), mask);
+    if (arg(c, 2)) wr(arg(c, 2), mask);
     ret(c, 1, 3);
 }
 

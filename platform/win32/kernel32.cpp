@@ -269,7 +269,7 @@ W32(kernel32, GetSystemInfo) {
     wr(si + 8, 0x10000);
     wr(si + 12, 0x7ffeffff);
     wr(si + 16, 0xf);
-    wr(si + 20, 4);  // processors
+    wr(si + 20, std::getenv("SCIMITAR_WIN32_CPUS") ? (uint32_t)std::atoi(std::getenv("SCIMITAR_WIN32_CPUS")) : 4);  // processors
     wr(si + 24, 586);
     wr(si + 28, 0x10000);
     wr16(si + 32, 6);
