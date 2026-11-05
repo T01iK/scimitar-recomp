@@ -850,10 +850,13 @@ bool pass(Device* d) {
     Renderer* r = d->renderer;
     View colors[4], depth;
     current_targets(d, colors, &depth);
-    // The depth surface must match the colour target's size (Metal requires it).
+    // The depth surface must be at least as large as the colour target (as
+    // in Direct3D, whose games pair a screen-sized depth buffer with targets a
+    // few rows shorter: Prince of Persia at 1728x1117 draws its scene into a
+    // 1728x1112 target). Metal takes a larger one and draws in the common area.
     if (depth.tex && colors[0].tex &&
-        (depth.tex.width != std::max<NSUInteger>(1, colors[0].tex.width >> colors[0].level) ||
-         depth.tex.height != std::max<NSUInteger>(1, colors[0].tex.height >> colors[0].level))) {
+        (depth.tex.width < std::max<NSUInteger>(1, colors[0].tex.width >> colors[0].level) ||
+         depth.tex.height < std::max<NSUInteger>(1, colors[0].tex.height >> colors[0].level))) {
         if (frame_traced(d))
             std::fprintf(stderr, "pass: depth %lux%lu dropped for colour %lux%lu\n", (unsigned long)depth.tex.width,
                          (unsigned long)depth.tex.height, (unsigned long)(colors[0].tex.width >> colors[0].level),
