@@ -291,19 +291,27 @@ struct LauncherView: View {
     // The Mac shows the sections in tabs, iOS in one scrolling form.
     @ViewBuilder private var form: some View {
         #if os(macOS)
-        // A segmented control as the tab bar (TabView puts its tabs in the
-        // window's toolbar, where they collapse behind an overflow button).
+        // The tab bar, in plain SwiftUI: TabView puts its tabs in the window's
+        // toolbar, where they collapse behind an overflow button, and a
+        // segmented Picker (an NSSegmentedControl) came up stretched past the
+        // window until something laid it out again.
         VStack(spacing: 0) {
-            Picker("", selection: $tab) {
-                Text("General").tag("general")
-                Text("Graphics").tag("graphics")
-                Text("Language and controls").tag("language")
-                Text("Advanced").tag("advanced")
+            HStack(spacing: 2) {
+                ForEach([("general", "General"), ("graphics", "Graphics"),
+                         ("language", "Language and controls"), ("advanced", "Advanced")], id: \.0) { id, name in
+                    Button { tab = id } label: {
+                        Text(name)
+                            .padding(.horizontal, 12).padding(.vertical, 4)
+                            .foregroundStyle(tab == id ? Color.white : Color.primary)
+                            .background(tab == id ? Color.accentColor : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 460)
-            .padding(.horizontal, 20)
+            .padding(2)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             .padding(.top, 8)
             Form {
                 switch tab {
