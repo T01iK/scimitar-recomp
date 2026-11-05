@@ -18,6 +18,9 @@
 // picture keeps the game's aspect, letterboxed), and F6 shows or hides a
 // statistics overlay (frame rate, CPU, memory); SCIMITAR_STATS=1 starts with
 // it shown. Neither F6 nor keys held with Cmd reach the game.
+// SCIMITAR_FULL_SCREEN=1 (the app's launcher, for Full screen) puts the
+// window in full screen when it first shows; without it the game starts in a
+// window.
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/CAMetalLayer.h>
 
@@ -76,6 +79,7 @@ namespace {
 
 constexpr uint32_t kDesktop = 0x10010, kFirstWindow = 0x20000;
 const bool g_hidden = std::getenv("SCIMITAR_HIDDEN") != nullptr;
+bool g_full_screen = std::getenv("SCIMITAR_FULL_SCREEN") != nullptr;  // until the window first shows
 
 struct WindowClass {
     uint32_t wndproc = 0, style = 0, extra = 0;
@@ -598,6 +602,10 @@ W32(user32, ShowWindow) {
             } else {
                 [ns makeKeyAndOrderFront:nil];
                 [NSApp activateIgnoringOtherApps:YES];
+                if (g_full_screen) {
+                    g_full_screen = false;
+                    if (!(ns.styleMask & NSWindowStyleMaskFullScreen)) [ns toggleFullScreen:nil];
+                }
                 capture_mouse();
             }
         } else if (ns) {

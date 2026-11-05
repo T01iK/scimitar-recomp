@@ -91,41 +91,12 @@ int game::game_main(int argc, char** argv) {
     const std::string default_app = std::string(std::getenv("HOME")) + "/Documents/" + kInfo.app_name;
 #else
 #ifdef SCIMITAR_LAUNCHER
-#include <mach-o/dyld.h>
-
-#include "launcher/launcher.h"
-
-namespace {
-// The launcher shows when the port starts as an app (from its .app, with no
-// arguments), unless SCIMITAR_NO_LAUNCHER or SCIMITAR_HIDDEN is set.
-bool wants_launcher(int argc) {
-    char path[4096];
-    uint32_t size = sizeof path;
-    if (argc > 1 || _NSGetExecutablePath(path, &size) != 0 || !std::strstr(path, ".app/Contents/MacOS/")) return false;
-    return !std::getenv("SCIMITAR_NO_LAUNCHER") && !std::getenv("SCIMITAR_HIDDEN");
-}
-}  // namespace
+#include "launcher/launch.h"
 #endif
 
 int main(int argc, char** argv) {
 #ifdef SCIMITAR_LAUNCHER
-    if (wants_launcher(argc)) {
-        const int play = scimitar_launcher_run(game::kInfo.id, game::kInfo.title, game::kInfo.app_env,
-                                               game::kInfo.app_name, SCIMITAR_LAUNCHER_DEFAULT_APP);
-        if (!play) return 0;
-        if (play == 2) {
-            // The launcher's window was up: the game starts in a fresh image of
-            // this process (its choices are in the environment), so that nothing
-            // the launcher set up in AppKit (its application, window and modal
-            // session) is in the game's way. After it, the game's full-screen
-            // window stayed black until the application was activated again.
-            char path[4096];
-            uint32_t size = sizeof path;
-            setenv("SCIMITAR_NO_LAUNCHER", "1", 1);
-            if (_NSGetExecutablePath(path, &size) == 0) execv(path, argv);
-            game::log("cannot restart for the game (%s); starting it here\n", std::strerror(errno));
-        }
-    }
+    if (!game::run_launcher(argc, argv, SCIMITAR_LAUNCHER_DEFAULT_APP)) return 0;
 #endif
     return game::game_main(argc, argv);
 }

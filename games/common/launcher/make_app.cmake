@@ -1,10 +1,15 @@
-# Makes a Mac port's .app (cmake -P, after the port links; CMakeLists.txt,
-# scimitar_add_game): the executable (an APFS clone, so no extra space), an
+# Makes a port's .app (cmake -P, after the port links; CMakeLists.txt,
+# scimitar_add_app): the executable (an APFS clone, so no extra space), an
 # Info.plist, the installed game's icon if there is one (game art: copied at
 # build time, never in the repo), and an ad hoc signature.
 #
 #   -DEXE=build/ac2 -DAPP=build/AC2.app -DID=ac2 -DNAME=AC2
-#   -DTITLE="Assassin's Creed II" -DGAME_APP=<the installed game's .app>
+#   -DTITLE="Assassin's Creed II" -DGAME_APP=<the installed game's .app or folder>
+#   [-DGAME_EXE=<a Windows port's .exe> -DPE_ICON=<tools/pe_icon.cpp's tool>]
+#
+# The icon: the first .icns in GAME_APP's Resources (a Mac release's), else
+# GAME_EXE's own icon (its resources' first icon group, as an .ico, converted
+# with sips).
 
 foreach(v EXE APP ID NAME TITLE)
     if(NOT DEFINED ${v})
@@ -27,6 +32,18 @@ if(GAME_APP)
         file(COPY_FILE "${icon}" "${APP}/Contents/Resources/${ID}.icns")
         set(ICON_KEYS "    <key>CFBundleIconFile</key>\n    <string>${ID}</string>\n")
     endif()
+endif()
+if(NOT ICON_KEYS AND GAME_EXE AND PE_ICON AND EXISTS "${GAME_EXE}")
+    set(ico "${APP}/Contents/Resources/${ID}.ico")
+    execute_process(COMMAND "${PE_ICON}" "${GAME_EXE}" "${ico}" RESULT_VARIABLE got)
+    if(got EQUAL 0)
+        execute_process(COMMAND sips -s format icns "${ico}" --out "${APP}/Contents/Resources/${ID}.icns"
+                        RESULT_VARIABLE converted OUTPUT_QUIET)
+        if(converted EQUAL 0)
+            set(ICON_KEYS "    <key>CFBundleIconFile</key>\n    <string>${ID}</string>\n")
+        endif()
+    endif()
+    file(REMOVE "${ico}")
 endif()
 
 # The title in XML.

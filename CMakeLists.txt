@@ -377,6 +377,36 @@ add_custom_command(
 add_custom_target(scimitar_launcher DEPENDS ${SCIMITAR_LAUNCHER_OBJECT})
 execute_process(COMMAND xcrun --show-sdk-path OUTPUT_VARIABLE SCIMITAR_MACOS_SDK OUTPUT_STRIP_TRAILING_WHITESPACE)
 
+# scimitar_add_app(ID GAME_LOCATION APP_NAME APP_TITLE [GAME_EXE]): the
+# launcher in port ID (games/common/launcher/launch.cpp; it shows when the port
+# starts from its app), GAME_LOCATION (where the build found the game: its
+# .app or folder) as the launcher's default, and APP_NAME.app made after each
+# link (make_app.cmake). Its icon comes from the installed game: an .icns in
+# GAME_LOCATION's Resources, else the Windows executable GAME_EXE's own.
+function(scimitar_add_app id location app_name app_title)
+    set(game_exe "${ARGN}")
+    target_sources(${id} PRIVATE games/common/launcher/launch.cpp)
+    target_include_directories(${id} PRIVATE games/common)
+    target_compile_definitions(${id} PRIVATE SCIMITAR_LAUNCHER "SCIMITAR_LAUNCHER_DEFAULT_APP=\"${location}\"")
+    add_dependencies(${id} scimitar_launcher)
+    set_property(TARGET ${id} APPEND PROPERTY LINK_DEPENDS ${SCIMITAR_LAUNCHER_OBJECT})
+    target_link_libraries(${id} PRIVATE ${SCIMITAR_LAUNCHER_OBJECT} "-framework SwiftUI"
+        "-L${SCIMITAR_MACOS_SDK}/usr/lib/swift" "-L/usr/lib/swift")
+    set(icon_args)
+    if(game_exe)
+        add_dependencies(${id} scimitar-pe-icon)
+        set(icon_args -DGAME_EXE=${game_exe} -DPE_ICON=$<TARGET_FILE:scimitar-pe-icon>)
+    endif()
+    if(app_name)
+        add_custom_command(TARGET ${id} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:${id}> -DAPP=${CMAKE_BINARY_DIR}/${app_name}.app
+                    -DID=${id} -DNAME=${app_name} -DTITLE=${app_title} -DGAME_APP=${location} ${icon_args}
+                    -P ${CMAKE_SOURCE_DIR}/games/common/launcher/make_app.cmake
+            COMMENT "Making ${app_name}.app"
+            VERBATIM)
+    endif()
+endfunction()
+
 # scimitar_add_game(ID BINARY APP_NAME name APP_TITLE title OVERRIDES symbol...
 # SOURCES file...): the port `ID` of the game executable BINARY: ID_full (the
 # translated image, in gen/full/ID_N.cpp), the executable ID, and the app
@@ -412,27 +442,16 @@ function(scimitar_add_game id binary)
                        games/common/graphics_menu.cpp ${objc} ${G_SOURCES})
     target_include_directories(${id} PRIVATE games/common)
     set_source_files_properties(${objc} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    # The game's .app (the binary's), where the launcher looks first.
-    get_filename_component(game_app "${binary}" DIRECTORY)
-    get_filename_component(game_app "${game_app}/../.." ABSOLUTE)
-    target_compile_definitions(${id} PRIVATE SCIMITAR_LAUNCHER "SCIMITAR_LAUNCHER_DEFAULT_APP=\"${game_app}\"")
-    add_dependencies(${id} scimitar_launcher)
-    set_property(TARGET ${id} APPEND PROPERTY LINK_DEPENDS ${SCIMITAR_LAUNCHER_OBJECT})
     find_library(COCOA_FW Cocoa REQUIRED)
     find_library(GAMECONTROLLER_FW GameController REQUIRED)
     target_link_libraries(${id} PRIVATE scimitar_platform ${COCOA_FW} ${GAMECONTROLLER_FW}
-        ${SCIMITAR_LAUNCHER_OBJECT} "-framework SwiftUI" "-L${SCIMITAR_MACOS_SDK}/usr/lib/swift" "-L/usr/lib/swift"
         "LINKER:-force_load,$<TARGET_FILE:${id}_full>"
         "LINKER:-force_load,$<TARGET_FILE:scimitar_platform>")
     add_dependencies(${id} ${id}_full)
-    if(G_APP_NAME)
-        add_custom_command(TARGET ${id} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:${id}> -DAPP=${CMAKE_BINARY_DIR}/${G_APP_NAME}.app
-                    -DID=${id} -DNAME=${G_APP_NAME} -DTITLE=${G_APP_TITLE} -DGAME_APP=${game_app}
-                    -P ${CMAKE_SOURCE_DIR}/games/common/launcher/make_app.cmake
-            COMMENT "Making ${G_APP_NAME}.app"
-            VERBATIM)
-    endif()
+    # The game's .app (the binary's), where the launcher looks first.
+    get_filename_component(game_app "${binary}" DIRECTORY)
+    get_filename_component(game_app "${game_app}/../.." ABSOLUTE)
+    scimitar_add_app(${id} "${game_app}" "${G_APP_NAME}" "${G_APP_TITLE}")
 endfunction()
 
 if(SCIMITAR_FULL_IMAGE AND APPLE)
@@ -506,13 +525,15 @@ set(SCIMITAR_AC1_GEN_OPT "-O1 -gline-tables-only" CACHE STRING "Optimization fla
 set(SCIMITAR_ACR_GEN_OPT "-O1 -gline-tables-only" CACHE STRING "Optimization flags for Revelations' translated code")
 set(SCIMITAR_POP_GEN_OPT "-O1 -gline-tables-only" CACHE STRING "Optimization flags for Prince of Persia's translated code")
 
-# scimitar_add_windows_game(ID EXE PARTS OPT MAIN [OVERRIDES 0xADDR...]
-# [SOURCES file...]): the port ID of the Windows executable EXE, its code in
-# PARTS generated files compiled with OPT, its entry point in MAIN; functions
-# replaced by hand-written ones (scimitar::overrides::ov_sub_XXXXXXXX) and the
-# files that hold them.
+# scimitar_add_windows_game(ID EXE PARTS OPT MAIN APP_NAME name APP_TITLE title
+# [OVERRIDES 0xADDR...] [SOURCES file...]): the port ID of the Windows
+# executable EXE, its code in PARTS generated files compiled with OPT, its
+# entry point in MAIN; functions replaced by hand-written ones
+# (scimitar::overrides::ov_sub_XXXXXXXX) and the files that hold them (and
+# games/ID/game.cpp, its game::Info). Its app APP_NAME.app, with the launcher,
+# is made next to it, like the Mac ports'.
 function(scimitar_add_windows_game id exe parts opt main)
-    cmake_parse_arguments(G "" "" "OVERRIDES;SOURCES" ${ARGN})
+    cmake_parse_arguments(G "" "APP_NAME;APP_TITLE" "OVERRIDES;SOURCES" ${ARGN})
     set(overrides)
     foreach(fn ${G_OVERRIDES})
         list(APPEND overrides --override ${fn})
@@ -540,13 +561,23 @@ function(scimitar_add_windows_game id exe parts opt main)
     target_link_libraries(${id}_full PUBLIC scimitar_runtime)
     separate_arguments(o UNIX_COMMAND "${opt}")
     set_source_files_properties(${gen} PROPERTIES COMPILE_OPTIONS "${o}")
-    add_executable(${id} ${main} ${G_SOURCES})
+    add_executable(${id} ${main} games/${id}/game.cpp ${G_SOURCES})
     target_link_libraries(${id} PRIVATE scimitar_win32 ${COCOA_FW} ${QUARTZCORE_FW}
         "LINKER:-force_load,$<TARGET_FILE:${id}_full>"
         "LINKER:-force_load,$<TARGET_FILE:scimitar_win32>")
     add_dependencies(${id} ${id}_full)
     # -force_load hides the libraries from CMake's link dependencies.
     set_target_properties(${id} PROPERTIES LINK_DEPENDS "$<TARGET_FILE:${id}_full>;$<TARGET_FILE:scimitar_win32>")
+    # The game's location, where the launcher looks first: a Mac release's
+    # .app holding the executable (Prince of Persia's Cider bundle), else the
+    # executable's folder.
+    if(exe MATCHES "^(.*\\.app)/")
+        set(location "${CMAKE_MATCH_1}")
+    else()
+        get_filename_component(location "${exe}" DIRECTORY)
+    endif()
+    get_filename_component(location "${location}" ABSOLUTE)
+    scimitar_add_app(${id} "${location}" "${G_APP_NAME}" "${G_APP_TITLE}" "${exe}")
 endfunction()
 
 set(SCIMITAR_WINDOWS_GAMES)
@@ -573,19 +604,23 @@ if(SCIMITAR_WINDOWS_GAMES)
     endforeach()
     find_library(COCOA_FW Cocoa REQUIRED)
     find_library(QUARTZCORE_FW QuartzCore REQUIRED)
+    # Their apps' icons: the executable's own (tools/pe_icon.cpp), at build time.
+    add_executable(scimitar-pe-icon tools/pe_icon.cpp)
     if("ac1" IN_LIST SCIMITAR_WINDOWS_GAMES)
-        scimitar_add_windows_game(ac1 "${AC1_EXE}" 48 "${SCIMITAR_AC1_GEN_OPT}" games/ac1/main.cpp)
+        scimitar_add_windows_game(ac1 "${AC1_EXE}" 48 "${SCIMITAR_AC1_GEN_OPT}" games/ac1/main.cpp
+            APP_NAME AC1 APP_TITLE "Assassin's Creed")
     endif()
     # Revelations creates its window on an engine thread: its entry point runs
     # the guest main thread on a host thread of its own (games/acr/main.cpp).
     if("acr" IN_LIST SCIMITAR_WINDOWS_GAMES)
-        scimitar_add_windows_game(acr "${ACR_EXE}" 64 "${SCIMITAR_ACR_GEN_OPT}" games/acr/main.cpp)
+        scimitar_add_windows_game(acr "${ACR_EXE}" 64 "${SCIMITAR_ACR_GEN_OPT}" games/acr/main.cpp
+            APP_NAME ACR APP_TITLE "Assassin's Creed Revelations")
     endif()
     # Prince of Persia (2008, docs/POP_WINDOWS.md): the Windows executable of
     # the Mac (Cider) release, run like AC1.
     if("pop" IN_LIST SCIMITAR_WINDOWS_GAMES)
         scimitar_add_windows_game(pop "${POP_EXE}" 32 "${SCIMITAR_POP_GEN_OPT}" games/pop/main.cpp
-            OVERRIDES 0x51f820 0x51f840 SOURCES games/pop/game.cpp)
+            APP_NAME PoP APP_TITLE "Prince of Persia" OVERRIDES 0x51f820 0x51f840)
     endif()
 endif()
 

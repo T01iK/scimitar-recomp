@@ -5,21 +5,60 @@ The ports as apps, and the settings screen they show before the game starts.
 ## The Mac apps
 
 Building a port also makes its app next to the plain executable:
-`build/AC2.app` for `build/ac2`, `build/ACB.app` for `build/acb`
-(`scimitar_add_game(... APP_NAME ... APP_TITLE ...)` in the top-level
-CMakeLists, then `make_app.cmake` after each link). An app holds:
+`build/AC2.app` for `build/ac2`, `build/ACB.app` for `build/acb`, and for the
+Windows ports `AC1.app`, `ACR.app` and `PoP.app` next to `ac1`, `acr` and `pop`
+(`scimitar_add_game` or `scimitar_add_windows_game` with `APP_NAME` and
+`APP_TITLE` in the top-level CMakeLists, both through `scimitar_add_app`, then
+`make_app.cmake` after each link). An app holds:
 
 - the executable, an APFS clone of the port (no extra disk space),
 - an `Info.plist` (`local.scimitar.<id>`, Retina, games category, and the
   microphone note macOS wants from every app that plays sound through Core
   Audio; the game records nothing),
 - the installed game's icon, copied at build time (game art never enters the
-  repo; without the game the app has no icon),
+  repo; without the game the app has no icon): a Mac release's `.icns` (also
+  Prince of Persia's, from its Cider bundle), else the Windows executable's own
+  (`tools/pe_icon.cpp` writes its first icon group as an `.ico`, which `sips`
+  converts),
 - an ad hoc signature.
 
 The app does not contain the game: it points to the installed one. Copy or
 drag the app anywhere (`/Applications`, the Dock); the settings stay in its
 user defaults (`defaults read local.scimitar.ac2`).
+
+## The Windows ports' apps
+
+AC1, Revelations and Prince of Persia run a Windows executable through
+`platform/win32`, but start the same way: `games/<id>/game.cpp` gives each a
+`game::Info`, and its `main.cpp` calls `game::run_launcher` (`launch.cpp`, which
+the Mac ports' `games/common/main.cpp` calls too) before loading the game.
+
+| | Game location (`app_env`: the `.exe` or its folder) | `game_file` |
+|---|---|---|
+| AC1 | `AC1_EXE`; the build's: `windows-releases/Ubisoft Launcher/Assassin's Creed 1` | `AssassinsCreed_Dx9.exe` |
+| Revelations | `ACR_EXE`; the build's: `windows-releases/Steam/Assassin's Creed Revelations` | `ACRSP.exe` |
+| Prince of Persia | `POP_EXE`; the build's: `steam_depot/Prince of Persia.app` (the Mac release, its Cider bundle) | the `.exe` in the bundle's `transgaming/c_drive/Program Files/Ubisoft/Prince of Persia`, or `Prince of Persia.exe` in a Windows copy's folder (GOG's) |
+
+`game::Info::game_file` is the file the port runs under the game's location
+(alternatives separated by `|`); the launcher checks it to say "Found", and
+its Choose… takes a folder (or the `.exe`, or a `.app`) for these ports.
+`game::Info::launcher_settings` lists the settings a port supports; the
+launcher shows and sets only those (null, for AC2 and Brotherhood: all). The
+Windows ports have `full-screen stats aniso`:
+
+- Mode: they start in a window; Full screen sets `SCIMITAR_FULL_SCREEN=1`,
+  which puts the window in full screen when it first shows
+  (`platform/win32/user32.mm`). Command-Return switches while playing.
+- Show frame rate and memory (`SCIMITAR_STATS=1`; F6 while playing).
+- Graphics: anisotropic filtering alone (`SCIMITAR_ANISO`, the Direct3D 9
+  layer's, `d3d9_metal.mm`), so the tab has that one setting.
+
+Not offered: the Screen shape (the picture keeps the game's own shape), Skip
+intro videos, the languages (Prince of Persia's `SCIMITAR_POP_TEXT` and
+`SCIMITAR_POP_VOICES` stay switches for now), the button prompts, the game
+options, the F4 graphics menu's switches, and the shader precompile: they use
+the Direct3D 9 backend, which compiles shaders as they come, not the Metal
+renderer's cache.
 
 ## The launcher
 
@@ -33,7 +72,7 @@ window at start" can turn it off; holding Option while the app opens brings
 it back.
 
 On the Mac the settings are in four tabs (General, Graphics, Language and
-controls, Advanced; a segmented control, since SwiftUI's TabView puts its tabs
+controls, Advanced; only those with settings the game supports; a segmented control, since SwiftUI's TabView puts its tabs
 in the window's toolbar, where they collapse behind an overflow button);
 `SCIMITAR_LAUNCHER_TAB=graphics` (or `general`, `language`, `advanced`) opens
 on that tab and shows the window even when "Show this window at start" is off,
@@ -56,8 +95,8 @@ environment before the game starts:
 
 | Setting | Switch |
 |---|---|
-| Game (Mac: a path, with Choose…; iOS: the copy in the app's Documents) | `AC2_APP`, `ACB_APP` (`game::Info::app_env`) |
-| Mode: full screen or window (Mac) | `SCIMITAR_WINDOWED=1` |
+| Game (Mac: a path, with Choose…; iOS: the copy in the app's Documents) | `AC2_APP`, `ACB_APP`, `AC1_EXE`, `ACR_EXE`, `POP_EXE` (`game::Info::app_env`) |
+| Mode: full screen or window (Mac) | `SCIMITAR_WINDOWED=1`; the Windows ports: `SCIMITAR_FULL_SCREEN=1` |
 | Screen shape: fill the screen or 16:9 (original); the videos are 16:9 with bars either way | `SCIMITAR_ASPECT=16:9` |
 | (always, Mac: Metal; OpenGL only when `SCIMITAR_RENDERER` is already set, for tests) | `SCIMITAR_RENDERER=metal` |
 | Show frame rate and memory | `SCIMITAR_STATS=1` |
@@ -155,6 +194,9 @@ open --env SCIMITAR_MUTE=1 --env SCIMITAR_LAUNCHER_PLAY_AFTER=2 --stderr /tmp/ac
 
 ## Adding a game
 
-`scimitar_add_game` with `APP_NAME` and `APP_TITLE` makes the app; the launcher
-takes the rest from the game's `game::Info`. Switches a game does not support
-are ignored by it.
+`scimitar_add_game` (or `scimitar_add_windows_game`) with `APP_NAME` and
+`APP_TITLE` makes the app; the launcher takes the rest from the game's
+`game::Info`: its `launcher_settings` names the settings to offer
+(`Launcher.swift`, `LauncherGame.settings`: `windowed`, `full-screen`,
+`aspect`, `stats`, `intro`, `languages`, `prompts`, `options`, `graphics`,
+`aniso`, `metal`).

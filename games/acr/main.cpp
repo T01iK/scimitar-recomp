@@ -14,8 +14,10 @@
 //
 //   acr [PATH/ACRSP.exe] [game options...]
 //
-// The executable defaults to $ACR_EXE, else the Steam folder next to the
-// repository. The working directory becomes the game's folder.
+// The executable defaults to $ACR_EXE (the .exe or its folder), else the Steam
+// folder next to the repository (game.cpp). Started from its app (ACR.app),
+// the launcher shows first and sets them. The working directory becomes the
+// game's folder.
 #include <CoreFoundation/CoreFoundation.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -25,6 +27,7 @@
 #include <string>
 #include <vector>
 
+#include "launcher/launch.h"
 #include "scimitar/guest_heap.h"
 #include "scimitar/image_loader.h"
 #include "scimitar/orbit.h"
@@ -34,15 +37,21 @@
 using namespace scimitar;
 
 int main(int argc, char** argv) {
-    std::string exe = std::getenv("ACR_EXE")
-                          ? std::getenv("ACR_EXE")
-                          : "../windows-releases/Steam/Assassin's Creed Revelations/ACRSP.exe";
+    using game::kInfo;
+#ifdef SCIMITAR_LAUNCHER_DEFAULT_APP
+    // Started from its app: the launcher first, which sets $ACR_EXE and the
+    // switches from its settings (games/common/launcher).
+    if (!game::run_launcher(argc, argv, SCIMITAR_LAUNCHER_DEFAULT_APP)) return 0;
+#endif
+    const char* where = std::getenv(kInfo.app_env) ? std::getenv(kInfo.app_env) : kInfo.default_app;
+    std::string exe = game::find_game_file(where);
     int first_option = 1;
     if (argc > 1 && std::string(argv[1]).size() > 4 &&
         std::string(argv[1]).compare(std::string(argv[1]).size() - 4, 4, ".exe") == 0)
         exe = argv[1], first_option = 2;
-    if (access(exe.c_str(), R_OK) != 0) {
-        std::fprintf(stderr, "acr: cannot read %s (pass the executable or set ACR_EXE)\n", exe.c_str());
+    if (exe.empty() || access(exe.c_str(), R_OK) != 0) {
+        std::fprintf(stderr, "acr: cannot read the game at %s (pass the executable, or set %s to it or its folder)\n",
+                     exe.empty() ? where : exe.c_str(), kInfo.app_env);
         return 2;
     }
     char real[4096];

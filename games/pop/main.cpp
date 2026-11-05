@@ -8,8 +8,10 @@
 //
 //   pop [PATH/Prince of Persia.exe] [game options...]
 //
-// The executable defaults to $POP_EXE, else the Cider bundle's C: drive next to
-// the repository. The working directory becomes the game's folder.
+// The executable defaults to $POP_EXE (the .exe, its folder, or the Mac
+// release's .app holding it), else the Cider bundle next to the repository
+// (game.cpp). Started from its app (PoP.app), the launcher shows first and
+// sets them. The working directory becomes the game's folder.
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <pthread.h>
@@ -20,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include "launcher/launch.h"
 #include "scimitar/guest_heap.h"
 #include "scimitar/image_loader.h"
 #include "scimitar/runtime.h"
@@ -28,16 +31,21 @@
 using namespace scimitar;
 
 int main(int argc, char** argv) {
-    std::string exe = std::getenv("POP_EXE")
-                          ? std::getenv("POP_EXE")
-                          : "../steam_depot/Prince of Persia.app/Contents/Resources/transgaming/c_drive/"
-                            "Program Files/Ubisoft/Prince of Persia/Prince of Persia.exe";
+    using game::kInfo;
+#ifdef SCIMITAR_LAUNCHER_DEFAULT_APP
+    // Started from its app: the launcher first, which sets $POP_EXE and the
+    // switches from its settings (games/common/launcher).
+    if (!game::run_launcher(argc, argv, SCIMITAR_LAUNCHER_DEFAULT_APP)) return 0;
+#endif
+    const char* where = std::getenv(kInfo.app_env) ? std::getenv(kInfo.app_env) : kInfo.default_app;
+    std::string exe = game::find_game_file(where);
     int first_option = 1;
     if (argc > 1 && std::string(argv[1]).size() > 4 &&
         std::string(argv[1]).compare(std::string(argv[1]).size() - 4, 4, ".exe") == 0)
         exe = argv[1], first_option = 2;
-    if (access(exe.c_str(), R_OK) != 0) {
-        std::fprintf(stderr, "pop: cannot read %s (pass the executable or set POP_EXE)\n", exe.c_str());
+    if (exe.empty() || access(exe.c_str(), R_OK) != 0) {
+        std::fprintf(stderr, "pop: cannot read the game at %s (pass the executable, or set %s to it or its folder)\n",
+                     exe.empty() ? where : exe.c_str(), kInfo.app_env);
         return 2;
     }
     char real[4096];

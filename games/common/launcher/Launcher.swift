@@ -16,9 +16,24 @@ import UIKit
 struct LauncherGame {
     let id: String
     let title: String
-    let appEnv: String  // the environment variable naming the game's .app
-    let appName: String  // the .app's usual name
+    let appEnv: String  // the environment variable naming the game's .app (or folder)
+    let appName: String  // the .app's (or folder's) usual name
     let defaultApp: String  // where the build found it (Mac) or the Documents copy (iOS)
+    // The file the port runs, relative to the game's location; the first one
+    // there counts (game::Info::game_file, '|' between alternatives).
+    let gameFiles: [String]
+    // The settings the port supports (game::Info::launcher_settings); nil: all.
+    // "windowed": Mode, as SCIMITAR_WINDOWED=1 for a window (the Mac ports);
+    // "full-screen": Mode, as SCIMITAR_FULL_SCREEN=1 for full screen (the
+    // Windows ports, which start in a window); "aspect", "stats", "intro",
+    // "languages", "prompts", "options"; "graphics": the F4 menu's switches;
+    // "aniso": anisotropic filtering alone; "metal": the Metal renderer and
+    // its shader precompile.
+    let settings: Set<String>?
+
+    func supports(_ setting: String) -> Bool { settings?.contains(setting) ?? true }
+    // A Mac port, which runs the Mac release's scimitar_sf (not a Windows .exe).
+    var isMacGame: Bool { gameFiles == ["Contents/MacOS/scimitar_sf"] }
 }
 
 // The languages of the games' Mac releases (both have these voices,
@@ -52,7 +67,15 @@ struct GraphicsSetting {
     let values: [(value: String, name: String)]
 }
 
-func graphicsSettings(_ gameID: String) -> [GraphicsSetting] {
+// Those the game supports: all, or anisotropic filtering alone (the Windows
+// ports' Direct3D layer, platform/win32/d3d9_metal.mm), or none.
+func graphicsSettings(_ game: LauncherGame) -> [GraphicsSetting] {
+    let all = allGraphicsSettings(game.id)
+    if game.supports("graphics") { return all }
+    return game.supports("aniso") ? all.filter { $0.env == "SCIMITAR_ANISO" } : []
+}
+
+func allGraphicsSettings(_ gameID: String) -> [GraphicsSetting] {
     let acb = gameID == "acb"
     func list(_ v: [String], low: String, high: String) -> [(value: String, name: String)] {
         v.map { ($0, $0.replacingOccurrences(of: "/", with: " / ")
@@ -112,7 +135,7 @@ final class LauncherSettings: ObservableObject {
         skipIntro = bool("skipIntro", false)
         options = string("options")
         showAtStart = bool("showAtStart", true)
-        graphics = Dictionary(uniqueKeysWithValues: graphicsSettings(game.id).map { ($0.env, string("graphics.\($0.env)")) })
+        graphics = Dictionary(uniqueKeysWithValues: graphicsSettings(game).map { ($0.env, string("graphics.\($0.env)")) })
         appPath = Self.findGame(game, saved: string("appPath"))
         readLanguages()
     }
@@ -131,45 +154,55 @@ final class LauncherSettings: ObservableObject {
         for (env, value) in graphics { defaults.set(value, forKey: key("graphics.\(env)")) }
     }
 
-    // The choices as the port's switches, for the game this process starts.
+    // The choices as the port's switches, for the game this process starts
+    // (those it supports: it ignores the others).
     func apply() {
         func set(_ name: String, _ value: String?) {
             if let value { setenv(name, value, 1) } else { unsetenv(name) }
         }
         #if os(macOS)
         set(game.appEnv, appPath)
-        set("SCIMITAR_WINDOWED", fullScreen ? nil : "1")
+        if game.supports("windowed") { set("SCIMITAR_WINDOWED", fullScreen ? nil : "1") }
+        if game.supports("full-screen") { set("SCIMITAR_FULL_SCREEN", fullScreen ? "1" : nil) }
         // Metal; OpenGL only when asked for in the environment (tests).
-        if ProcessInfo.processInfo.environment["SCIMITAR_RENDERER"] == nil { set("SCIMITAR_RENDERER", "metal") }
+        if game.supports("metal") && ProcessInfo.processInfo.environment["SCIMITAR_RENDERER"] == nil {
+            set("SCIMITAR_RENDERER", "metal")
+        }
         #endif
         // Unset for "Game setting", unless set in the environment (tests).
         for (env, value) in graphics where !value.isEmpty || ProcessInfo.processInfo.environment[env] == nil {
             set(env, value.isEmpty ? nil : value)
         }
-        set("SCIMITAR_ASPECT", fillScreen ? nil : "16:9")
+        if game.supports("aspect") { set("SCIMITAR_ASPECT", fillScreen ? nil : "16:9") }
         // (A choice the game at appPath lacks, made for another copy, is dropped.)
         func language(_ code: String, _ list: [(code: String, name: String)]) -> String? {
             code.isEmpty || !list.contains { $0.code == code } ? nil : code
         }
-        set("SCIMITAR_TEXT_LANGUAGE", language(textLanguage, textLanguages))
-        set("SCIMITAR_VOICE_LANGUAGE", language(voiceLanguage, voiceLanguages))
-        set("SCIMITAR_BUTTON_PROMPTS", prompts.isEmpty ? nil : prompts)
-        set("SCIMITAR_STATS", stats ? "1" : nil)
-        set("SCIMITAR_SKIP_INTRO", skipIntro ? "1" : nil)
-        let trimmed = options.trimmingCharacters(in: .whitespacesAndNewlines)
-        set("SCIMITAR_GAME_OPTIONS", trimmed.isEmpty ? nil : trimmed)
+        if game.supports("languages") {
+            set("SCIMITAR_TEXT_LANGUAGE", language(textLanguage, textLanguages))
+            set("SCIMITAR_VOICE_LANGUAGE", language(voiceLanguage, voiceLanguages))
+        }
+        if game.supports("prompts") { set("SCIMITAR_BUTTON_PROMPTS", prompts.isEmpty ? nil : prompts) }
+        if game.supports("stats") { set("SCIMITAR_STATS", stats ? "1" : nil) }
+        if game.supports("intro") { set("SCIMITAR_SKIP_INTRO", skipIntro ? "1" : nil) }
+        if game.supports("options") {
+            let trimmed = options.trimmingCharacters(in: .whitespacesAndNewlines)
+            set("SCIMITAR_GAME_OPTIONS", trimmed.isEmpty ? nil : trimmed)
+        }
     }
 
-    static func isGame(_ path: String) -> Bool {
-        !path.isEmpty && FileManager.default.isReadableFile(atPath: path + "/Contents/MacOS/scimitar_sf")
+    // A location holding the game's file (LauncherGame.gameFiles).
+    static func isGame(_ path: String, _ game: LauncherGame) -> Bool {
+        !path.isEmpty && game.gameFiles.contains { FileManager.default.isReadableFile(atPath: path + "/" + $0) }
     }
-    var gameFound: Bool { Self.isGame(appPath) }
+    var gameFound: Bool { Self.isGame(appPath, game) }
 
     // The pickers' languages for the game at appPath, read when it changes
     // (not at each redraw: the disk may be slow).
     @Published private(set) var textLanguages = kTextLanguages
     @Published private(set) var voiceLanguages = kLanguages
     private func readLanguages() {
+        guard game.supports("languages") else { return }
         textLanguages = Self.readTextLanguages(appPath)
         voiceLanguages = Self.readVoiceLanguages(appPath)
     }
@@ -212,21 +245,32 @@ final class LauncherSettings: ObservableObject {
         return kLanguages
     }
 
+    // The game's location for a chosen path: the path, or, for the game's
+    // file itself (a Windows port's .exe, as in $AC1_EXE), the location
+    // holding it.
+    static func location(of path: String, _ game: LauncherGame) -> String {
+        for file in game.gameFiles where path.hasSuffix("/" + file) {
+            return String(path.dropLast(file.count + 1))
+        }
+        return path
+    }
+
     // Where the game may be: the last choice, the environment, where the build
     // found it, the Applications folders, Steam's library.
     static func findGame(_ game: LauncherGame, saved: String) -> String {
         var candidates = [saved]
-        if let env = ProcessInfo.processInfo.environment[game.appEnv] { candidates.append(env) }
+        if let env = ProcessInfo.processInfo.environment[game.appEnv] { candidates.append(location(of: env, game)) }
         candidates.append(game.defaultApp)
         #if os(macOS)
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         candidates += ["/Applications/\(game.appName)", "\(home)/Applications/\(game.appName)"]
         let steam = "\(home)/Library/Application Support/Steam/steamapps/common"
+        candidates.append("\(steam)/\(game.appName)")
         for dir in (try? FileManager.default.contentsOfDirectory(atPath: steam)) ?? [] {
             candidates.append("\(steam)/\(dir)/\(game.appName)")
         }
         #endif
-        let path = candidates.first { isGame($0) } ?? (saved.isEmpty ? game.defaultApp : saved)
+        let path = candidates.first { isGame($0, game) } ?? (saved.isEmpty ? game.defaultApp : saved)
         return (path as NSString).standardizingPath
     }
 }
@@ -245,7 +289,8 @@ final class ShaderProgress: ObservableObject {
     private typealias Precompile = @convention(c) (UnsafePointer<CChar>?, Progress?, UnsafeMutableRawPointer?) -> Int
 
     // Runs on another thread; `then` runs on the main thread afterwards.
-    func run(appPath: String, then: @escaping () -> Void) {
+    func run(game: LauncherGame, appPath: String, then: @escaping () -> Void) {
+        guard game.supports("metal") else { return then() }
         let renderer = getenv("SCIMITAR_RENDERER").map { String(cString: $0) }
         guard renderer == "metal", getenv("SCIMITAR_PRECOMPILE").map({ String(cString: $0) }) != "0",
               let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "scimitar_shader_precompile")  // RTLD_DEFAULT
@@ -352,6 +397,19 @@ struct LauncherView: View {
     }
     #endif
 
+    // The sections the game has settings for (General always).
+    private var hasGraphics: Bool { !graphicsSettings(settings.game).isEmpty }
+    private var hasLanguage: Bool { settings.game.supports("languages") || settings.game.supports("prompts") }
+    private var hasAdvanced: Bool { settings.game.supports("options") }
+
+    #if os(macOS)
+    private var tabs: [(String, String)] {
+        [("general", "General")] + (hasGraphics ? [("graphics", "Graphics")] : [])
+            + (hasLanguage ? [("language", "Language and controls")] : [])
+            + (hasAdvanced ? [("advanced", "Advanced")] : [])
+    }
+    #endif
+
     // The Mac shows the sections in tabs, iOS in one scrolling form.
     @ViewBuilder private var form: some View {
         #if os(macOS)
@@ -361,8 +419,7 @@ struct LauncherView: View {
         // window until something laid it out again.
         VStack(spacing: 0) {
             HStack(spacing: 2) {
-                ForEach([("general", "General"), ("graphics", "Graphics"),
-                         ("language", "Language and controls"), ("advanced", "Advanced")], id: \.0) { id, name in
+                ForEach(tabs, id: \.0) { id, name in
                     Button { tab = id } label: {
                         Text(name)
                             .padding(.horizontal, 12).padding(.vertical, 4)
@@ -379,9 +436,9 @@ struct LauncherView: View {
             .padding(.top, 8)
             Form {
                 switch tab {
-                case "graphics": graphicsSection
-                case "language": languageSection
-                case "advanced": advancedSection
+                case "graphics" where hasGraphics: graphicsSection
+                case "language" where hasLanguage: languageSection
+                case "advanced" where hasAdvanced: advancedSection
                 default: gameSection; displaySection
                 }
             }
@@ -389,7 +446,14 @@ struct LauncherView: View {
         }
         .frame(height: 450)
         #else
-        Form { gameSection; displaySection; graphicsSection; languageSection; advancedSection }.formStyle(.grouped)
+        Form {
+            gameSection
+            displaySection
+            if hasGraphics { graphicsSection }
+            if hasLanguage { languageSection }
+            if hasAdvanced { advancedSection }
+        }
+        .formStyle(.grouped)
         #endif
     }
 
@@ -404,19 +468,23 @@ struct LauncherView: View {
     private var displaySection: some View {
         Section {
             #if os(macOS)
-            Picker("Mode", selection: $settings.fullScreen) {
-                Text("Full screen").tag(true)
-                Text("Window").tag(false)
+            if settings.game.supports("windowed") || settings.game.supports("full-screen") {
+                Picker("Mode", selection: $settings.fullScreen) {
+                    Text("Full screen").tag(true)
+                    Text("Window").tag(false)
+                }
+                .pickerStyle(.segmented)
             }
-            .pickerStyle(.segmented)
             #endif
-            Picker("Screen shape", selection: $settings.fillScreen) {
-                Text("Fill the screen").tag(true)
-                Text("16:9 (original)").tag(false)
+            if settings.game.supports("aspect") {
+                Picker("Screen shape", selection: $settings.fillScreen) {
+                    Text("Fill the screen").tag(true)
+                    Text("16:9 (original)").tag(false)
+                }
+                .pickerStyle(.segmented)
             }
-            .pickerStyle(.segmented)
-            Toggle("Show frame rate and memory", isOn: $settings.stats)
-            Toggle("Skip intro videos", isOn: $settings.skipIntro)
+            if settings.game.supports("stats") { Toggle("Show frame rate and memory", isOn: $settings.stats) }
+            if settings.game.supports("intro") { Toggle("Skip intro videos", isOn: $settings.skipIntro) }
         } header: {
             Text("Display")
         } footer: {
@@ -426,14 +494,18 @@ struct LauncherView: View {
 
     private var languageSection: some View {
         Section {
-            Picker("Text and subtitles", selection: $settings.textLanguage) {
-                ForEach(settings.textLanguages, id: \.code) { Text($0.name).tag($0.code) }
+            if settings.game.supports("languages") {
+                Picker("Text and subtitles", selection: $settings.textLanguage) {
+                    ForEach(settings.textLanguages, id: \.code) { Text($0.name).tag($0.code) }
+                }
+                Picker("Voices", selection: $settings.voiceLanguage) {
+                    ForEach(settings.voiceLanguages, id: \.code) { Text($0.name).tag($0.code) }
+                }
             }
-            Picker("Voices", selection: $settings.voiceLanguage) {
-                ForEach(settings.voiceLanguages, id: \.code) { Text($0.name).tag($0.code) }
-            }
-            Picker("Button prompts", selection: $settings.prompts) {
-                ForEach(kPrompts, id: \.code) { Text($0.name).tag($0.code) }
+            if settings.game.supports("prompts") {
+                Picker("Button prompts", selection: $settings.prompts) {
+                    ForEach(kPrompts, id: \.code) { Text($0.name).tag($0.code) }
+                }
             }
         } header: {
             Text("Language and controls")
@@ -460,7 +532,7 @@ struct LauncherView: View {
 
     private var graphicsSection: some View {
         Section {
-            ForEach(graphicsSettings(settings.game.id), id: \.env) { g in
+            ForEach(graphicsSettings(settings.game), id: \.env) { g in
                 Picker(g.name, selection: Binding(get: { settings.graphics[g.env] ?? "" },
                                                   set: { settings.graphics[g.env] = $0 })) {
                     Text("Game setting").tag("")
@@ -475,6 +547,9 @@ struct LauncherView: View {
     }
 
     private var graphicsFooter: String {
+        if !settings.game.supports("graphics") {
+            return "At least this much filtering for the game's textures, past its own options. Higher values cost frame rate."
+        }
         let what = "Choices other than Game setting replace the game's graphics options while playing, past their highest values."
         #if os(macOS)
         return what + " F4 shows them while playing, to change them live."
@@ -485,7 +560,9 @@ struct LauncherView: View {
 
     private var displayFooter: String {
         #if os(macOS)
-        "Resolution, including the display's native one, is chosen in the game's options. F6 shows or hides the frame rate while playing."
+        settings.game.isMacGame
+            ? "Resolution, including the display's native one, is chosen in the game's options. F6 shows or hides the frame rate while playing."
+            : "Resolution is chosen in the game's options; the picture keeps its shape. Command-Return switches between full screen and a window while playing, F6 shows or hides the frame rate."
         #else
         "The game always fills the screen at its native resolution."
         #endif
@@ -509,9 +586,17 @@ struct LauncherView: View {
         }
     }
 
+    // The Windows port's executable (the last part of its game file).
+    private var exeName: String { (settings.game.gameFiles.last ?? "" as String).components(separatedBy: "/").last ?? "" }
+
     private var notFoundText: String {
         #if os(macOS)
-        "No \(settings.game.appName) here: choose the installed game (the Mac release from Steam)."
+        if !settings.game.isMacGame {
+            let macRelease = settings.game.gameFiles.contains { $0.hasPrefix("Contents/") }
+            return "No \(exeName) here: choose the folder of the installed Windows game"
+                + (macRelease ? ", or \(settings.game.appName) (the Mac release)." : ".")
+        }
+        return "No \(settings.game.appName) here: choose the installed game (the Mac release from Steam)."
         #else
         "Copy \(settings.game.appName) from the Mac release into this app's folder (Finder or the Files app, On My iPhone or iPad), then reopen the app."
         #endif
@@ -521,22 +606,39 @@ struct LauncherView: View {
     private func choose() {
         let panel = NSOpenPanel()
         panel.title = "Choose \(settings.game.title)"
-        panel.message = "Choose the game's application (\(settings.game.appName))."
-        panel.allowedContentTypes = [.applicationBundle]
         panel.treatsFilePackagesAsDirectories = false
-        panel.canChooseDirectories = false
+        if settings.game.isMacGame {
+            panel.message = "Choose the game's application (\(settings.game.appName))."
+            panel.allowedContentTypes = [.applicationBundle]
+            panel.canChooseDirectories = false
+        } else {
+            // A Windows port: the game's folder, its .exe, or a Mac release's .app holding it.
+            panel.message = "Choose the game's folder (with \(exeName))."
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = true
+        }
         if settings.gameFound {
             panel.directoryURL = URL(fileURLWithPath: settings.appPath).deletingLastPathComponent()
         }
-        if panel.runModal() == .OK, let url = panel.url { settings.appPath = url.path }
+        if panel.runModal() == .OK, let url = panel.url {
+            var path = LauncherSettings.location(of: url.path, settings.game)
+            // Another file in the game's folder (the .exe of another copy's layout): its folder.
+            if !settings.game.isMacGame && !LauncherSettings.isGame(path, settings.game) && !url.hasDirectoryPath {
+                path = url.deletingLastPathComponent().path
+            }
+            settings.appPath = path
+        }
     }
     #endif
 }
 
 private func game(_ id: UnsafePointer<CChar>, _ title: UnsafePointer<CChar>, _ appEnv: UnsafePointer<CChar>,
-                  _ appName: UnsafePointer<CChar>, _ defaultApp: UnsafePointer<CChar>) -> LauncherGame {
+                  _ appName: UnsafePointer<CChar>, _ defaultApp: UnsafePointer<CChar>,
+                  gameFile: String = "Contents/MacOS/scimitar_sf", settings: String = "") -> LauncherGame {
     LauncherGame(id: String(cString: id), title: String(cString: title), appEnv: String(cString: appEnv),
-                 appName: String(cString: appName), defaultApp: String(cString: defaultApp))
+                 appName: String(cString: appName), defaultApp: String(cString: defaultApp),
+                 gameFiles: gameFile.split(separator: "|").map(String.init),
+                 settings: settings.isEmpty ? nil : Set(settings.split(separator: " ").map(String.init)))
 }
 
 #if os(macOS)
@@ -568,14 +670,16 @@ private func launcherMenu(_ title: String) -> NSMenu {
     return bar
 }
 
-// int scimitar_launcher_run(...): shows the launcher (unless its "show at
+// int scimitar_launcher_run(..., game_file, settings): shows the launcher (unless its "show at
 // start" is off and Option is not held) and applies its choices. 1: start the
 // game (the window did not show), 2: start it (the window showed), 0: quit.
 @_cdecl("scimitar_launcher_run")
 public func scimitarLauncherRun(_ id: UnsafePointer<CChar>, _ title: UnsafePointer<CChar>,
                                 _ appEnv: UnsafePointer<CChar>, _ appName: UnsafePointer<CChar>,
-                                _ defaultApp: UnsafePointer<CChar>) -> Int32 {
-    let settings = LauncherSettings(game: game(id, title, appEnv, appName, defaultApp))
+                                _ defaultApp: UnsafePointer<CChar>, _ gameFile: UnsafePointer<CChar>,
+                                _ supported: UnsafePointer<CChar>) -> Int32 {
+    let settings = LauncherSettings(game: game(id, title, appEnv, appName, defaultApp,
+                                               gameFile: String(cString: gameFile), settings: String(cString: supported)))
     if !settings.showAtStart && settings.gameFound && !NSEvent.modifierFlags.contains(.option)
         && ProcessInfo.processInfo.environment["SCIMITAR_LAUNCHER_TAB"] == nil {
         settings.apply()
@@ -595,7 +699,7 @@ public func scimitarLauncherRun(_ id: UnsafePointer<CChar>, _ title: UnsafePoint
     // window), then the game.
     let start = {
         settings.apply()
-        ShaderProgress.shared.run(appPath: settings.appPath) {
+        ShaderProgress.shared.run(game: settings.game, appPath: settings.appPath) {
             play = true
             // The game runs in a fresh image of this process (main.cpp): pass
             // it the activation, or its full screen may come up behind the
@@ -644,7 +748,7 @@ public func scimitarLauncherMake(_ id: UnsafePointer<CChar>, _ title: UnsafePoin
     let view = LauncherView(settings: settings, onPlay: {
         settings.save()
         settings.apply()
-        ShaderProgress.shared.run(appPath: settings.appPath) { onPlay() }
+        ShaderProgress.shared.run(game: settings.game, appPath: settings.appPath) { onPlay() }
     }, onQuit: nil)
     let controller = LauncherHostingController(rootView: view)
     return Unmanaged.passRetained(controller).toOpaque()

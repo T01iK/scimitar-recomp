@@ -20,6 +20,14 @@ struct Info {
     uint32_t pad_proxy_selected;
     // Run once the image is loaded, before its static initializers (may be null).
     void (*start)() = nullptr;
+    // The file the port runs, relative to the game's location (app_env,
+    // default_app, the launcher's choice); alternatives separated by '|'. The
+    // Windows ports run an .exe in the game's folder (or in a Mac release's
+    // .app, Prince of Persia's Cider bundle).
+    const char* game_file = "Contents/MacOS/scimitar_sf";
+    // The launcher's settings the port supports, separated by spaces
+    // (Launcher.swift, LauncherGame.supports); null: all of them.
+    const char* launcher_settings = nullptr;
 };
 
 // The game this executable is built for (games/<id>/game.cpp).

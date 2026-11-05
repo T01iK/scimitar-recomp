@@ -12,7 +12,25 @@
 #include <cstring>
 #include <strings.h>
 
+#include "game.h"
 #include "scimitar/runtime.h"
+
+// What the port's entry point (main.cpp) and the app's launcher need to know
+// about the game (games/common/game.h; the launcher's settings as AC1's,
+// games/ac1/game.cpp). It is the Windows executable in the Mac release's
+// Cider bundle, or in a Windows copy's folder (GOG's).
+const game::Info game::kInfo = {
+    .id = "pop",
+    .title = "Prince of Persia",
+    .app_env = "POP_EXE",
+    .app_name = "Prince of Persia.app",
+    .default_app = "../steam_depot/Prince of Persia.app",
+    .saves = "pop",
+    .pad_proxy_selected = 0,
+    .game_file = "Contents/Resources/transgaming/c_drive/Program Files/Ubisoft/Prince of Persia/Prince of Persia.exe"
+                 "|Prince of Persia.exe",
+    .launcher_settings = "full-screen stats aniso",
+};
 
 namespace scimitar::overrides {
 namespace {
