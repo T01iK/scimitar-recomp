@@ -859,6 +859,11 @@ template <bool Vertex> void set_const_f(Context& c) {
     std::vector<float>& v = Vertex ? d->vs_const : d->ps_const;
     const uint32_t start = arg(c, 1), data = arg(c, 2), n = arg(c, 3);
     if ((start + n) * 4 > v.size()) return ret(c, D3DERR_INVALIDCALL, 4);
+    if (frame_traced(d)) {
+        const float* f = (const float*)gptr(data);
+        std::fprintf(stderr, "Set%cShaderConstantF(%u, %08x, %u) = %g %g %g %g from %08x\n", Vertex ? 'V' : 'P', start,
+                     data, n, f[0], f[1], f[2], f[3], rd(c.esp));
+    }
     std::memcpy(&v[start * 4], gptr(data), 16 * n);
     ret(c, D3D_OK, 4);
 }

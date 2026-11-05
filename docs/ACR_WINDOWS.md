@@ -200,6 +200,74 @@ months.
 
 ## Status
 
+### 2026-11-06 (night): rendering glitches
+
+The owner played it from ACR.app and saw flicker, wrong colours and textures,
+and an offset or wrong-size image. Three Direct3D 9 on Metal faults were behind
+the gameplay ones. All three are shared with AC1 and PoP, and both still render
+afterwards. Before/after screenshots are outside the repo, in
+`../screenshots/acr/`.
+
+1. **A haze band across the gameplay view** (`fix1_fog_layer_depth_before_after.png`).
+   The game writes linear depth into an R32F second render target through a
+   `COLOR` output of a `vs_3_0` vertex shader. Its fog layer then reads that
+   depth back. Our MSL clamped every colour varying to 0..1, as GL and pre-SM3
+   D3D9 do, so all depth past 1 m saturated. Shader model 3 does not clamp
+   colour outputs, so the clamp now applies only below vs_3_0
+   (`ArbOptions::clamp_colors`).
+   Fixed with it: D3D9's `vPos` is the integer pixel coordinate. Metal's
+   `[[position]]` is the pixel centre (k + 0.5), so fragment programs now
+   subtract 0.5 (`ArbOptions::integer_pixel_centers`).
+2. **A bright border on the right and bottom of the frame, and the image shifted
+   by half a pixel** (`fix2_half_pixel_edges_before_after.png`). D3D9 pixel k
+   is Metal's k + 0.5, so D3D9 positions have to move half a pixel *right and
+   down* in clip space. The vertex epilogue moved them left and up. Each
+   full-screen pass then sampled half a texel off, and the bloom chain
+   (320x180 down to 20x11) compounded it into a glowing edge. The offset now
+   uses Wine's 63/64 of a half pixel, in the right direction.
+3. **Depth dropped when the depth buffer is larger than the render target**
+   (`fix3_pop_1728x1117_depth_before_after.png`). D3D9 allows a depth buffer
+   at least as large as the colour target. Metal accepts mismatched attachment
+   sizes (checked with a test program under `MTL_DEBUG_LAYER`). The backend dropped depth on
+   any size mismatch. That showed most clearly in PoP at window sizes whose
+   height the game rounds down (a 1728x1112 target with a 1728x1117 depth
+   buffer), as a washed-out frame. Depth is now dropped only when it is
+   smaller than the target.
+
+Not a bug: the black strand over the left of the session menu is game
+content. The 1024x64 and 1024x128 DXT3 textures it draws decode to black RGB
+with an alpha mask.
+
+New opt-in debug aids:
+- `SCIMITAR_D3D_DUMP_PASSES=dir` writes every render pass's targets as PPM, or
+  raw `.f32` for R32F.
+- `SCIMITAR_D3D_SKIP_TEX=WxH` skips draws whose texture 0 has that size.
+- `SCIMITAR_DUMP_RAW_TEXTURES=dir` dumps the raw compressed uploads.
+- `SCIMITAR_D3D_TRACE_FRAMES=K` traces K frames from `SCIMITAR_D3D_TRACE_FRAME`.
+
+**The menu background blink** (`fix4_menu_blink_before_after.png`), still
+open since 2026-10-28, depends on how many processors the game is told about.
+With one (`GetSystemInfo`, `GetProcessAffinityMask`) the menu is steady. With
+two or four it switches between two projections from frame to frame: field of
+view about 46° (the intended "data columns" view) or about 109°. The game
+submits both from the same call path on its render thread; the Direct3D side
+draws what it is given.
+
+What it is not:
+- Not our synchronisation shims. The menu uses only events, critical
+  sections and single waits: no wait-all, `PulseEvent` or semaphore traffic,
+  and no semaphore release goes past its maximum.
+- Not ARM's weaker memory ordering alone. A build with a barrier around every
+  guest load and store (x86-like ordering) still varies from frame to frame,
+  only in a different pattern.
+
+So it is a race in the game's multi-processor path, which our thread timing
+exposes and real Windows machines evidently do not. `acr` now reports one
+processor by default (`games/acr/main.cpp`). Gameplay runs at about the same
+frame rate that way: 25 to 27 fps hidden, either way.
+`SCIMITAR_WIN32_CPUS=N` overrides the count, for AC1 and PoP as well; their
+default stays four.
+
 ### 2026-10-28 (afternoon)
 
 The owner played it: the menus blinked, the videos had no voices, the 3D was
@@ -224,7 +292,7 @@ Fixed on the way:
 - With a game pad attached the game asks DirectInput for rumble effects:
   `CreateEffect` now says unsupported instead of aborting.
 
-Still open: **the menu background blinks** between a few brightness levels
+Still open (worked around on 2026-11-06, see above): **the menu background blinks** between a few brightness levels
 (the gameplay does not). It is not the renderer: frame-wide traces with every
 constant show the game itself submitting different data on the blinking
 frames (one pass's vertex constant alternates irregularly between two
