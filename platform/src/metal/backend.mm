@@ -1656,8 +1656,17 @@ void Backend::bind_constants(const arb::Program& p, Program& prog, int stage) {
         else if (r.kind == arb::ParamRef::Local) src = r.index < prog.locals.size() ? prog.locals[r.index].data() : zero;
         std::memcpy(out + 4 * k, src, 16);
     }
-    if (stage == 0) [enc_ setVertexBuffer:s.buffer offset:s.offset atIndex:0];
-    else [enc_ setFragmentBuffer:s.buffer offset:s.offset atIndex:0];
+    // The same ring buffer as the last draw's: only the offset changes, which
+    // spares Metal re-adding the buffer to the encoder's resource list.
+    __strong id<MTLBuffer>& bound = ec_.const_buf[stage];
+    if (stage == 0) {
+        if (bound == s.buffer) [enc_ setVertexBufferOffset:s.offset atIndex:0];
+        else [enc_ setVertexBuffer:s.buffer offset:s.offset atIndex:0];
+    } else {
+        if (bound == s.buffer) [enc_ setFragmentBufferOffset:s.offset atIndex:0];
+        else [enc_ setFragmentBuffer:s.buffer offset:s.offset atIndex:0];
+    }
+    bound = s.buffer;
     cached = &prog, gen = env_gen[stage], local = prog.local_gen;
 }
 

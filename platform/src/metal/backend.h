@@ -242,6 +242,7 @@ struct EncoderCache {
     uint64_t vconst_gen = 0, vconst_local = 0;
     const Program* fconst_prog = nullptr;
     uint64_t fconst_gen = 0, fconst_local = 0;
+    id<MTLBuffer> const_buf[2] = {};  // bound at buffer index 0, per stage
 };
 
 // The attachments of a render pass, as Metal textures. `more` are colour

@@ -425,12 +425,16 @@ void request_mode(bool fullscreen, int width, int height) {
         game::log("mode requested: %dx%d%s\n", width, height, fullscreen ? " full screen" : "");
 }
 
+// A hidden run (tests, benchmarks) takes no mouse input: its window is on
+// screen, and a pointer passing over it must not move the camera.
 void mouse_motion(float dx, float dy, float dz) {
+    if (g_hidden) return;
     std::lock_guard<std::mutex> l(g_mouse.lock);
     g_mouse.dx += dx, g_mouse.dy += dy, g_mouse.dz += dz;
 }
 
 void mouse_button(uint32_t number, bool down) {
+    if (g_hidden) return;
     if (down) g_keys_used = true;
     std::lock_guard<std::mutex> l(g_mouse.lock);
     g_mouse.buttons.push_back({number, down});

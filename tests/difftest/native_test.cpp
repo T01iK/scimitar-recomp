@@ -28,9 +28,7 @@ void ov__ZN8scimitar18CullPlaneAABBoxResERKN4Gear7Vector4IfEES4_S4_(scimitar::Co
 void ov__ZN4Gear8Matrix44IfEmLERKS1_(scimitar::Context& c);  // Matrix44::operator*=
 void ov__ZNK4Gear11Quaternion4IfE8ToMatrixERNS_8Matrix44IfEE(scimitar::Context& c);  // Quaternion4::ToMatrix
 void ov__ZN8scimitar15IsConstantEqualIN4Gear7Vector4IfEEEEbRKT_S6_(scimitar::Context& c);  // IsConstantEqual<Vector4>
-#ifndef NATIVE_ACB
 void ov__ZN8scimitar6IColor16ConvertFromFloatERKN4Gear7Vector4IfEE(scimitar::Context& c);  // IColor::ConvertFromFloat
-#endif
 }  // namespace scimitar::overrides
 
 using namespace scimitar;
@@ -145,9 +143,11 @@ void put_vec(Machine& m, uint32_t a, Rng& r) {
 
 // The originals' addresses.
 #ifdef NATIVE_ACB
-constexpr uint32_t kCull = 0x001834c0, kMatMul = 0x00b48b70, kToMatrix = 0x00b52110, kConstEq = 0x00b2d110;
+constexpr uint32_t kCull = 0x001834c0, kMatMul = 0x00b48b70, kToMatrix = 0x00b52110, kConstEq = 0x00b2d110,
+                   kToColor = 0x00ab9090;
 #else
-constexpr uint32_t kCull = 0x00210110, kMatMul = 0x009ca830, kToMatrix = 0x009cae50, kConstEq = 0x00aee880;
+constexpr uint32_t kCull = 0x00210110, kMatMul = 0x009ca830, kToMatrix = 0x009cae50, kConstEq = 0x00aee880,
+                   kToColor = 0x00c09de0;
 #endif
 
 std::vector<Case> cases() {
@@ -189,14 +189,12 @@ std::vector<Case> cases() {
              }
              return std::vector<uint32_t>{A, B};
          }},
-#ifndef NATIVE_ACB
-        {"IColor::ConvertFromFloat", 0x00c09de0, scimitar::overrides::ov__ZN8scimitar6IColor16ConvertFromFloatERKN4Gear7Vector4IfEE,
+        {"IColor::ConvertFromFloat", kToColor, scimitar::overrides::ov__ZN8scimitar6IColor16ConvertFromFloatERKN4Gear7Vector4IfEE,
          [=](Machine& m, Rng& r) {
              m.mem().write<uint32_t>(C, (uint32_t)r.next());
              put_vec(m, A, r);
              return std::vector<uint32_t>{C, A};
          }},
-#endif
     };
 }
 

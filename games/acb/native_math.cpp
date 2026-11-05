@@ -167,4 +167,25 @@ void ov__ZN8scimitar15IsConstantEqualIN4Gear7Vector4IfEEEEbRKT_S6_(scimitar::Con
     shim_return(c, same ? 1 : 0);
 }
 
+// void scimitar::IColor::ConvertFromFloat(const Vector4& v) at 0x00ab9090:
+// AC2's code at ACB's constants: each component clamped (above the constant
+// at 0x022f6790 -> it, below 0 -> 0, NaN kept), scaled by the float at
+// 0x022f7fc4, truncated to its low byte. edx: self; eax: the last
+// conversion.
+void ov__ZN8scimitar6IColor16ConvertFromFloatERKN4Gear7Vector4IfEE(scimitar::Context& c) {
+    const uint32_t self = arg32(c, 0);
+    const f4 v = ld(c, arg32(c, 1));
+    const f4 hi = ld(c, 0x022f6790);
+    const float k = ldf(c, 0x022f7fc4);
+    int32_t last = 0;
+    for (int i = 0; i < 4; i++) {
+        float x = hi[i] < v[i] ? hi[i] : v[i];
+        if (v[i] < 0.0f) x = 0.0f;
+        last = cvtt(x * k);
+        c.mem->write<uint8_t>(self + i, (uint8_t)last);
+    }
+    c.edx = self;
+    shim_return(c, (uint32_t)last);
+}
+
 }  // namespace scimitar::overrides
