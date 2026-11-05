@@ -308,6 +308,14 @@ if(EXISTS "${AC2_BINARY}" AND UNICORN_FOUND)
     add_executable(native_test tests/difftest/native_test.cpp games/ac2/native_math.cpp)
     target_link_libraries(native_test PRIVATE scimitar_runtime PkgConfig::UNICORN)
     add_test(NAME native_math COMMAND native_test "${AC2_APP}")
+    # ACB's (games/acb/native_math.cpp).
+    if(EXISTS "${CMAKE_SOURCE_DIR}/../steam_depot/48193_15/Assassin's Creed Brotherhood.app")
+        add_executable(native_test_acb tests/difftest/native_test.cpp games/acb/native_math.cpp)
+        target_compile_definitions(native_test_acb PRIVATE NATIVE_ACB)
+        target_link_libraries(native_test_acb PRIVATE scimitar_runtime PkgConfig::UNICORN)
+        add_test(NAME native_math_acb COMMAND native_test_acb
+                 "${CMAKE_SOURCE_DIR}/../steam_depot/48193_15/Assassin's Creed Brotherhood.app")
+    endif()
     if(APPLE)
         add_test(NAME gl_arb_ac2 COMMAND gl_arb_probe "${AC2_BINARY}")
         add_test(NAME arb_msl_ac2 COMMAND arb_msl_test --pipelines "${AC2_BINARY}")
@@ -456,7 +464,9 @@ if(SCIMITAR_FULL_IMAGE AND APPLE)
         # (view.cpp), the HUD's movies keep to its edges (hud.cpp), and the
         # text and voice languages can be chosen outside the game and the options
         # offer every installed one (language.cpp), and the menus' button art
-        # follows the prompts chosen (GetSelectedPadType, overrides.cpp).
+        # follows the prompts chosen (GetSelectedPadType, overrides.cpp). Hot math
+        # of the render thread, native (games/acb/native_math.cpp, tested by
+        # native_test_acb).
         scimitar_add_game(acb "${ACB_BINARY}" APP_NAME ACB APP_TITLE "Assassin's Creed Brotherhood"
             OVERRIDES _MacSwitchModeOpenGL _MacLockFocusIfCanDraw _MacUnlockFocus _MacLaunchExecutable
                       _MacCheckUpdaterLaunch _MacLaunchBundle
@@ -468,8 +478,11 @@ if(SCIMITAR_FULL_IMAGE AND APPLE)
                       __ZN8scimitar17LocalizationUtils27ValidateAndSetSoundLanguageENS_8LanguageE
                       __ZN8scimitar17LocalizationUtils22ReadSupportedLanguagesEv
                       __ZN8scimitar16PadManagerNative18GetSelectedPadTypeEv
+                      __ZN8scimitar18CullPlaneAABBoxResERKN4Gear7Vector4IfEES4_S4_
+                      __ZN4Gear8Matrix44IfEmLERKS1_ __ZNK4Gear11Quaternion4IfE8ToMatrixERNS_8Matrix44IfEE
+                      __ZN8scimitar15IsConstantEqualIN4Gear7Vector4IfEEEEbRKT_S6_
             SOURCES games/acb/game.cpp games/acb/view.cpp games/acb/hud.cpp games/common/hud.cpp
-                    games/acb/language.cpp)
+                    games/acb/language.cpp games/acb/native_math.cpp)
     endif()
 endif()
 

@@ -323,11 +323,13 @@ struct Vao {
     VertexAttrib attribs[kAttribs];
     GLuint element_buffer = 0;
 };
-std::map<GLuint, Vao> g_vaos;
+std::unordered_map<GLuint, Vao> g_vaos;  // node-based: references stay valid
 GLuint g_vao = 0, g_next_vao = 1;
 // Makes `vao` the bound one: saves the state's arrays into the old VAO, loads its.
 void bind_vao(GLuint vao, bool keep_old) {
     State& s = B().st;
+    // The bound one again (often, per draw): saving and loading it changes nothing.
+    if (keep_old && vao == g_vao) return;
     if (keep_old) {
         Vao& old = g_vaos[g_vao];
         std::copy(std::begin(s.attribs), std::end(s.attribs), std::begin(old.attribs));

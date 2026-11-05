@@ -1794,10 +1794,15 @@ void Backend::draw(GLenum mode, int first, int count, GLenum index_type, uint32_
         pdesc.uses[k][2] = (uint32_t)uses[k].binding, pdesc.uses[k][3] = uses[k].offset;
     for (int k = 0; k < nb; k++) pdesc.binds[k][0] = bindings[k].stride, pdesc.binds[k][1] = bindings[k].constant;
     std::string key;
-    key.reserve(16 + sizeof pdesc);
+    // Only the attributes and bindings in use (the whole PipeDesc is ~600
+    // bytes, mostly zeros, and the key is hashed at every draw).
     const void* fns[2] = {(__bridge const void*)vfn, (__bridge const void*)ffn};
+    const size_t head = offsetof(PipeDesc, uses);
+    key.reserve(sizeof fns + head + 16 * nu + 8 * nb);
     key.append((const char*)fns, sizeof fns);
-    key.append((const char*)&pdesc, sizeof pdesc);
+    key.append((const char*)&pdesc, head);
+    key.append((const char*)pdesc.uses, 16 * (size_t)nu);
+    key.append((const char*)pdesc.binds, 8 * (size_t)nb);
     id<MTLRenderPipelineState> ps;
     auto pit = pipelines_.find(key);
     if (pit != pipelines_.end()) {

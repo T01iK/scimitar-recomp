@@ -1,4 +1,5 @@
-// The native replacements of games/ac2/native_math.cpp against the original
+// The native replacements of games/ac2/native_math.cpp (games/acb/ built with
+// NATIVE_ACB: native_test_acb, ACB's addresses) against the original
 // x86 functions run in Unicorn: for generated inputs (infinities, signed zeros,
 // denormals, equal and aliased operands) both run from the same memory, and
 // eax, ecx, edx, esp and every byte of the inputs' scratch area must end up
@@ -27,7 +28,9 @@ void ov__ZN8scimitar18CullPlaneAABBoxResERKN4Gear7Vector4IfEES4_S4_(scimitar::Co
 void ov__ZN4Gear8Matrix44IfEmLERKS1_(scimitar::Context& c);  // Matrix44::operator*=
 void ov__ZNK4Gear11Quaternion4IfE8ToMatrixERNS_8Matrix44IfEE(scimitar::Context& c);  // Quaternion4::ToMatrix
 void ov__ZN8scimitar15IsConstantEqualIN4Gear7Vector4IfEEEEbRKT_S6_(scimitar::Context& c);  // IsConstantEqual<Vector4>
+#ifndef NATIVE_ACB
 void ov__ZN8scimitar6IColor16ConvertFromFloatERKN4Gear7Vector4IfEE(scimitar::Context& c);  // IColor::ConvertFromFloat
+#endif
 }  // namespace scimitar::overrides
 
 using namespace scimitar;
@@ -140,10 +143,17 @@ void put_vec(Machine& m, uint32_t a, Rng& r) {
     for (int k = 0; k < 4; k++) m.mem().write<float>(a + 4 * k, gen_float(r));
 }
 
+// The originals' addresses.
+#ifdef NATIVE_ACB
+constexpr uint32_t kCull = 0x001834c0, kMatMul = 0x00b48b70, kToMatrix = 0x00b52110, kConstEq = 0x00b2d110;
+#else
+constexpr uint32_t kCull = 0x00210110, kMatMul = 0x009ca830, kToMatrix = 0x009cae50, kConstEq = 0x00aee880;
+#endif
+
 std::vector<Case> cases() {
     const uint32_t A = kScratch, B = kScratch + 0x100, C = kScratch + 0x200;
     return {
-        {"CullPlaneAABBoxRes", 0x00210110, scimitar::overrides::ov__ZN8scimitar18CullPlaneAABBoxResERKN4Gear7Vector4IfEES4_S4_,
+        {"CullPlaneAABBoxRes", kCull, scimitar::overrides::ov__ZN8scimitar18CullPlaneAABBoxResERKN4Gear7Vector4IfEES4_S4_,
          [=](Machine& m, Rng& r) {
              put_vec(m, A, r), put_vec(m, B, r), put_vec(m, C, r);
              if (r.below(2))  // an ordinary box and plane
@@ -154,12 +164,12 @@ std::vector<Case> cases() {
                  }
              return std::vector<uint32_t>{A, B, C};
          }},
-        {"Matrix44::operator*=", 0x009ca830, scimitar::overrides::ov__ZN4Gear8Matrix44IfEmLERKS1_,
+        {"Matrix44::operator*=", kMatMul, scimitar::overrides::ov__ZN4Gear8Matrix44IfEmLERKS1_,
          [=](Machine& m, Rng& r) {
              for (int k = 0; k < 4; k++) put_vec(m, A + 16 * k, r), put_vec(m, B + 16 * k, r);
              return std::vector<uint32_t>{A, r.below(4) == 0 ? A : B};  // sometimes m *= m
          }},
-        {"Quaternion4::ToMatrix", 0x009cae50, scimitar::overrides::ov__ZNK4Gear11Quaternion4IfE8ToMatrixERNS_8Matrix44IfEE,
+        {"Quaternion4::ToMatrix", kToMatrix, scimitar::overrides::ov__ZNK4Gear11Quaternion4IfE8ToMatrixERNS_8Matrix44IfEE,
          [=](Machine& m, Rng& r) {
              put_vec(m, A, r);
              for (int k = 0; k < 4; k++) put_vec(m, B + 16 * k, r);
@@ -170,7 +180,7 @@ std::vector<Case> cases() {
              }
              return std::vector<uint32_t>{A, B};
          }},
-        {"IsConstantEqual<Vector4>", 0x00aee880, scimitar::overrides::ov__ZN8scimitar15IsConstantEqualIN4Gear7Vector4IfEEEEbRKT_S6_,
+        {"IsConstantEqual<Vector4>", kConstEq, scimitar::overrides::ov__ZN8scimitar15IsConstantEqualIN4Gear7Vector4IfEEEEbRKT_S6_,
          [=](Machine& m, Rng& r) {
              put_vec(m, A, r), put_vec(m, B, r);
              if (r.below(2)) {
@@ -179,12 +189,14 @@ std::vector<Case> cases() {
              }
              return std::vector<uint32_t>{A, B};
          }},
+#ifndef NATIVE_ACB
         {"IColor::ConvertFromFloat", 0x00c09de0, scimitar::overrides::ov__ZN8scimitar6IColor16ConvertFromFloatERKN4Gear7Vector4IfEE,
          [=](Machine& m, Rng& r) {
              m.mem().write<uint32_t>(C, (uint32_t)r.next());
              put_vec(m, A, r);
              return std::vector<uint32_t>{C, A};
          }},
+#endif
     };
 }
 
