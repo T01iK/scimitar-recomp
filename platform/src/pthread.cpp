@@ -35,8 +35,58 @@ namespace {
 
 std::mutex g_lock;  // guards the maps below
 
-std::map<uint32_t, std::unique_ptr<std::recursive_mutex>>& mutexes() {
-    static std::map<uint32_t, std::unique_ptr<std::recursive_mutex>> m;
+uint32_t thread_index();
+
+// A guest mutex: recursive, as all of them are here (see the shims below).
+// GuestMutex's try_lock went to Darwin's slow path whenever the
+// mutex was held, and the game's Gear::AdaptiveLock spins up to 4096
+// trylocks before it blocks (task threads polling the scheduler's lock), so
+// that path was ~10% of the main thread. Here a held lock fails a trylock
+// with one plain load; lock spins a little, then sleeps on the owner word.
+class GuestMutex {
+public:
+    bool try_lock() {
+        const uint32_t me = thread_index();
+        uint32_t cur = owner_.load(std::memory_order_relaxed);
+        if (cur == me) return ++count_, true;
+        if (cur != 0 || !owner_.compare_exchange_strong(cur, me, std::memory_order_acquire)) return false;
+        count_ = 1;
+        return true;
+    }
+    void lock() {
+        const uint32_t me = thread_index();
+        uint32_t cur = owner_.load(std::memory_order_relaxed);
+        if (cur == me) return void(++count_);
+        for (int i = 0; i < 128; i++) {
+            if (cur == 0 && owner_.compare_exchange_weak(cur, me, std::memory_order_acquire)) return void(count_ = 1);
+#if defined(__aarch64__)
+            __builtin_arm_yield();
+#endif
+            cur = owner_.load(std::memory_order_relaxed);
+        }
+        waiters_.fetch_add(1, std::memory_order_seq_cst);
+        for (;;) {
+            cur = 0;
+            if (owner_.compare_exchange_strong(cur, me, std::memory_order_seq_cst)) break;
+            owner_.wait(cur, std::memory_order_seq_cst);
+        }
+        waiters_.fetch_sub(1, std::memory_order_relaxed);
+        count_ = 1;
+    }
+    void unlock() {
+        if (--count_) return;
+        owner_.store(0, std::memory_order_seq_cst);
+        if (waiters_.load(std::memory_order_seq_cst)) owner_.notify_one();
+    }
+
+private:
+    std::atomic<uint32_t> owner_{0};  // thread_index() of the holder, 0 when free
+    std::atomic<uint32_t> waiters_{0};
+    uint32_t count_ = 0;  // only touched by the holder
+};
+
+std::map<uint32_t, std::unique_ptr<GuestMutex>>& mutexes() {
+    static std::map<uint32_t, std::unique_ptr<GuestMutex>> m;
     return m;
 }
 
@@ -48,32 +98,32 @@ std::map<uint32_t, std::unique_ptr<std::recursive_mutex>>& mutexes() {
 constexpr uint32_t kMutexCacheBits = 18;
 struct MutexSlot {
     std::atomic<uint32_t> addr{0};
-    std::atomic<std::recursive_mutex*> mutex{nullptr};
+    std::atomic<GuestMutex*> mutex{nullptr};
 };
 MutexSlot g_mutex_cache[1u << kMutexCacheBits];
 std::atomic<uint32_t> g_mutex_cache_used{0};
 
-std::recursive_mutex& mutex_slow(uint32_t a) {
+GuestMutex& mutex_slow(uint32_t a) {
     std::lock_guard<std::mutex> l(g_lock);
     auto& p = mutexes()[a];
-    if (!p) p = std::make_unique<std::recursive_mutex>();
+    if (!p) p = std::make_unique<GuestMutex>();
     return *p;
 }
 
-std::recursive_mutex& mutex_at(uint32_t a) {
+GuestMutex& mutex_at(uint32_t a) {
     constexpr uint32_t mask = (1u << kMutexCacheBits) - 1;
     for (uint32_t k = (a * 0x9E3779B1u) >> (32 - kMutexCacheBits), n = 0; n < 64; k = (k + 1) & mask, n++) {
         MutexSlot& s = g_mutex_cache[k];
         const uint32_t key = s.addr.load(std::memory_order_acquire);
         if (key == a) {
-            if (std::recursive_mutex* m = s.mutex.load(std::memory_order_acquire)) return *m;
+            if (GuestMutex* m = s.mutex.load(std::memory_order_acquire)) return *m;
             break;  // being filled in by another thread
         }
         if (key) continue;
         if (g_mutex_cache_used.load(std::memory_order_relaxed) > (3u << kMutexCacheBits) / 4) break;
         uint32_t expected = 0;
         if (s.addr.compare_exchange_strong(expected, a, std::memory_order_acq_rel)) {
-            std::recursive_mutex& m = mutex_slow(a);
+            GuestMutex& m = mutex_slow(a);
             s.mutex.store(&m, std::memory_order_release);
             g_mutex_cache_used.fetch_add(1, std::memory_order_relaxed);
             return m;
@@ -368,7 +418,7 @@ RWLock& rwlock_at(uint32_t a) {
 uint32_t cond_wait(uint32_t cond, uint32_t m, std::chrono::nanoseconds timeout) {
     auto& cv = cond_at(cond);
     auto& mx = mutex_at(m);
-    std::unique_lock<std::recursive_mutex> l(mx, std::adopt_lock);
+    std::unique_lock<GuestMutex> l(mx, std::adopt_lock);
     uint32_t r = 0;
     if (timeout.count() < 0) cv.wait(l);
     else if (cv.wait_for(l, timeout) == std::cv_status::timeout) r = 60;  // ETIMEDOUT

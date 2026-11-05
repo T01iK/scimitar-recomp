@@ -538,6 +538,12 @@ void Backend::submit(bool final_of_frame, id<CAMetalDrawable> drawable) {
         begin_pass(t);
     }
     end_pass();
+    commit(final_of_frame, drawable);
+}
+
+// Commits the command buffer (no pass open) and starts the next one.
+void Backend::commit(bool final_of_frame, id<CAMetalDrawable> drawable) {
+    draws_since_commit_ = 0;
     if (drawable) [cb_ presentDrawable:drawable];
     const uint64_t seg = seg_;
     std::atomic<uint64_t>* done = &completed_seg_;
@@ -1249,6 +1255,14 @@ void Backend::end_pass() {
 
 void Backend::begin_pass(const PassTargets& t) {
     end_pass();
+    // Hands the GPU what is encoded so far once it is a fair amount of work,
+    // at a pass boundary (no extra loads and stores): it is busy while the
+    // rest is encoded, so a wait on a query or the frame finishes sooner.
+    static const uint32_t commit_draws = [] {
+        const char* e = std::getenv("SCIMITAR_COMMIT_DRAWS");
+        return e ? (uint32_t)std::atoi(e) : 300u;
+    }();
+    if (commit_draws && draws_since_commit_ >= commit_draws) commit(false, nil);
     MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
     const bool clearing = pending_clear_.targets == t;
     if (t.color) {
@@ -1928,6 +1942,7 @@ void Backend::draw(GLenum mode, int first, int count, GLenum index_type, uint32_
     }
     pass_drawn_ = true;
     n_draws++;
+    draws_since_commit_++;
     if (dumping_) dump_draw(mode, count, indexed, vprog, fprog, fbase, bound_tex);
 }
 

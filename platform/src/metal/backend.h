@@ -445,6 +445,8 @@ private:
     // Frames and command buffers.
     void begin_frame();
     void submit(bool final_of_frame, id<CAMetalDrawable> drawable = nil);
+    void commit(bool final_of_frame, id<CAMetalDrawable> drawable);
+    uint32_t draws_since_commit_ = 0;
     void wait_seg(uint64_t seg);
     void retire();
     bool resolve(Query& q);

@@ -415,9 +415,15 @@ Guest memory is host memory, and Metal can wrap host memory:
 - The game reads the previous frame's queries, about 950 a frame. Availability
   is "has that frame completed". `GL_QUERY_RESULT` on an incomplete frame waits
   for that command buffer, as GL does.
-- If that wait shows up in profiles, an option is to answer with the query's
-  result from the last completed frame. That gives occlusion one more frame of
-  latency, which engines tolerate.
+- Brotherhood also reads queries of the frame it is drawing
+  (`OGLOcclusionQuery::GetVisiblePixels` spins on availability with
+  `pthread_yield_np`), so the render thread waits for the GPU there: in Rome at
+  the highest settings that was ~15% of it. The early commits below cut that
+  wait.
+- Tried and dropped: answering an unresolved query with the last result of the
+  same query object (`SCIMITAR_QUERY_LAG`). It ran Rome at 62 fps instead of
+  47, but the game reuses query objects for other nodes, so a camera pan showed
+  sky through holes in the ground and buildings.
 
 ## Submission, pacing and memory
 
@@ -429,8 +435,14 @@ Guest memory is host memory, and Metal can wrap host memory:
   are reused once their frame completes.
 - Deletes are deferred by frame serial: buffers, textures, renderbuffers and
   programs.
-- An optional early commit after the shadow passes would let the GPU start
-  sooner. Measure first.
+- Early commits: at a render pass boundary, once 300 draws have been encoded
+  since the last commit (`SCIMITAR_COMMIT_DRAWS`, 0 turns it off), the command
+  buffer is committed and a new one started. A boundary costs no extra
+  attachment loads or stores, and the GPU works while the rest of the frame is
+  encoded, so a wait on a query (above) or on the frame ends sooner. Rome,
+  highest settings, frames 1500-3600: 48.6 fps without, 60-75 with 200-500
+  draws (300: 60.0, 65.9, 74.9 over three runs); 100 draws gave 55.8, 1000 gave
+  52.1. AC2's opening is unchanged (112 fps either way).
 
 ## Presentation (the shell's side)
 
