@@ -6,6 +6,12 @@
 // is never really changed: the shell reports the game's switches
 // (set_display_mode) and scales its GL surface instead. On iOS, where there is
 // no CGDisplay API, the shell describes the screen (set_host_display).
+//
+// On a Mac with a camera housing (notch), full screen places the window below
+// it, so the panel's own size is taller than the full-screen window and shows
+// with bars at the sides. The shell reports the housing's height
+// (set_display_safe_top) and the modes then include the area below it, in
+// points and in pixels, which a first start picks and full screen fills.
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
 #include <CoreGraphics/CoreGraphics.h>
@@ -38,6 +44,7 @@ std::pair<int, int> display_size() { return {g_host_w.load(), g_host_h.load()}; 
 std::pair<int, int> display_pixels() { return display_size(); }
 double refresh_rate() { return g_host_hz.load(); }
 #else
+std::atomic<int> g_safe_top{0};  // points above the area below the camera housing
 uint32_t main_display() { return CGMainDisplayID(); }
 // The desktop's size in points (on a Retina display half its pixels).
 std::pair<int, int> display_size() {
@@ -57,6 +64,21 @@ std::pair<int, int> display_pixels() {
         return r;
     }();
     return px;
+}
+// The area below the camera housing (what full screen shows), in points and in
+// pixels; {0, 0} on a display without one.
+std::pair<int, int> safe_size() {
+    const int top = g_safe_top.load();
+    if (top <= 0) return {0, 0};
+    const auto [w, h] = display_size();
+    return {w, h - top};
+}
+std::pair<int, int> safe_pixels() {
+    const int top = g_safe_top.load();
+    if (top <= 0) return {0, 0};
+    const auto [pw, ph] = display_pixels();
+    const auto [w, h] = display_size();
+    return {pw, ph - (int)std::lround((double)top * ph / h)};
 }
 
 // The main display's refresh rate (60 when it reports none). The game saves
@@ -110,6 +132,9 @@ std::vector<std::pair<int, int>> modes() {
         out.insert(at, m);
     };
     add(display_size());
+#if !TARGET_OS_IPHONE
+    if (safe_size().first > 0) add(safe_size()), add(safe_pixels());
+#endif
     // SCIMITAR_EXTRA_MODE=WxH: one more mode (tests of other screen shapes, such
     // as a phone's 2560x1178).
     static const std::pair<int, int> extra = [] {
@@ -139,10 +164,14 @@ void imp_CGGetActiveDisplayList(Context& c) {
 void imp_CGMainDisplayID(Context& c) { shim_return(c, main_display()); }
 // CFDictionaryRef CGDisplayCurrentMode(CGDirectDisplayID): the mode the game
 // switched to, initially the desktop's size in points (a first start does not
-// pick a Retina display's four times as many pixels).
+// pick a Retina display's four times as many pixels), below the camera housing
+// if there is one.
 void imp_CGDisplayCurrentMode(Context& c) {
     std::lock_guard<std::mutex> l(g_mode_lock);
     auto m = display_size();
+#if !TARGET_OS_IPHONE
+    if (safe_size().first > 0) m = safe_size();
+#endif
     if (g_mode_w) m = {g_mode_w, g_mode_h};
     if (!g_current || g_current_w != (uint32_t)m.first || g_current_h != (uint32_t)m.second) {
         g_current = mode_dict(c, m.first, m.second);
@@ -210,6 +239,8 @@ void set_host_display(int width, int height, double refresh_hz) {
     imports::g_host_w = width, imports::g_host_h = height;
     imports::g_host_hz = refresh_hz > 0 ? std::round(refresh_hz) : 60.0;
 }
+#else
+void set_display_safe_top(int points) { imports::g_safe_top = std::max(points, 0); }
 #endif
 
 void set_display_mode(int width, int height) {

@@ -595,7 +595,14 @@ public func scimitarLauncherRun(_ id: UnsafePointer<CChar>, _ title: UnsafePoint
     // window), then the game.
     let start = {
         settings.apply()
-        ShaderProgress.shared.run(appPath: settings.appPath) { play = true; app.stopModal() }
+        ShaderProgress.shared.run(appPath: settings.appPath) {
+            play = true
+            // The game runs in a fresh image of this process (main.cpp): pass
+            // it the activation, or its full screen may come up behind the
+            // app in front, its title bar and the menu bar left showing.
+            if let id = Bundle.main.bundleIdentifier { app.yieldActivation(toApplicationWithBundleIdentifier: id) }
+            app.stopModal()
+        }
     }
     let view = LauncherView(settings: settings, onPlay: start, onQuit: { app.stopModal() })
     let hosting = NSHostingView(rootView: view)

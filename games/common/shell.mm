@@ -61,6 +61,7 @@
 
 namespace scimitar {
 void set_display_mode(int width, int height);  // platform/src/coregraphics.cpp
+void set_display_safe_top(int points);         // platform/src/coregraphics.cpp
 void hid_keyboard_event(uint32_t usage, bool down);  // platform/src/iokit.cpp
 }
 
@@ -320,6 +321,14 @@ void capture_mouse(bool on) {
     on = on && allowed;
     if (on == captured) return;
     captured = on;
+    // The frozen cursor stays where it is: at the top edge of a full screen
+    // it would keep the menu bar and title bar shown, so move it to the
+    // window's centre first.
+    if (on && g.window) {
+        const NSRect f = g.window.frame;
+        const CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);  // flipped: CG's origin is the top left
+        CGWarpMouseCursorPosition(CGPointMake(NSMidX(f), top - NSMidY(f)));
+    }
     CGAssociateMouseAndMouseCursorPosition(on ? false : true);
     if (on) [NSCursor hide];
     else [NSCursor unhide];
@@ -453,7 +462,10 @@ void scimitar_layout_gl_view() {
     g_layout_pending = false;
     const NSSize s = g.window.contentView.bounds.size;
     const double scale = std::min(s.width / g.aspect_w, s.height / g.aspect_h);
-    const double vw = std::floor(g.aspect_w * scale), vh = std::floor(g.aspect_h * scale);
+    double vw = std::floor(g.aspect_w * scale), vh = std::floor(g.aspect_h * scale);
+    // A mode within 1% of the window's shape fills it (a full screen below a
+    // camera housing is a point or so off any mode): no slivers of black.
+    if (std::abs((s.width / s.height) / ((double)g.aspect_w / g.aspect_h) - 1) < 0.01) vw = s.width, vh = s.height;
     g.view.frame = NSMakeRect(std::floor((s.width - vw) / 2), std::floor((s.height - vh) / 2), vw, vh);
     place_stats();
     place_menu();
@@ -489,6 +501,11 @@ using namespace shell;
 void ov_MacApplicationInit(Context& c) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        // Full screen sits below a camera housing: the display's modes include
+        // that area, which full screen fills without bars.
+        for (NSScreen* s in NSScreen.screens)
+            if ([s.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == CGMainDisplayID())
+                scimitar::set_display_safe_top((int)std::lround(s.safeAreaInsets.top));
         [NSApp setActivationPolicy:g_hidden ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
         // A game: no App Nap or timer coalescing, also while in the background.
         static id<NSObject> activity = [NSProcessInfo.processInfo
@@ -537,10 +554,28 @@ void ov_MacCreateWindow(Context& c) {
         g.window.delegate = (ScimitarDelegate*)NSApp.delegate;
         g.view = [[NSView alloc] initWithFrame:g.window.contentView.bounds];
         [g.window.contentView addSubview:g.view];
+        // A full screen of an inactive application keeps its title bar and the
+        // menu bar shown (the activation at start can lose to the app in front
+        // under cooperative activation): take it when the full screen comes up,
+        // or the user switches to its Space. Scripted runs leave the focus be.
+        if (!std::getenv("SCIMITAR_KEYS") && !std::getenv("SCIMITAR_PAD") && !g_hidden) {
+            void (^activate)(NSNotification*) = ^(NSNotification*) {
+                if (!NSApp.isActive && g.window.isOnActiveSpace && (g.window.styleMask & NSWindowStyleMaskFullScreen))
+                    [NSApp activate];
+            };
+            [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidEnterFullScreenNotification object:g.window
+                                                             queue:nil usingBlock:activate];
+            [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification
+                                                                        object:nil queue:nil usingBlock:activate];
+        }
         if (std::getenv("SCIMITAR_VERBOSE")) {
             NSNotificationCenter* nc = NSNotificationCenter.defaultCenter;
             [nc addObserverForName:NSWindowDidEnterFullScreenNotification object:g.window queue:nil
-                        usingBlock:^(NSNotification*) { game::log("entered full screen\n"); }];
+                        usingBlock:^(NSNotification*) {
+                            const NSSize v = g.window.contentView.bounds.size, p = g.view.frame.size;
+                            game::log("entered full screen: %gx%g, picture %gx%g at %g,%g\n", v.width, v.height, p.width,
+                                      p.height, g.view.frame.origin.x, g.view.frame.origin.y);
+                        }];
             [nc addObserverForName:NSWindowDidExitFullScreenNotification object:g.window queue:nil
                         usingBlock:^(NSNotification*) { game::log("left full screen\n"); }];
         }
