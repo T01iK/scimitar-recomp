@@ -741,7 +741,7 @@ private:
         case SrcKind::FragIn:
             if (s.index == kInPosition) {
                 out_->reads_position = true;
-                base = "in.pos";
+                base = o_.integer_pixel_centers ? "float4(in.pos.xy - 0.5f, in.pos.zw)" : "in.pos";
             } else {
                 out_->varyings |= 1u << s.index;
                 base = std::string("in.") + kVaryingName[s.index];
@@ -931,7 +931,7 @@ private:
             for (int k = 0; k < (int)kVaryingCount; k++) {
                 if (!(out_->varyings >> k & 1)) continue;
                 const std::string n = kVaryingName[k];
-                const bool colour = k == (int)kVaryingColor0 || k == (int)kVaryingColor1;
+                const bool colour = o_.clamp_colors && (k == (int)kVaryingColor0 || k == (int)kVaryingColor1);
                 s += "    out." + n + " = " + (colour ? "saturate(o_" + n + ")" : "o_" + n) + ";\n";
             }
             s += "    return out;\n}\n";

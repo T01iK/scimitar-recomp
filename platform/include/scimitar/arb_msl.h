@@ -59,6 +59,13 @@ struct Options {
     // row order, so textures and render targets need no flipping) and z from
     // [-w, w] to [0, w].
     bool gl_clip = true;
+    // Vertex: colour outputs clamped to [0, 1], as GL (and Direct3D before
+    // shader model 3) does; Direct3D's vs_3_0 leaves them as written
+    // (Revelations passes depth through a colour).
+    bool clamp_colors = true;
+    // Fragment: fragment.position at integer pixel centres (Direct3D 9's
+    // vPos: 0 for the first pixel) instead of GL's and Metal's half-integers.
+    bool integer_pixel_centers = false;
     // Emit the shared prelude (includes, helpers, the function constant).
     // Off for several programs in one library: emit prelude() once.
     bool prelude = true;

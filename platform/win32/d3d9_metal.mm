@@ -268,6 +268,17 @@ void upload(id<MTLTexture> tex, const Surface* s, uint32_t level, uint32_t slice
             std::fclose(fp);
         }
     }
+    // SCIMITAR_DUMP_RAW_TEXTURES=dir: every level-0 upload of a block-compressed texture, as the guest has it (debugging).
+    if (const char* dir = std::getenv("SCIMITAR_DUMP_RAW_TEXTURES"); dir && level == 0 && f.block) {
+        static int n = 0;
+        ::mkdir(dir, 0755);
+        char path[1024];
+        std::snprintf(path, sizeof path, "%s/tex_%04d_%ux%u_p%u_f%08x.raw", dir, n++, s->width, s->height, s->pitch, s->format);
+        if (FILE* fp = std::fopen(path, "wb")) {
+            std::fwrite(gptr(s->data), 1, (size_t)format_rows(s->format, s->height) * s->pitch, fp);
+            std::fclose(fp);
+        }
+    }
     if (tex.storageMode == MTLStorageModePrivate) return;
     const uint32_t w = s->width, h = depth_slices > 1 ? s->height / depth_slices : s->height;
     const uint32_t rows = format_rows(s->format, h);
@@ -368,6 +379,7 @@ View view_of(uint32_t surface) {
 struct Compiled {
     bool ok = false;
     int id = 0;  // creation order (SCIMITAR_DUMP_SHADERS file number)
+    int major = 0;  // shader model
     std::string arb;                          // the ARB program
     arb::Program fragment;                    // fragment programs: the MSL
     // Vertex programs: by extra varyings and the integer attributes (unsigned, signed).
@@ -401,6 +413,7 @@ Compiled* compile(Shader* s) {
     static int next_id = 0;
     c->id = next_id++;
     ::scimitar::d3d9::Program p = ::scimitar::d3d9::parse(s->tokens.data(), s->tokens.size());
+    c->major = p.major;
     ::scimitar::d3d9::ArbOptions o;
     o.transpose_column_matrices = false;  // the engine uploads them as its HLSL reads them
     o.vertex_cmp = true;                  // MSL selects: no NaN from branches not taken
@@ -433,6 +446,7 @@ Compiled* compile(Shader* s) {
         arb::Options ao;
         ao.entry = "ps_main";
         ao.gl_clip = false;
+        ao.integer_pixel_centers = true;  // vPos
         c->fragment = arb::translate(c->arb, ao);
         if (!c->fragment.ok) trace("fragment ARB -> MSL failed: %s", c->fragment.error.c_str());
     }
@@ -447,6 +461,7 @@ const arb::Program& vertex_program(Compiled* c, uint32_t extra, uint32_t uint_at
     arb::Options ao;
     ao.entry = "vs_main";
     ao.gl_clip = false;
+    ao.clamp_colors = c->major < 3;  // vs_3_0 colour outputs are not clamped
     ao.extra_varyings = extra;
     ao.uint_attribs = uint_attribs;
     ao.int_attribs = int_attribs;
@@ -626,6 +641,7 @@ enum Slot { kPipeline, kDepthState, kStencilRef, kCull, kFill, kBias, kBlend, kV
 
 struct Renderer {
     // Game thread: the frame being recorded.
+    Device* dev = nullptr;
     Batch* batch = nullptr;
     bool in_pass = false;
     PassState ps;
@@ -704,7 +720,16 @@ void record_run(Renderer* r, std::function<void(id<MTLCommandBuffer>)> f) {
     record(r, Op::Run).u[0] = r->batch->runs.size() - 1;
 }
 
+void dump_pass(Device* d);
+
 void end_pass(Renderer* r) {
+    static bool dumping = false;
+    static const bool dump = std::getenv("SCIMITAR_D3D_DUMP_PASSES") != nullptr;
+    if (dump && r->in_pass && r->dev && !dumping) {
+        dumping = true;  // the dump's own copies end the pass
+        dump_pass(r->dev);
+        dumping = false;
+    }
     if (r->in_pass) record(r, Op::EndPass);
     r->in_pass = false;
 }
@@ -823,8 +848,13 @@ bool pass(Device* d) {
     // The depth surface must match the colour target's size (Metal requires it).
     if (depth.tex && colors[0].tex &&
         (depth.tex.width != std::max<NSUInteger>(1, colors[0].tex.width >> colors[0].level) ||
-         depth.tex.height != std::max<NSUInteger>(1, colors[0].tex.height >> colors[0].level)))
+         depth.tex.height != std::max<NSUInteger>(1, colors[0].tex.height >> colors[0].level))) {
+        if (frame_traced(d))
+            std::fprintf(stderr, "pass: depth %lux%lu dropped for colour %lux%lu\n", (unsigned long)depth.tex.width,
+                         (unsigned long)depth.tex.height, (unsigned long)(colors[0].tex.width >> colors[0].level),
+                         (unsigned long)(colors[0].tex.height >> colors[0].level));
         depth = View{};
+    }
     bool same = r->in_pass && depth == r->depth;
     for (int k = 0; k < 4; k++) same = same && colors[k] == r->colors[k];
     if (same && !r->pending_clear) return true;
@@ -1095,6 +1125,14 @@ bool prepare(Device* d, const Streams& st) {
     }();
     for (int id : skip_ps)
         if (id == cp->id) return false;
+    // SCIMITAR_D3D_SKIP_TEX=WxH: draws sampling a texture of that size on unit 0 are left out (debugging).
+    static const char* skip_tex = std::getenv("SCIMITAR_D3D_SKIP_TEX");
+    if (skip_tex)
+        if (Texture* t0 = as<Texture>(d->textures[0])) {
+            char sz[32];
+            std::snprintf(sz, sizeof sz, "%ux%u", t0->width, t0->height);
+            if (std::strstr(skip_tex, sz)) return false;
+        }
     // Vertex attributes from the declaration: what the program reads, by
     // stream (the descriptor itself is built only for a new pipeline).
     struct Attr {
@@ -1316,9 +1354,7 @@ bool prepare(Device* d, const Streams& st) {
     };
     // SCIMITAR_D3D_TRACE_FRAME=N: every draw of frame N, with its shaders,
     // textures and the fragment program's constants.
-    static const uint64_t trace_frame =
-        std::getenv("SCIMITAR_D3D_TRACE_FRAME") ? std::strtoull(std::getenv("SCIMITAR_D3D_TRACE_FRAME"), nullptr, 10) : ~0ull;
-    if (d->frames == trace_frame) {
+    if (frame_traced(d)) {
         std::fprintf(stderr, "draw: vs %d ps %d rt %lux%lu fmt %d blend %u (%u,%u) z %u ztest %u", cv->id, cp->id,
                      (unsigned long)tw, (unsigned long)th, (int)r->color_formats[0], rs[27], rs[19], rs[20], rs[14], rs[7]);
         const uint32_t rt0 = d->render_targets[0];
@@ -1485,10 +1521,70 @@ void write_ppm(const std::string& path, id<MTLBuffer> out, NSUInteger w, NSUInte
     }
 }
 
+// SCIMITAR_D3D_DUMP_PASSES=dir (with SCIMITAR_D3D_TRACE_FRAME=N): each
+// pass's colour targets of frame N as they are when the pass ends, converted
+// to 8 bits (debugging).
+void dump_pass(Device* d) {
+    static const char* dir = std::getenv("SCIMITAR_D3D_DUMP_PASSES");
+    if (!dir || !frame_traced(d)) return;
+    Renderer* r = d->renderer;
+    static int n = 0;
+    ::mkdir(dir, 0755);
+    for (int k = 0; k < 4; k++) {
+        const View v = r->colors[k];
+        if (!v.tex || v.tex.textureType != MTLTextureType2D) continue;
+        const NSUInteger w = std::max<NSUInteger>(1, v.tex.width >> v.level), h = std::max<NSUInteger>(1, v.tex.height >> v.level);
+        if (v.tex.pixelFormat == MTLPixelFormatR32Float) {  // raw floats
+            id<MTLBuffer> out = [d->mtl newBufferWithLength:w * h * 4 options:MTLResourceStorageModeShared];
+            char name[1024];
+            std::snprintf(name, sizeof name, "%s/f%llu_pass_%04d_rt%d_%lux%lu.f32", dir, (unsigned long long)d->frames, n, k, (unsigned long)w, (unsigned long)h);
+            const std::string path = name;
+            id<MTLTexture> src = v.tex;
+            const uint32_t level = v.level;
+            end_pass(r);
+            record_run(r, [=](id<MTLCommandBuffer> cb) {
+                id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+                [bl copyFromTexture:src sourceSlice:0 sourceLevel:level sourceOrigin:MTLOriginMake(0, 0, 0)
+                         sourceSize:MTLSizeMake(w, h, 1) toBuffer:out destinationOffset:0 destinationBytesPerRow:w * 4
+                  destinationBytesPerImage:w * h * 4];
+                [bl endEncoding];
+                [cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+                    if (FILE* f = std::fopen(path.c_str(), "wb")) std::fwrite(out.contents, 4, w * h, f), std::fclose(f);
+                }];
+            });
+            continue;
+        }
+        MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                     width:w height:h mipmapped:NO];
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        td.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> tmp = [d->mtl newTextureWithDescriptor:td];
+        View src = v;
+        src.no_alpha = false;
+        if (!draw_scaled(d, src, 0, 0, w, h, tmp, MTLPixelFormatBGRA8Unorm, 0, 0, 0, 0, w, h, false)) continue;
+        id<MTLBuffer> out = [d->mtl newBufferWithLength:w * h * 4 options:MTLResourceStorageModeShared];
+        char name[1024];
+        std::snprintf(name, sizeof name, "%s/f%llu_pass_%04d_rt%d_%lux%lu_pf%d.ppm", dir, (unsigned long long)d->frames, n, k, (unsigned long)w,
+                      (unsigned long)h, (int)v.tex.pixelFormat);
+        const std::string path = name;
+        record_run(r, [=](id<MTLCommandBuffer> cb) {
+            id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+            [bl copyFromTexture:tmp sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                     sourceSize:MTLSizeMake(w, h, 1) toBuffer:out destinationOffset:0 destinationBytesPerRow:w * 4
+              destinationBytesPerImage:w * h * 4];
+            [bl endEncoding];
+            [cb addCompletedHandler:^(id<MTLCommandBuffer>) { write_ppm(path, out, w, h); }];
+        });
+    }
+    std::fprintf(stderr, "dump: frame %llu pass %d ends\n", (unsigned long long)d->frames, n);
+    n++;
+}
+
 }  // namespace
 
 void r_init(Device* d) {
     auto* r = new Renderer;
+    r->dev = d;
     d->renderer = r;
     d->mtl = metal_device();
     if (!d->queue) d->queue = [d->mtl newCommandQueue];
@@ -1522,9 +1618,7 @@ void r_reset(Device* d) {
 
 void r_clear(Device* d, uint32_t flags, uint32_t color, float z, uint32_t stencil) {
     Renderer* r = d->renderer;
-    static const uint64_t trace_frame =
-        std::getenv("SCIMITAR_D3D_TRACE_FRAME") ? std::strtoull(std::getenv("SCIMITAR_D3D_TRACE_FRAME"), nullptr, 10) : ~0ull;
-    if (d->frames == trace_frame)
+    if (frame_traced(d))
         std::fprintf(stderr, "clear: flags %x color %08x z %g, viewport %u,%u %ux%u\n", flags, color, z, d->viewport[0],
                      d->viewport[1], d->viewport[2], d->viewport[3]);
     @autoreleasepool {
@@ -1769,10 +1863,7 @@ void r_stretch_rect(Device* d, uint32_t src, uint32_t src_rect, uint32_t dst, ui
         sw = std::min(sw, aw - sx), sh = std::min(sh, ah - sy), dw = std::min(dw, bw - dx), dh = std::min(dh, bh - dy);
         if (!sw || !sh || !dw || !dh) return;
         end_pass(r);
-        static const uint64_t trace_frame = std::getenv("SCIMITAR_D3D_TRACE_FRAME")
-                                                ? std::strtoull(std::getenv("SCIMITAR_D3D_TRACE_FRAME"), nullptr, 10)
-                                                : ~0ull;
-        if (d->frames == trace_frame)
+        if (frame_traced(d))
             std::fprintf(stderr, "stretch: %lux%lu fmt %lu (%lu,%lu %lux%lu) -> %lux%lu fmt %lu (%lu,%lu %lux%lu)%s\n",
                          (unsigned long)aw, (unsigned long)ah, (unsigned long)a.tex.pixelFormat, (unsigned long)sx,
                          (unsigned long)sy, (unsigned long)sw, (unsigned long)sh, (unsigned long)bw, (unsigned long)bh,

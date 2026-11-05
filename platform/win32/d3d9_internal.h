@@ -145,6 +145,7 @@ void release(uint32_t obj);
 void bind(uint32_t& slot, uint32_t obj);
 
 // Rendering (d3d9_metal.mm).
+bool frame_traced(const Device* d);  // SCIMITAR_D3D_TRACE_FRAME(S)
 void r_init(Device* d);
 void r_reset(Device* d);
 void r_clear(Device* d, uint32_t flags, uint32_t color, float z, uint32_t stencil);

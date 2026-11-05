@@ -101,11 +101,14 @@ void bind(uint32_t& slot, uint32_t obj) {
     release(old);
 }
 
-// SCIMITAR_D3D_TRACE_FRAME=N: the frame whose calls are logged.
+// SCIMITAR_D3D_TRACE_FRAME=N: the frame whose calls are logged
+// (SCIMITAR_D3D_TRACE_FRAMES=K: K frames from N on).
 bool frame_traced(const Device* d) {
     static const uint64_t n =
         std::getenv("SCIMITAR_D3D_TRACE_FRAME") ? std::strtoull(std::getenv("SCIMITAR_D3D_TRACE_FRAME"), nullptr, 10) : ~0ull;
-    return d->frames == n;
+    static const uint64_t k =
+        std::getenv("SCIMITAR_D3D_TRACE_FRAMES") ? std::strtoull(std::getenv("SCIMITAR_D3D_TRACE_FRAMES"), nullptr, 10) : 1;
+    return d->frames >= n && d->frames - n < k;
 }
 
 Device* dev(Context& c) {
