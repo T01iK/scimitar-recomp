@@ -468,13 +468,18 @@ const arb::Program& vertex_program(Compiled* c, uint32_t extra, uint32_t uint_at
     arb::Program p = arb::translate(c->arb, ao);
     if (!p.ok) trace("vertex ARB -> MSL failed: %s", p.error.c_str());
     // D3D9 puts pixel centres on integer coordinates, Metal half a pixel
-    // further: positions move by half a pixel (buffer 29: 1/viewport size).
+    // further (D3D9's pixel k is Metal's k + 0.5): positions move half a
+    // pixel right and down (buffer 29: 1/viewport size), as Wine does, by a
+    // little less than half so that the edges of a full-screen quad do not
+    // fall exactly on pixel centres. Moved the other way, full-screen passes
+    // left their last column and row undrawn (Revelations' bloom chain spread
+    // that into a bright frame along the right and bottom edges).
     const std::string sig = "vertex vs_main_out vs_main(";
     const size_t at = p.msl.find(sig);
     const size_t pos = p.msl.find("    out.pos = o_pos;\n");
     if (p.ok && at != std::string::npos && pos != std::string::npos) {
         p.msl.replace(pos, std::strlen("    out.pos = o_pos;\n"),
-                      "    out.pos = float4(o_pos.x - d3d_hp.x * o_pos.w, o_pos.y + d3d_hp.y * o_pos.w, o_pos.z, o_pos.w);\n");
+                      "    out.pos = float4(o_pos.x + 0.984375f * d3d_hp.x * o_pos.w, o_pos.y - 0.984375f * d3d_hp.y * o_pos.w, o_pos.z, o_pos.w);\n");
         const size_t args = at + sig.size();
         const bool none = p.msl[args] == ')';
         p.msl.insert(args, std::string("constant float2& d3d_hp [[buffer(29)]]") + (none ? "" : ",\n        "));
