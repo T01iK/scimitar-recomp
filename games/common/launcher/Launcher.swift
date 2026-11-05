@@ -43,6 +43,44 @@ let kPrompts: [(code: String, name: String)] = [
     ("playstation", "PlayStation"),
 ]
 
+// The Graphics section: the switches of the F4 graphics menu's settings
+// (games/common/graphics_menu.cpp), with the same values. A choice other than
+// "Game setting" is kept in effect over the game's own graphics options.
+struct GraphicsSetting {
+    let env: String
+    let name: String
+    let values: [(value: String, name: String)]
+}
+
+func graphicsSettings(_ gameID: String) -> [GraphicsSetting] {
+    let acb = gameID == "acb"
+    func list(_ v: [String], low: String, high: String) -> [(value: String, name: String)] {
+        v.map { ($0, $0.replacingOccurrences(of: "/", with: " / ")
+            + ($0 == low ? " (game: lowest)" : $0 == high ? " (game: highest)" : "")) }
+    }
+    return [
+        GraphicsSetting(env: "SCIMITAR_ANISO", name: "Anisotropic filtering",
+                        values: [("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")]),
+        GraphicsSetting(env: "SCIMITAR_DRAW_DISTANCE", name: "Draw distance",
+                        values: acb ? list(["0.5", "0.8", "1.0", "1.5", "2.0", "3.0", "4.0", "6.0"], low: "0.5", high: "2.0")
+                                    : list(["0.5", "1.0", "1.5", "2.0", "3.0", "4.0", "6.0"], low: "", high: "1.0")
+                                        .map { ($0.value, $0.value == "1.0" ? "1.0 (game)" : $0.name) }),
+        // Brotherhood multiplies the characters' detail distances, AC2 their distance.
+        GraphicsSetting(env: "SCIMITAR_CHARACTER_DETAIL", name: "Character detail",
+                        values: acb ? list(["1.0", "1.3", "1.6", "2.0", "3.0", "4.0"], low: "1.0", high: "1.6")
+                                    : list(["1.6", "1.3", "1.0", "0.75", "0.5", "0.33"], low: "1.6", high: "1.0")),
+        GraphicsSetting(env: "SCIMITAR_ENV_DISTANCES", name: "Environment distances",
+                        values: list(["35/55", "40/60", "45/65"] + (acb ? ["60/80", "70/90"] : ["50/70", "70/90"])
+                                         + ["100/130", "150/200", "250/300"],
+                                     low: "35/55", high: acb ? "70/90" : "50/70")),
+        GraphicsSetting(env: "SCIMITAR_SHADOW_DISTANCES", name: "Shadow distances",
+                        values: acb ? list(["9/20", "12/25", "15/30", "20/40", "30/60", "40/80", "60/120"], low: "9/20", high: "20/40")
+                                    : list(["9/15", "9/20", "12/25", "15/30", "20/40", "30/60", "45/90"], low: "9/15", high: "15/30")),
+        GraphicsSetting(env: "SCIMITAR_SHADOW_MAP", name: "Shadow map size",
+                        values: list(["512", "1024", "2048", "4096"], low: "512", high: acb ? "2048" : "1024")),
+    ]
+}
+
 final class LauncherSettings: ObservableObject {
     let game: LauncherGame
     @Published var appPath: String { didSet { if appPath != oldValue { readLanguages() } } }
@@ -55,6 +93,7 @@ final class LauncherSettings: ObservableObject {
     @Published var skipIntro: Bool
     @Published var options: String
     @Published var showAtStart: Bool
+    @Published var graphics: [String: String]  // switch -> value ("" or absent: the game's setting)
 
     private let defaults = UserDefaults.standard
     private func key(_ name: String) -> String { "\(game.id).\(name)" }
@@ -73,6 +112,7 @@ final class LauncherSettings: ObservableObject {
         skipIntro = bool("skipIntro", false)
         options = string("options")
         showAtStart = bool("showAtStart", true)
+        graphics = Dictionary(uniqueKeysWithValues: graphicsSettings(game.id).map { ($0.env, string("graphics.\($0.env)")) })
         appPath = Self.findGame(game, saved: string("appPath"))
         readLanguages()
     }
@@ -88,6 +128,7 @@ final class LauncherSettings: ObservableObject {
         defaults.set(skipIntro, forKey: key("skipIntro"))
         defaults.set(options, forKey: key("options"))
         defaults.set(showAtStart, forKey: key("showAtStart"))
+        for (env, value) in graphics { defaults.set(value, forKey: key("graphics.\(env)")) }
     }
 
     // The choices as the port's switches, for the game this process starts.
@@ -101,6 +142,10 @@ final class LauncherSettings: ObservableObject {
         // Metal; OpenGL only when asked for in the environment (tests).
         if ProcessInfo.processInfo.environment["SCIMITAR_RENDERER"] == nil { set("SCIMITAR_RENDERER", "metal") }
         #endif
+        // Unset for "Game setting", unless set in the environment (tests).
+        for (env, value) in graphics where !value.isEmpty || ProcessInfo.processInfo.environment[env] == nil {
+            set(env, value.isEmpty ? nil : value)
+        }
         set("SCIMITAR_ASPECT", fillScreen ? nil : "16:9")
         // (A choice the game at appPath lacks, made for another copy, is dropped.)
         func language(_ code: String, _ list: [(code: String, name: String)]) -> String? {
@@ -190,6 +235,10 @@ struct LauncherView: View {
     @ObservedObject var settings: LauncherSettings
     let onPlay: () -> Void
     let onQuit: (() -> Void)?
+    #if os(macOS)
+    // The tab shown first (SCIMITAR_LAUNCHER_TAB: general, graphics, language, advanced; for screenshots).
+    @State private var tab = ProcessInfo.processInfo.environment["SCIMITAR_LAUNCHER_TAB"] ?? "general"
+    #endif
 
     var body: some View {
         #if os(macOS)
@@ -239,65 +288,127 @@ struct LauncherView: View {
     }
     #endif
 
-    private var form: some View {
-        Form {
-            Section {
-                gameLocation
-            } header: {
-                Text("Game")
+    // The Mac shows the sections in tabs, iOS in one scrolling form.
+    @ViewBuilder private var form: some View {
+        #if os(macOS)
+        // A segmented control as the tab bar (TabView puts its tabs in the
+        // window's toolbar, where they collapse behind an overflow button).
+        VStack(spacing: 0) {
+            Picker("", selection: $tab) {
+                Text("General").tag("general")
+                Text("Graphics").tag("graphics")
+                Text("Language and controls").tag("language")
+                Text("Advanced").tag("advanced")
             }
-            Section {
-                #if os(macOS)
-                Picker("Mode", selection: $settings.fullScreen) {
-                    Text("Full screen").tag(true)
-                    Text("Window").tag(false)
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: 460)
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            Form {
+                switch tab {
+                case "graphics": graphicsSection
+                case "language": languageSection
+                case "advanced": advancedSection
+                default: gameSection; displaySection
                 }
-                .pickerStyle(.segmented)
-                #endif
-                Picker("Screen shape", selection: $settings.fillScreen) {
-                    Text("Fill the screen").tag(true)
-                    Text("16:9 (original)").tag(false)
-                }
-                .pickerStyle(.segmented)
-                #if os(macOS)
-                #endif
-                Toggle("Show frame rate and memory", isOn: $settings.stats)
-                Toggle("Skip intro videos", isOn: $settings.skipIntro)
-            } header: {
-                Text("Display")
-            } footer: {
-                Text(displayFooter).font(.caption).foregroundStyle(.secondary)
             }
-            Section {
-                Picker("Text and subtitles", selection: $settings.textLanguage) {
-                    ForEach(settings.textLanguages, id: \.code) { Text($0.name).tag($0.code) }
-                }
-                Picker("Voices", selection: $settings.voiceLanguage) {
-                    ForEach(settings.voiceLanguages, id: \.code) { Text($0.name).tag($0.code) }
-                }
-                Picker("Button prompts", selection: $settings.prompts) {
-                    ForEach(kPrompts, id: \.code) { Text($0.name).tag($0.code) }
-                }
-            } header: {
-                Text("Language and controls")
-            } footer: {
-                Text("Voices lists those installed with the game. Button prompts change the HUD's and the memories' controller art.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section {
-                TextField("Game options", text: $settings.options, prompt: Text("/name:value ..."))
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-            } header: {
-                Text("Advanced")
-            } footer: {
-                Text("Options for the engine's own command line parser, separated by spaces.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            .formStyle(.grouped)
         }
-        .formStyle(.grouped)
+        .frame(height: 450)
+        #else
+        Form { gameSection; displaySection; graphicsSection; languageSection; advancedSection }.formStyle(.grouped)
+        #endif
+    }
+
+    private var gameSection: some View {
+        Section {
+            gameLocation
+        } header: {
+            Text("Game")
+        }
+    }
+
+    private var displaySection: some View {
+        Section {
+            #if os(macOS)
+            Picker("Mode", selection: $settings.fullScreen) {
+                Text("Full screen").tag(true)
+                Text("Window").tag(false)
+            }
+            .pickerStyle(.segmented)
+            #endif
+            Picker("Screen shape", selection: $settings.fillScreen) {
+                Text("Fill the screen").tag(true)
+                Text("16:9 (original)").tag(false)
+            }
+            .pickerStyle(.segmented)
+            Toggle("Show frame rate and memory", isOn: $settings.stats)
+            Toggle("Skip intro videos", isOn: $settings.skipIntro)
+        } header: {
+            Text("Display")
+        } footer: {
+            Text(displayFooter).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var languageSection: some View {
+        Section {
+            Picker("Text and subtitles", selection: $settings.textLanguage) {
+                ForEach(settings.textLanguages, id: \.code) { Text($0.name).tag($0.code) }
+            }
+            Picker("Voices", selection: $settings.voiceLanguage) {
+                ForEach(settings.voiceLanguages, id: \.code) { Text($0.name).tag($0.code) }
+            }
+            Picker("Button prompts", selection: $settings.prompts) {
+                ForEach(kPrompts, id: \.code) { Text($0.name).tag($0.code) }
+            }
+        } header: {
+            Text("Language and controls")
+        } footer: {
+            Text("Voices lists those installed with the game. Button prompts change the HUD's and the memories' controller art.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var advancedSection: some View {
+        Section {
+            TextField("Game options", text: $settings.options, prompt: Text("/name:value ..."))
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+        } header: {
+            Text("Advanced")
+        } footer: {
+            Text("Options for the engine's own command line parser, separated by spaces.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var graphicsSection: some View {
+        Section {
+            ForEach(graphicsSettings(settings.game.id), id: \.env) { g in
+                Picker(g.name, selection: Binding(get: { settings.graphics[g.env] ?? "" },
+                                                  set: { settings.graphics[g.env] = $0 })) {
+                    Text("Game setting").tag("")
+                    ForEach(g.values, id: \.value) { Text($0.name).tag($0.value) }
+                }
+            }
+        } header: {
+            Text("Graphics")
+        } footer: {
+            Text(graphicsFooter).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var graphicsFooter: String {
+        let what = "Choices other than Game setting replace the game's graphics options while playing, past their highest values."
+        #if os(macOS)
+        return what + " F4 shows them while playing, to change them live."
+        #else
+        return what + " Higher values cost frame rate and battery."
+        #endif
     }
 
     private var displayFooter: String {
@@ -393,7 +504,8 @@ public func scimitarLauncherRun(_ id: UnsafePointer<CChar>, _ title: UnsafePoint
                                 _ appEnv: UnsafePointer<CChar>, _ appName: UnsafePointer<CChar>,
                                 _ defaultApp: UnsafePointer<CChar>) -> Int32 {
     let settings = LauncherSettings(game: game(id, title, appEnv, appName, defaultApp))
-    if !settings.showAtStart && settings.gameFound && !NSEvent.modifierFlags.contains(.option) {
+    if !settings.showAtStart && settings.gameFound && !NSEvent.modifierFlags.contains(.option)
+        && ProcessInfo.processInfo.environment["SCIMITAR_LAUNCHER_TAB"] == nil {
         settings.apply()
         return 1
     }
@@ -434,6 +546,12 @@ public func scimitarLauncherRun(_ id: UnsafePointer<CChar>, _ title: UnsafePoint
 // void* scimitar_launcher_make(..., on_play): the launcher's view controller
 // (retained: the caller takes it with __bridge_transfer). on_play runs on the
 // main thread once the choices are applied.
+// The launcher turns with the device (the app allows every orientation; the
+// game's own view controller keeps to landscape, shell_ios.mm).
+final class LauncherHostingController: UIHostingController<LauncherView> {
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .all }
+}
+
 @_cdecl("scimitar_launcher_make")
 public func scimitarLauncherMake(_ id: UnsafePointer<CChar>, _ title: UnsafePointer<CChar>,
                                  _ appEnv: UnsafePointer<CChar>, _ appName: UnsafePointer<CChar>,
@@ -445,7 +563,7 @@ public func scimitarLauncherMake(_ id: UnsafePointer<CChar>, _ title: UnsafePoin
         settings.apply()
         onPlay()
     }, onQuit: nil)
-    let controller = UIHostingController(rootView: view)
+    let controller = LauncherHostingController(rootView: view)
     return Unmanaged.passRetained(controller).toOpaque()
 }
 

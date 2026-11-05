@@ -30,6 +30,7 @@ struct GameFunctions {
 };
 const GameFunctions& game_functions();
 
+constexpr uint16_t kKeyF4 = 118;   // the graphics menu (graphics_menu.h; it takes the arrow keys while open)
 constexpr uint16_t kKeyF6 = 97;    // the statistics overlay (not passed to the game)
 constexpr uint16_t kKeyF13 = 105;  // Metal: dump the next frame (platform/src/metal/dump.mm)
 

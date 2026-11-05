@@ -49,6 +49,7 @@
 #include <pthread.h>
 
 #include "game.h"
+#include "graphics_menu.h"
 #include "shell_common.h"
 #ifdef SCIMITAR_LAUNCHER
 #include "launcher/launcher.h"
@@ -176,6 +177,7 @@ void pump(Context& c) {
     static bool stats_at_start = std::getenv("SCIMITAR_STATS") != nullptr;
     if (stats_at_start) stats_at_start = false, toggle_stats();
     update_overlays();
+    graphics_menu::enforce(c);  // the launcher's Graphics choices (no F4 menu here)
     track_activation(c);
     pump_input(c);
     // As on the Mac, wait up to 2 ms for the first event instead of spinning
@@ -274,8 +276,9 @@ void shell::toggle_stats() {
 + (Class)layerClass { return CAMetalLayer.class; }
 @end
 
-// Full screen, landscape, no status bar or home indicator; takes the hardware
-// keyboard and locks the pointer. A tap in the top left corner (88 points
+// Full screen, landscape (the app allows every orientation, for the
+// launcher), no status bar or home indicator; takes the hardware keyboard and
+// locks the pointer. A tap in the top left corner (88 points
 // square, of the screen, not of the letterboxed picture) shows or hides the
 // statistics overlay, as F6 does. Other touches are the mouse on the UI: one
 // finger at a time places the menus' cursor and holds the left button.
@@ -426,7 +429,14 @@ static void watch_mouse(GCMouse* m) {
         const std::string documents = std::string(std::getenv("HOME")) + "/Documents/" + game::kInfo.app_name;
         UIViewController* launcher = (__bridge_transfer UIViewController*)scimitar_launcher_make(
             game::kInfo.id, game::kInfo.title, game::kInfo.app_env, game::kInfo.app_name, documents.c_str(), [] {
-                [g.window.rootViewController dismissViewControllerAnimated:YES completion:nil];
+                // Back to landscape for the game (the launcher turns with the device).
+                UIViewController* root = g.window.rootViewController;
+                [root dismissViewControllerAnimated:YES completion:^{
+                    [root setNeedsUpdateOfSupportedInterfaceOrientations];
+                    UIWindowSceneGeometryPreferencesIOS* landscape = [[UIWindowSceneGeometryPreferencesIOS alloc]
+                        initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
+                    [g.window.windowScene requestGeometryUpdateWithPreferences:landscape errorHandler:nil];
+                }];
                 start_game();
             });
         launcher.modalPresentationStyle = UIModalPresentationFullScreen;

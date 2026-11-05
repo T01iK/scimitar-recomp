@@ -32,6 +32,13 @@ always, unless the run is scripted (`SCIMITAR_KEYS`, `SCIMITAR_PAD`,
 window at start" can turn it off; holding Option while the app opens brings
 it back.
 
+On the Mac the settings are in four tabs (General, Graphics, Language and
+controls, Advanced; a segmented control, since SwiftUI's TabView puts its tabs
+in the window's toolbar, where they collapse behind an overflow button);
+`SCIMITAR_LAUNCHER_TAB=graphics` (or `general`, `language`, `advanced`) opens
+on that tab and shows the window even when "Show this window at start" is off,
+for screenshots. iOS shows them in one scrolling form.
+
 Each choice becomes one of the port's switches, set in the process's
 environment before the game starts:
 
@@ -47,6 +54,12 @@ environment before the game starts:
 | Voices (those installed: `sounddata/Mac/sounds_<code>.pck`) | `SCIMITAR_VOICE_LANGUAGE=<code>` |
 | Button prompts in the HUD and the memories' start screens, and Brotherhood's menus: follow the controller, keyboard, Xbox, PlayStation (also with the keyboard) | `SCIMITAR_BUTTON_PROMPTS=keyboard`, `xbox`, `playstation` |
 | Game options | `SCIMITAR_GAME_OPTIONS="/a /b:c"` (added to the command line) |
+| Graphics: anisotropic filtering | `SCIMITAR_ANISO=2`, `4`, `8`, `16` |
+| Graphics: draw distance (Brotherhood's LOD multiplier, 0.5 to 2.0 in its options; AC2's LOD scale, 1.0) | `SCIMITAR_DRAW_DISTANCE=<x>` |
+| Graphics: character detail (Brotherhood: 1.0 to 1.6, higher is better; AC2: 1.6 to 1.0, lower is better) | `SCIMITAR_CHARACTER_DETAIL=<x>` |
+| Graphics: environment distances | `SCIMITAR_ENV_DISTANCES=<near>/<far>` |
+| Graphics: shadow distances | `SCIMITAR_SHADOW_DISTANCES=<near>/<far>` |
+| Graphics: shadow map size | `SCIMITAR_SHADOW_MAP=512` to `4096` |
 
 The menus' button art: Brotherhood draws a legend's or help text's button
 tags (`LocalizationManager::ReplaceTag`) by the selected pad's type
@@ -65,6 +78,18 @@ of the same executable, with the choices in its environment and
 `SCIMITAR_NO_LAUNCHER=1`): started in the process that had shown the
 launcher's window, the game's full-screen window stayed black until the
 application was activated again.
+
+The Graphics section offers, for each of those settings, "Game setting"
+(no switch: the game's graphics options decide) or the values of the F4
+graphics menu (`games/common/graphics_menu.cpp`), which go past the options'
+highest. A switch's value is kept in effect over the game's options for the
+whole run: the menu puts it back at every event pump when the game applies its
+own (at start, from its options menu). F4 while playing shows them and changes
+them live; a change there is kept the same way until the game quits, and is not
+saved. On iOS there is no F4 menu: the shell keeps the launcher's choices
+in effect the same way (`graphics_menu::enforce` at every pump). The menu is
+host code that finds the game's options by symbol, so it needs no new
+translation of the game.
 
 The Text and Voices lists are read once for each game location (not at each
 redraw); a choice the chosen copy lacks is not applied.

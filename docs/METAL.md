@@ -207,7 +207,12 @@ a draw it resolves only what changed:
   reference, blend colour.
 - **Samplers**, keyed by the texture's parameters: wrap, filter, mip filter,
   anisotropy, LOD clamp, compare mode and function. Built and cached when the
-  parameters change.
+  parameters change. The games never ask for anisotropic filtering (their
+  `OGLState` starts at 1 and no option raises it); `set_forced_anisotropy`
+  (`SCIMITAR_ANISO=2..16` at start, the F4 menu and the launcher's Graphics
+  section) raises the linearly filtered, mipmapped textures' to at least that,
+  dropping the textures' cached samplers when it changes. `SCIMITAR_ANISO_FROM=F`
+  applies it from frame F on, for comparisons within one run.
 - **Fixed state for programs**: alpha reference and per-unit LOD bias go into
   `arb_fixed`. The engine sends LOD bias 0 every time, but it is honoured anyway.
 

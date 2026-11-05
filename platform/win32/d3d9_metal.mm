@@ -26,9 +26,11 @@
 // SCIMITAR_SCREENSHOT_FROM on, at most SCIMITAR_SCREENSHOT_COUNT of them.
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <array>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <functional>
 #include <chrono>
@@ -1009,6 +1011,13 @@ id<MTLSamplerState> sampler_of(Renderer* r, const uint32_t* ss) {
     sd.mipFilter = ss[7] == 0 ? MTLSamplerMipFilterNotMipmapped : ss[7] == 1 ? MTLSamplerMipFilterNearest
                                                                              : MTLSamplerMipFilterLinear;
     if ((ss[5] == 3 || ss[6] == 3) && ss[10] > 1) sd.maxAnisotropy = std::min<uint32_t>(ss[10], 16);
+    // SCIMITAR_ANISO=N (2..16): at least N-times anisotropic filtering for the
+    // linearly filtered, mipmapped textures.
+    static const uint32_t forced_aniso = [] {
+        const char* v = std::getenv("SCIMITAR_ANISO");
+        return v ? (uint32_t)std::clamp(std::strtol(v, nullptr, 10), 1L, 16L) : 1u;
+    }();
+    if (forced_aniso > 1 && ss[6] >= 2 && ss[7] != 0 && sd.maxAnisotropy < forced_aniso) sd.maxAnisotropy = forced_aniso;
     sd.lodMinClamp = (float)ss[9];  // D3DSAMP_MAXMIPLEVEL: the largest level used
     sd.borderColor = ss[4] >> 24 ? MTLSamplerBorderColorOpaqueWhite : MTLSamplerBorderColorTransparentBlack;
     if (ss[4] && (ss[4] & 0xffffff) == 0 && (ss[4] >> 24)) sd.borderColor = MTLSamplerBorderColorOpaqueBlack;

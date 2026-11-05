@@ -82,7 +82,8 @@ add_custom_command(
 execute_process(COMMAND xcrun --sdk ${AC2_SWIFT_SDK} --show-sdk-path OUTPUT_VARIABLE AC2_SWIFT_SDK_PATH
                 OUTPUT_STRIP_TRAILING_WHITESPACE)
 
-add_executable(ac2 MACOSX_BUNDLE ${AC2_LAUNCHER_OBJECT} games/common/main.cpp games/common/overrides.cpp games/common/intro.cpp games/ac2/game.cpp
+add_executable(ac2 MACOSX_BUNDLE ${AC2_LAUNCHER_OBJECT} games/common/main.cpp games/common/overrides.cpp games/common/intro.cpp
+               games/common/graphics_menu.cpp games/ac2/game.cpp
                games/ac2/native_math.cpp games/ac2/view.cpp games/ac2/hud.cpp games/common/hud.cpp games/ac2/language.cpp
                games/ac2/pc_data.cpp
                games/common/shell_ios.mm games/common/shell_common.mm)

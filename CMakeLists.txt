@@ -400,7 +400,8 @@ function(scimitar_add_game id binary)
     set_source_files_properties(${gen} PROPERTIES COMPILE_OPTIONS "${opt}")
 
     set(objc games/common/shell.mm games/common/shell_common.mm)
-    add_executable(${id} games/common/main.cpp games/common/overrides.cpp games/common/intro.cpp ${objc} ${G_SOURCES})
+    add_executable(${id} games/common/main.cpp games/common/overrides.cpp games/common/intro.cpp
+                       games/common/graphics_menu.cpp ${objc} ${G_SOURCES})
     target_include_directories(${id} PRIVATE games/common)
     set_source_files_properties(${objc} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     # The game's .app (the binary's), where the launcher looks first.

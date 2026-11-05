@@ -983,7 +983,14 @@ void Backend::tex_parameter(GLenum target, GLenum pname, float v) {
     case GL_TEXTURE_MAX_LEVEL: t->max_level = (int)v; break;
     case GL_TEXTURE_MIN_LOD: t->min_lod = v; break;
     case GL_TEXTURE_MAX_LOD: t->max_lod = v; break;
-    case GL_TEXTURE_MAX_ANISOTROPY_EXT: t->max_aniso = v; break;
+    case GL_TEXTURE_MAX_ANISOTROPY_EXT:
+        t->max_aniso = v;
+        if (v > 1) {
+            static bool told;
+            if (!told) std::fprintf(stderr, "metal: the game asks for %gx anisotropic filtering\n", (double)v);
+            told = true;
+        }
+        break;
     case GL_TEXTURE_COMPARE_MODE: t->compare_mode = e; break;
     case GL_TEXTURE_COMPARE_FUNC: t->compare_func = e; break;
     case GL_DEPTH_TEXTURE_MODE: case GL_GENERATE_MIPMAP: break;
@@ -993,7 +1000,17 @@ void Backend::tex_parameter(GLenum target, GLenum pname, float v) {
 }
 
 id<MTLSamplerState> Backend::sampler_for(Texture& t, bool shadow) {
+    // forced_aniso (SCIMITAR_ANISO=N at start, then the F4 menu): at least
+    // N-times anisotropic filtering for the linearly filtered, mipmapped
+    // textures (the games ask for none: their OGLState starts at 1 and no option
+    // raises it). SCIMITAR_ANISO_FROM=F (for comparisons) applies it from frame F on.
+    static const uint64_t forced_from = [] {
+        const char* v = std::getenv("SCIMITAR_ANISO_FROM");
+        return v ? std::strtoull(v, nullptr, 10) : 0ull;
+    }();
+    const long forced_aniso = frame_ >= forced_from ? forced_aniso_level() : 1;
     __strong id<MTLSamplerState>& cached = shadow ? t.shadow_sampler : t.sampler;
+    if (t.sampler_forced_aniso != forced_aniso) t.sampler = nil, t.shadow_sampler = nil, t.sampler_forced_aniso = forced_aniso;
     if (cached) return cached;
     const bool mip = t.levels > 1;
     uint32_t minf = 0, mipf = 0;  // min: 0 nearest 1 linear; mip: 0 none 1 nearest 2 linear
@@ -1007,7 +1024,9 @@ id<MTLSamplerState> Backend::sampler_for(Texture& t, bool shadow) {
     }
     if (!mip) mipf = 0;
     const uint32_t mag = t.mag_filter == GL_NEAREST ? 0 : 1;
-    const uint32_t aniso = (uint32_t)std::clamp(std::lround(t.max_aniso), 1L, 16L);
+    long wanted = std::lround(t.max_aniso);
+    if (minf == 1 && mipf != 0 && !shadow) wanted = std::max(wanted, forced_aniso);
+    const uint32_t aniso = (uint32_t)std::clamp(wanted, 1L, 16L);
     const uint32_t lo = (uint32_t)std::clamp(t.base_level, 0, 31), hi = (uint32_t)std::clamp(t.max_level, 0, 31);
     const uint32_t k[9] = {minf, mipf, mag, t.wrap_s, t.wrap_t, t.wrap_r, aniso, lo | hi << 8,
                            shadow ? t.compare_func : 0};

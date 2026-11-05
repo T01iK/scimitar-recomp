@@ -29,7 +29,11 @@ activation (`MacSetApplicationActive`), mouse capture while active
 (`SCIMITAR_NO_MOUSE_CAPTURE=1` turns it off), presenting, and the F6 statistics
 overlay (frame rate and frame time, process CPU with 100% = one core, memory
 footprint and resident size, guest heap in use, peak and maximum;
-`SCIMITAR_STATS=1` starts with it shown), and game pads: the first controller the
+`SCIMITAR_STATS=1` starts with it shown), the F4 graphics menu
+(`games/common/graphics_menu.cpp`: anisotropic filtering, draw distance,
+character detail, environment and shadow distances, shadow map size, changed
+live with the arrow keys; the launcher's Graphics section sets them from the
+start; `SCIMITAR_MENU_KEYS` drives it in unattended runs), and game pads: the first controller the
 GameController framework offers as an extended gamepad (Xbox, PlayStation, MFi...)
 drives the virtual HID pad in `platform/src/iokit.cpp`, polled once per frame. It also
 carries the switches for unattended runs (`SCIMITAR_KEYS`, `SCIMITAR_PAD`,

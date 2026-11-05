@@ -53,6 +53,7 @@
 #include <sys/resource.h>
 
 #include "game.h"
+#include "graphics_menu.h"
 #include "shell_common.h"
 #include "scimitar/guest_heap.h"
 #include "scimitar/metal_gl.h"
@@ -104,6 +105,7 @@ struct Shell {
     NSView* view = nil;  // the GL view, a subview of the window's content view
     NSOpenGLContext* gl = nil;
     NSTextField* stats = nil;  // the F6 overlay, above the GL view
+    NSTextField* menu = nil;   // the F4 graphics menu, above the GL view
     NSTextField* notice = nil;  // a short message (frame dumps), bottom left
     std::chrono::steady_clock::time_point notice_until;
     // Mode switch: set by the render thread, applied to the window by the main thread.
@@ -174,6 +176,80 @@ void update_stats(bool force = false) {
     g.stats.stringValue = [NSString stringWithUTF8String:text.c_str()];
     [g.stats sizeToFit];
     place_stats();
+}
+
+// ---- the F4 graphics menu (graphics_menu.cpp) ----
+
+// Top right of the game picture.
+void place_menu() {
+    if (!g.menu || !g.view) return;
+    const NSRect v = g.view.frame;
+    const NSSize s = g.menu.frame.size;
+    [g.menu setFrameOrigin:NSMakePoint(v.origin.x + v.size.width - s.width - 8, v.origin.y + v.size.height - s.height - 8)];
+}
+
+void update_menu() {
+    if (!g.menu || g.menu.hidden) return;
+    g.menu.stringValue = [NSString stringWithUTF8String:graphics_menu::text().c_str()];
+    [g.menu sizeToFit];
+    place_menu();
+}
+
+bool menu_open() { return g.menu && !g.menu.hidden; }
+
+void toggle_menu(Context& c) {
+    if (!g.window) return;
+    if (!g.menu) {
+        g.menu = [NSTextField labelWithString:@""];
+        g.menu.font = [NSFont monospacedSystemFontOfSize:13 weight:NSFontWeightMedium];
+        g.menu.textColor = NSColor.whiteColor;
+        g.menu.drawsBackground = YES;
+        g.menu.backgroundColor = [NSColor colorWithWhite:0 alpha:0.7];
+        g.menu.usesSingleLineMode = NO;
+        g.menu.maximumNumberOfLines = 0;
+        g.menu.hidden = YES;
+        [g.window.contentView addSubview:g.menu positioned:NSWindowAbove relativeTo:g.view];
+    }
+    g.menu.hidden = !g.menu.hidden;
+    if (!g.menu.hidden) graphics_menu::refresh(c);
+    update_menu();
+}
+
+// The arrow keys while the menu is open.
+bool menu_key(Context& c, uint16_t key) {
+    graphics_menu::Key k;
+    switch (key) {
+    case 126: k = graphics_menu::Key::Up; break;
+    case 125: k = graphics_menu::Key::Down; break;
+    case 123: k = graphics_menu::Key::Left; break;
+    case 124: k = graphics_menu::Key::Right; break;
+    default: return false;
+    }
+    graphics_menu::key(c, k);
+    update_menu();
+    return true;
+}
+
+
+// SCIMITAR_MENU_KEYS="FRAME:KEYS;FRAME:KEYS..." (unattended runs): at each
+// frame, the keys to the menu: M opens or closes it, U D L R are the arrows,
+// P logs the game's current values.
+void scripted_menu_keys(Context& c) {
+    static const char* script = std::getenv("SCIMITAR_MENU_KEYS");
+    static const char* at = script;
+    while (at && *at) {
+        char* end = nullptr;
+        const unsigned long long frame = std::strtoull(at, &end, 10);
+        if (end == at || *end != ':' || g_frames.load() < frame) return;
+        for (at = end + 1; *at && *at != ';'; at++) {
+            static const char keys[] = "UDLR";
+            static const uint16_t codes[] = {126, 125, 123, 124};
+            if (*at == 'M') toggle_menu(c);
+            else if (*at == 'P') graphics_menu::refresh(c), game::log("%s\n", graphics_menu::text().c_str());
+            else if (const char* k = std::strchr(keys, *at)) menu_key(c, codes[k - keys]);
+        }
+        if (*at == ';') at++;
+    }
 }
 
 }  // namespace
@@ -271,6 +347,8 @@ void pump(Context& c) {
     if (stats_at_start && g.window) stats_at_start = false, toggle_stats();
     update_stats();
     update_notice();
+    graphics_menu::enforce(c);
+    scripted_menu_keys(c);
     track_activation(c);
     pump_input(c);
     @autoreleasepool {
@@ -301,6 +379,15 @@ void pump(Context& c) {
                     to_app = false;
                     break;
                 }
+                if (e.keyCode == kKeyF4) {
+                    if (!e.ARepeat) toggle_menu(c);
+                    to_app = false;
+                    break;
+                }
+                if (menu_open() && (e.keyCode == 53 ? (toggle_menu(c), true) : menu_key(c, e.keyCode))) {
+                    to_app = false;  // Escape closes it
+                    break;
+                }
                 if (e.keyCode == kKeyF13 && g_metal) {
                     if (!e.ARepeat) request_frame_dump();
                     to_app = false;
@@ -312,7 +399,7 @@ void pump(Context& c) {
                 break;
             case NSEventTypeKeyUp:
                 if (e.modifierFlags & NSEventModifierFlagCommand) break;
-                if (e.keyCode == kKeyF6 || (e.keyCode == kKeyF13 && g_metal)) {
+                if (e.keyCode == kKeyF6 || e.keyCode == kKeyF4 || (e.keyCode == kKeyF13 && g_metal)) {
                     to_app = false;
                     break;
                 }
@@ -369,6 +456,7 @@ void scimitar_layout_gl_view() {
     const double vw = std::floor(g.aspect_w * scale), vh = std::floor(g.aspect_h * scale);
     g.view.frame = NSMakeRect(std::floor((s.width - vw) / 2), std::floor((s.height - vh) / 2), vw, vh);
     place_stats();
+    place_menu();
     if (g_metal) {
         const NSSize px = [g.view convertSizeToBacking:g.view.bounds.size];
         scimitar::metal::set_drawable_size((int)px.width, (int)px.height);

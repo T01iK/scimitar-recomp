@@ -7,9 +7,11 @@
 
 #include "gl_enums.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <map>
 #include <memory>
@@ -120,6 +122,7 @@ struct Texture {
     float max_aniso = 1, min_lod = -1000, max_lod = 1000;
     GLenum compare_mode = GL_NONE, compare_func = GL_LEQUAL;
     id<MTLSamplerState> sampler = nil, shadow_sampler = nil;
+    long sampler_forced_aniso = 1;  // the forced anisotropy when the samplers were made
     uint64_t last_use = 0;
 };
 
@@ -350,6 +353,13 @@ public:
     bool read_default(int* w, int* h, std::vector<uint8_t>* rgb);
     std::atomic<int> drawable_w{0}, drawable_h{0};
     std::atomic<bool> vsync{true};
+    // Anisotropic filtering forced on the linearly filtered, mipmapped textures
+    // (1: none; set_forced_anisotropy, SCIMITAR_ANISO at start).
+    std::atomic<int> forced_aniso{[] {
+        const char* v = std::getenv("SCIMITAR_ANISO");
+        return v ? (int)std::clamp(std::strtol(v, nullptr, 10), 1L, 16L) : 1;
+    }()};
+    long forced_aniso_level() const { return forced_aniso.load(std::memory_order_relaxed); }
     int shift_x = 0, shift_y = 0;  // set_draw_shift: GL's x, and y counted up from the bottom
 
     // Frame dumps (F13, dump.mm): the next frame's passes as images, its draws as text.

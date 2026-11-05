@@ -38,6 +38,10 @@ void trace_frame();
 // y down), viewport and scissor alike; (0, 0) stops. For the UI: one movie of
 // the HUD placed at another edge of the screen (games/ac2/hud.cpp).
 void set_draw_shift(int dx, int dy);
+// Anisotropic filtering forced on the linearly filtered, mipmapped textures,
+// from the next draw on: 1 (none) to 16. SCIMITAR_ANISO=N sets it at start.
+void set_forced_anisotropy(int level);
+int forced_anisotropy();
 // Total time spent compiling MSL and building pipelines so far (ms).
 double compile_ms();
 
