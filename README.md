@@ -39,6 +39,23 @@ compares our copies with Steam's and covers the bundled Ubisoft apps.
 | `tests/forge/` | forge readers on the real archive (needs the game locally) |
 | `tools/` | helper scripts (fixture extraction) |
 
+## Getting the games
+
+You need the Mac versions, owned on Steam:
+
+- **Brotherhood**: install it with the Mac Steam client as usual. Steam's copy is
+  exactly the build the port uses.
+- **AC2**: the port needs version 1.0.1, but a normal Steam install today brings the
+  older 1.0.0 executable, which the port cannot run. With the game owned, open the
+  Steam console (`steam://open/console` in a browser) and enter
+  `download_depot 33230 33362 5654928643791563232`. Steam downloads the whole 1.0.1
+  app (about 7.5 GB) and prints the folder it wrote to, which holds
+  `Assassin's Creed 2.app`. Move that app wherever you like and choose it in the
+  launcher (or pass it as below). The launcher also looks in Steam's library, where
+  it would find the 1.0.0 install, so choose the downloaded app.
+
+[docs/MAC_RELEASES.md](docs/MAC_RELEASES.md) has the details.
+
 ## Build
 
 ```bash

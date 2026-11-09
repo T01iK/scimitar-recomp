@@ -147,7 +147,10 @@ redraw); a choice the chosen copy lacks is not applied.
 
 Where the game is looked for when none was chosen: the environment, where the
 build found it, `/Applications`, `~/Applications`, and Steam's library
-(`~/Library/Application Support/Steam/steamapps/common/*/`).
+(`~/Library/Application Support/Steam/steamapps/common/*/`). For AC2, Steam's
+library holds the 1.0.0 executable the port cannot run; the 1.0.1 app comes from
+the Steam console ([docs/MAC_RELEASES.md](../../../docs/MAC_RELEASES.md)) and has to be
+chosen.
 
 The resolution (including the display's native one) stays in the game's own
 options.
