@@ -9,8 +9,13 @@ Status (2026-10-27): milestones 1 and 2 are done, and Florence already renders.
 - Unoptimized, it benchmarks at 60-61 fps in Florence against GL's 51
   (see Milestones).
 
-The GL path (`platform/src/opengl.cpp`) stays the default until the Metal path
-has been checked further (milestone 3).
+Status now: the backend is the renderer of the launcher apps on the Mac and the only
+one on iOS, for AC2 and Brotherhood, with the shader precompile and cache (below).
+The plain executables still default to the GL path (`platform/src/opengl.cpp`) unless
+`SCIMITAR_RENDERER=metal`. The Windows ports draw through their own Direct3D 9 layer
+on Metal (`platform/win32/d3d9_metal.mm`: D3D9 bytecode → ARB
+(`platform/src/d3d9_arb.cpp`) → MSL, with its own render thread), which does not use
+this shader cache.
 
 ## Why
 
@@ -85,13 +90,15 @@ guest GL call ─▶ platform/src/opengl.cpp shim ─▶ GL driver            (d
     simple state setters.
   - `platform/src/metal/backend.{h,mm}`: memory, objects, passes, pipelines,
     draws, queries and presentation.
-  - The shell (`games/common/shell.mm`) picks the presentation path from the same
-    switch (see Presentation).
+  - The shell (`games/common/shell.mm` on the Mac, GL or Metal; `shell_ios.mm` on
+    iOS, Metal only) picks the presentation path from the same switch (see
+    Presentation).
 - **Threading**: guest GL calls come from whichever thread holds the context:
   the main thread at startup, then the render thread. The backend has no
   locks on its hot path. It asserts that calls stay serialized, as GL's one
   context guarantees.
-- **One command buffer per frame**, committed at present. Encoding happens on
+- **One or more command buffers per frame**: early commits at pass boundaries
+  (Submission, below), the last at present. Encoding happens on
   the calling thread at first, which is the simplest design. If the render
   thread becomes the limit, a later step moves encoding to a worker thread fed
   by a command ring (see Performance).
@@ -175,12 +182,8 @@ So:
    compile (`newLibraryWithSource:completionHandler:`), keyed by a hash of the
    MSL. Programs differing only in comments share it.
 2. Pipelines are built on first use and cached in memory, keyed as below.
-3. Built pipelines are kept in an `MTLBinaryArchive` under
-   `~/Library/Caches/scimitar-ac2/`. A later run (or later load of the same area)
-   gets them without compiling, and the archive can be warmed at level load from
-   the programs being loaded.
-4. If a pipeline is not ready at its first draw, the draw waits for it. This
-   is the GL driver's behaviour, and the archive makes it rare.
+3. Built pipelines are kept on disk and compiled ahead of play: see "Shader
+   precompile and cache" (`~/Library/Caches/scimitar-recomp/<game>/shaders`).
 
 ## State → cached Metal objects
 
@@ -427,8 +430,8 @@ Guest memory is host memory, and Metal can wrap host memory:
 
 ## Submission, pacing and memory
 
-- One command buffer per frame, committed at `MacUpdateOpenGL` after the
-  present pass.
+- The frame's last command buffer is committed at `MacUpdateOpenGL` after the
+  present pass (earlier ones at pass boundaries, below).
 - At most 2 frames in flight, with a semaphore signalled by the completion
   handler.
 - Per-frame rings (constants, client arrays, upload staging) grow on demand and
@@ -455,7 +458,7 @@ Guest memory is host memory, and Metal can wrap host memory:
 
 ## Presentation (the shell's side)
 
-`games/common/shell.mm` today owns an `NSOpenGLContext`. With Metal:
+`games/common/shell.mm` owns an `NSOpenGLContext` on the GL path. With Metal:
 
 - `MacInitializeOpenGL` makes the view layer-backed with a `CAMetalLayer`
   (BGRA8, `framebufferOnly`, `maximumDrawableCount` 3) and creates the device
@@ -514,7 +517,7 @@ lock-free ring, and a worker thread replays them into the encoder.
      translations compile, and all of them also build as render pipelines
      (`--pipelines`, 38.5 s).
 2. **Title screen on Metal** (done). Everything in this document is in place,
-   except the pipeline archive and the encoding thread.
+   except the encoding thread.
    - Title screen: it goes through the same sequence as on GL (gray loading
      clear, white fade-in, the logo assembling), and the settled screen
      matches.
@@ -551,9 +554,8 @@ lock-free ring, and a worker thread replays them into the encoder.
      - move encoding to a worker thread (see Performance);
      - set only the state that changed, using dirty bits instead of per-draw
        pipeline keys;
-     - keep render targets private;
-     - add the pipeline archive.
-   - Make Metal the default once it is correct and faster everywhere.
+     - keep colour render targets private (depth and stencil already are).
+   - Metal is the apps' default; the plain executables still start on GL.
    - `SCIMITAR_VSYNC=0` keeps the layer from waiting for the display. The game
      turns vsync off itself, so it makes no difference in the benchmark.
 
@@ -580,24 +582,8 @@ Metal's GPU frame capture (`MTLCaptureManager`) then shows each pass and draw.
 
 ## Backlog
 
-- **Stutter in play** (reported 2026-10-27). The likely cause is compiling
-  shaders and pipelines on first use, on the render thread:
-  - a shader library costs tens of ms cold, a pipeline about 30 ms;
-  - a long Florence session builds 300+ pipelines.
-
-  Steps:
-  1. Confirm it: with `SCIMITAR_TRACE_GL`, log every frame over ~25 ms with
-     what happened in it (libraries and pipelines built and their time, query
-     waits, texture renames).
-  2. Then fix it:
-     - compile each program's library in the background at
-       `glProgramStringARB` (`newLibraryWithSource:completionHandler:`);
-     - keep built pipelines in an `MTLBinaryArchive` under
-       `~/Library/Caches/scimitar-ac2/`;
-     - warm likely variants (alpha test on and off) while a level loads.
-
-  Other suspects to rule out with the same log: `GL_QUERY_RESULT` waits on
-  an unfinished frame, and the engine's own streaming (compare with GL).
+- **Stutter in play** (reported 2026-10-27): shader and pipeline compiles on first
+  use. Resolved: see "Shader precompile and cache".
 - **Render-thread game code**: native replacements of the hot math
   (`games/ac2/native_math.cpp`) took Florence on Metal from about 60.5 to
   65.4-67.4 fps. GL barely changes (51 to 53), because its driver thread is its
@@ -606,7 +592,7 @@ Metal's GPU frame capture (`MTLCaptureManager`) then shows each pass and draw.
   The game code is still ~51% of the render thread. Its next hot spots are
   bigger engine functions (in profile samples):
   - `SkinnedPrimitive::Setup` (93), 2.5 KB of engine logic;
-  - `update_shader_constants` (60);
+  - `update_shader_constants` (60), now native (`games/*/native_gfx.cpp`);
   - `ColorBalance::FillVolumeTexture` (57), which refills the 16³ grading LUT
     every frame;
   - `LODSelectorInstance::AddHWGraphicObjectInstances` (42).

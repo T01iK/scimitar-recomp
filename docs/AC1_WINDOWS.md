@@ -114,21 +114,22 @@ names), exports, the TLS directory and the RTTI vtables; `discover_functions`
 
 ## The pieces and what they cost
 
-Estimates for one developer, as in [PLAN.md](PLAN.md): guesses, not measurements.
+Estimates for one developer made before the work (2026-10-28), as in [PLAN.md](PLAN.md):
+guesses, not measurements. Every piece below has since been done (see Status).
 
 | Piece | Status | Estimate |
 |---|---|---|
 | PE front end, function discovery, coverage | done | — |
 | Translator: `fs`, x87 compares and functions, flags instructions, MMX/SSE2 words, MSVC jump tables | done (decoding; most of it not yet compared against Unicorn) | difftest coverage of the new instructions: 2–3 days |
-| Whole image compiling | next | 1–2 days (disk: the C++ is about 1 GB, so it is generated and compiled in parts) |
-| Windows runtime: a TEB per thread (SEH chain at `fs:[0]`, TLS array at `fs:[0x2c]`), static TLS, stdcall shims, COM objects as guest vtables of host functions, `RaiseException`/C++ `throw` fatal at first | | 3–5 days |
-| KERNEL32 (157), USER32 (32), ADVAPI32, SHELL32, ole32, WININET, iphlpapi: CRT startup, files, threads and sync objects, heaps, INI files, registry answers, one window from the Cocoa shell (`games/common`) | | 2–3 weeks |
-| Direct3D 9 → Metal: `IDirect3D9`, `IDirect3DDevice9` (~120 methods), textures, surfaces, vertex and index buffers, declarations, queries, D3D9 shader bytecode → MSL (the PC data session's D3D9 → ARB translator, commit bf26934, plus the ARB → MSL one, or a direct D3D9 → MSL path), `D3DXGetShaderConstantTable` | | 6–10 weeks: the largest piece |
-| DirectInput 8 (keyboard, mouse) and XInput 1.3 (the virtual pad) | | 1 week |
-| DirectSound 8 (+ 3D buffers, listener; EAX can report itself absent) under DARE | | 2 weeks |
-| Bink (14 stdcall functions over the FFmpeg `platform/src/bink.cpp`) | | 2 days |
-| Winsock (30): fail as unavailable; Uplay: nothing | | 1 day |
-| Saves: plain files (`SHGetSpecialFolderPathA`, CRT file I/O) | | with KERNEL32 |
+| Whole image compiling | done | 1–2 days (disk: the C++ is about 1 GB, so it is generated and compiled in parts) |
+| Windows runtime: a TEB per thread (SEH chain at `fs:[0]`, TLS array at `fs:[0x2c]`), static TLS, stdcall shims, COM objects as guest vtables of host functions, `RaiseException`/C++ `throw` fatal at first | done | 3–5 days |
+| KERNEL32 (157), USER32 (32), ADVAPI32, SHELL32, ole32, WININET, iphlpapi: CRT startup, files, threads and sync objects, heaps, INI files, registry answers, one window from the Cocoa shell (`games/common`) | done | 2–3 weeks |
+| Direct3D 9 → Metal: `IDirect3D9`, `IDirect3DDevice9` (~120 methods), textures, surfaces, vertex and index buffers, declarations, queries, D3D9 shader bytecode → MSL (the PC data session's D3D9 → ARB translator, commit bf26934, plus the ARB → MSL one, or a direct D3D9 → MSL path), `D3DXGetShaderConstantTable` | done | 6–10 weeks: the largest piece |
+| DirectInput 8 (keyboard, mouse) and XInput 1.3 (the virtual pad) | done | 1 week |
+| DirectSound 8 (+ 3D buffers, listener; EAX can report itself absent) under DARE | done | 2 weeks |
+| Bink (14 stdcall functions over the FFmpeg `platform/src/bink.cpp`) | done | 2 days |
+| Winsock (30): fail as unavailable; Uplay: nothing | done | 1 day |
+| Saves: plain files (`SHGetSpecialFolderPathA`, CRT file I/O) | done | with KERNEL32 |
 
 Reused: the translator and runtime, the guest heap, threads model, the Metal backend's
 device, pipelines and presentation, Bink through FFmpeg, the virtual pad, the Cocoa
@@ -138,8 +139,8 @@ shell, and the engine knowledge (forge format, LZO).
 
 The AC2 Mac executable keeps its symbols, and the two games share the Scimitar
 engine, so AC1's functions can borrow AC2's names where the code survived the two
-years between them. Matched 2026-10-28 (scripts and the result outside the
-repository, in `rea-evidence/ac1-names/`; the names come from Ubisoft's binary):
+years between them. Matched 2026-10-28 (scripts and the result are kept outside the
+repository: the names come from Ubisoft's binary):
 
 - **Anchors:** 1,114 classes have a vtable under the same name in both (AC1's RTTI,
   AC2's `__ZTV` symbols). Slot k pairs with slot k, with GCC's two destructor
@@ -160,7 +161,8 @@ repository, in `rea-evidence/ac1-names/`; the names come from Ubisoft's binary):
   about 85,000, stay `f_XXXXXXXX`: most code between the games changed, MSVC and
   GCC inline differently, and only 6,068 strings are shared.
 
-`crash.py` shows the names in backtraces. The translation doesn't use them.
+A script outside the repository shows the names in backtraces. The translation
+doesn't use them.
 
 ## Status
 
@@ -170,7 +172,7 @@ starts that are not code (round constants such as 0x004e0000 decoding to `les`,
 `in`, `aaa`). The Dx10 executable gives 92,417 of 92,428 (before the later
 discovery changes).
 
-**Running** (`build-ac1/ac1`, built with `-DSCIMITAR_FULL_IMAGE=ON
+**Running** (`build/ac1` or `build/AC1.app`, built with `-DSCIMITAR_FULL_IMAGE=ON
 -DSCIMITAR_GAMES=ac1`): the C runtime starts, the engine reads its settings, creates
 its threads (job, sound, loader), opens the forge archives, creates DirectSound
 buffers and DirectInput devices, creates its window on an engine thread
@@ -182,12 +184,12 @@ menu**, and on New Game loads the present-day room and the memory corridor into 
 Animus tutorial: **gameplay with the HUD** (synchronisation bar, controls, the
 "Puppeteering" tutorial panel), the 3D scene drawn with shadow maps (4096x1024),
 a depth pass and the bloom chain, 900-2,000 draws a frame. All of it by the game's
-own D3D9 shaders on Metal. Screenshots are outside the repository
-(`../screenshots/ac1`).
+own D3D9 shaders on Metal.
 
 With New Game it plays the opening in the Abstergo lab (Desmond, Lucy, Vidic), the
 Animus menus and the Animus tutorial (Altaïr, the scholars), all rendered correctly:
-shadow maps, fog, bloom, colour grading, the HUD. At 2560x1440 the 3D runs at about
+shadow maps, fog, bloom, colour grading, the HUD (also after the 2026-11-06
+Direct3D 9 fixes described in [ACR_WINDOWS.md](ACR_WINDOWS.md)). At 2560x1440 the 3D runs at about
 50 fps on this Mac (one frame in flight). The window fits the screen and takes the
 mouse while the game is active; the game reads the keyboard and mouse through
 DirectInput and a game pad through XInput.
@@ -201,7 +203,8 @@ Animus tutorial's crowd) that thread went from 18 to 26 fps:
 - the x87 runtime has bit-exact fast paths for normal operands (2x).
 
 What remains on that thread: the translated game code itself (about half),
-the x87 runtime, Metal's encoding (about 8%). Benchmarks run hidden from a
+the x87 runtime. Metal encoding has since moved to a render thread (the
+crowd scene from 25 to 27 fps), and critical sections got cheaper. Benchmarks run hidden from a
 copied save folder (`HOME=...`) with `SCIMITAR_FPS_LOG=path`; the scripted
 keys follow frame numbers, so compare only runs that took the same path.
 
@@ -225,7 +228,7 @@ What it took at run time, besides the shims:
   table that follows the word table.
 - **Threads**: the window lives on an engine thread while the main thread waits, so
   the guest main thread runs on a host thread of its own and the host main thread
-  runs the run loop AppKit needs (the ACR session's scheme); translated frames need
+  runs the run loop AppKit needs (the scheme `games/acr/main.cpp` uses too); translated frames need
   large host stacks (256 MB for game threads).
 - **Flags across splits**: discovery may start a function inside another (a
   data word that points there); the code before it then runs into it as a tail
@@ -247,17 +250,18 @@ What it took at run time, besides the shims:
   Parts of the generated code are chosen by address, and unchanged parts keep their
   files, so a translator change recompiles only what changed.
 
-The Windows layer (`platform/win32`, shared with the Revelations port):
+The Windows layer (`platform/win32`, shared with the Revelations and Prince of Persia ports):
 `core.cpp` (handles, waits, TEB and static TLS, the import address table),
 KERNEL32 (`kernel32.cpp`, `_sync`, `_file`), USER32 (`user32.mm`, Cocoa), the small
 DLLs (`system.cpp`), COM objects in guest memory (`com.*`), DirectInput (keyboard
-and mouse), DirectSound (buffers whose cursors follow the clock; nothing audible
-yet), Bink (stdcall wrappers over the FFmpeg Bink), Direct3D 9 (`d3d9.mm`: the
+and mouse), DirectSound (buffers mixed into a 48 kHz host output; 3D buffers placed by
+distance and direction), Bink (stdcall wrappers over the FFmpeg Bink), Direct3D 9 (`d3d9.mm`: the
 API, resources, states, the D3DX constant table) and its Metal renderer
 (`d3d9_metal.mm`: D3D9 bytecode -> ARB -> MSL through the existing translators,
 pipelines and depth/stencil states from the render states, guest-memory vertex and
-index buffers read in place, textures uploaded when unlocked, a command buffer per
-frame).
+index buffers read in place, textures uploaded when unlocked; the game thread
+records each frame as commands that a render thread encodes on Metal, one frame in
+flight).
 
 Debugging aids: `SCIMITAR_TRACE_WIN32=1` (shim log), `SCIMITAR_SCREENSHOT=dir`
 (+`SCIMITAR_SCREENSHOT_EVERY`, PPM of the back buffer, at most 1280 wide),
@@ -274,6 +278,15 @@ scripts one, as in the Mac ports. Menus answer the pad.
 
 Sound: DirectSound buffers are mixed (volume and pan, 16- and 8-bit PCM) into a host
 output unit at 48 kHz, which drives their play cursors; with `SCIMITAR_MUTE` a timer
-plays them silently. Not yet heard in a run (the owner's test runs are muted).
+plays them silently. Not yet heard in a run (the author's test runs are muted).
 
-Sound is mixed but 3D positions are not applied; EAX is reported absent.
+3D buffers are attenuated and panned from the listener (velocities and cones are not
+applied); EAX is reported absent.
+
+**Building and running**: AC1 is built with the other ports
+(`-DSCIMITAR_FULL_IMAGE=ON -DSCIMITAR_GAMES=ac1 -DAC1_EXE=/path/to/AssassinsCreed_Dx9.exe`)
+and makes `ac1` and `AC1.app`, which shows the launcher first. `$AC1_EXE` (the .exe
+or its folder) overrides the built-in location. `SCIMITAR_FULL_SCREEN=1` starts in
+full screen; `SCIMITAR_WIN32_CPUS` sets the processor count the game sees (4 by
+default). Profiles and saves go to
+`~/Library/Application Support/scimitar-recomp/ac1`.

@@ -10,31 +10,36 @@ Rough estimates assume one experienced developer; they are guesses, not measurem
    `fixtures/ac2-1.0.1/`), verify byte-identical output against Unicorn running the
    original x86 and against `liblzo2` on `tests/lzo/vectors/`. Then grow to the
    engine's `.forge` reader (first file-system shims) and an SSE math cluster.
-2. **Full translation** of `scimitar_sf`: everything compiles, per-function Unicorn
+2. **Full translation** of `scimitar_sf` (done): everything compiles, per-function Unicorn
    comparisons pass on a large sample, boots into `main()`. This cannot be done
    piecemeal: the direct call closure of `_main` is only 4,600 of 208,730 functions,
    and the rest is reached through vtables (see [Assessment](#assessment-2026-10-27)).
-3. **macOS platform layer → main menu**: libSystem/CoreFoundation/threads/files,
+3. **macOS platform layer → main menu** (done): libSystem/CoreFoundation/threads/files,
    C++ exceptions (fatal on throw at first, see risk check 2), OpenGL passthrough
    (legacy GL on Apple Silicon accepts the game's ARB assembly shaders, see risk
    check 1), native replacements for the game's Cocoa classes, local saves in
    place of Orbit (risk check 6).
-4. **Playable on macOS**: audio, Bink videos, controllers via GameController
+4. **Playable on macOS** (done): audio, Bink videos, controllers via GameController
    (replacing `PadProxyMac`), fix translation bugs.
 5. **Metal renderer**: ~100 GL calls on Metal; ARB assembly → Metal Shading Language
-   (design and status in [METAL.md](METAL.md); the translator is done).
-6. **iOS**: UIKit shell, data delivery, memory limits, extended-virtual-addressing
-   entitlement for the 4 GB guest reservation. Under way: build, shell and status in
-   [games/ac2/ios/README.md](../games/ac2/ios/README.md).
-7. **Brotherhood** (under way, [games/acb/README.md](../games/acb/README.md)):
-   `build/acb` plays from the logo video through Story Mode into the first memory and
-   loads saves, on GL and Metal, with keyboard, mouse and game pad. The port's entry
+   (done: the launcher apps' renderer and the only one on iOS, with a shader
+   precompile and cache; design and status in [METAL.md](METAL.md)).
+6. **iOS** (done for AC2 and Brotherhood on an iPhone 17 and an iPad Air M3): UIKit
+   shell (`games/common/shell_ios.mm`), data delivery, and a compact 2 GB guest that
+   needs no paid-only entitlements; [games/ac2/ios/README.md](../games/ac2/ios/README.md).
+7. **Brotherhood** ([games/acb/README.md](../games/acb/README.md)):
+   `build/acb` plays from the logo video through Story Mode to the arrival in Rome
+   (on the Mac and on the iPhone) and loads saves, on GL and Metal, with keyboard, mouse and game pad. The port's entry
    point, shells and overrides are shared with AC2 (`games/common`, overrides and game
    functions found by symbol); Brotherhood added external relocations, new jump-table
    forms, the Orbit C++ client as imports, VAOs and draw buffers.
 8. **Other Anvil games (Windows builds)**: a PE front end, MSVC support in the
-   translator and a Win32/Direct3D 9 platform layer; AC2 PC first, then Revelations,
-   AC1 and Prince of Persia (2008). Assessment in [ANVIL_FAMILY.md](ANVIL_FAMILY.md).
+   translator and a Win32/Direct3D 9 platform layer. Done for AC1 (the opening and the
+   Animus tutorial), Revelations (menus, videos, Animus Island) and Prince of Persia
+   (2008, to the first canyon): [AC1_WINDOWS.md](AC1_WINDOWS.md),
+   [ACR_WINDOWS.md](ACR_WINDOWS.md), [POP_WINDOWS.md](POP_WINDOWS.md). The AC2 PC
+   executable was not ported: the Mac one runs the PC data ([PC_DATA.md](PC_DATA.md)).
+   Assessment in [ANVIL_FAMILY.md](ANVIL_FAMILY.md).
 
 ## Early risk checks
 1. Does Apple Silicon legacy OpenGL accept `ARB_vertex_program`/`ARB_fragment_program`?
@@ -64,7 +69,7 @@ Rough estimates assume one experienced developer; they are guesses, not measurem
    the primary boundary source. Indirect jumps: ~5,800 are virtual tail calls
    (`leave; jmp ecx`), translated as tail `call_indirect` (done); ~420 are real jump
    tables (`jmp [4*reg + table]`) with their entries in `__TEXT,__const` (~30k words
-   pointing into function bodies). Those still stop in `call_indirect`.
+   pointing into function bodies), since translated as `switch`es (done).
 4. Generated code size and full build time.
    **Acceptable** (AC2, extrapolated from `build/gen/forge_readers.cpp`: 3,519
    instructions → 435 KB C++, 70 KB object, 0.7 s at `-O3`): full image ≈ 1.1 GB C++,
@@ -94,9 +99,8 @@ Rough estimates assume one experienced developer; they are guesses, not measurem
 
 ### Revised risk order
 Highest first, by how much each blocks the path to the main menu:
-1. Translator coverage for the full image (switch tables from risk 3, then x87 float
-   returns and SSE, see the census below): blocks phase 2. Virtual tail calls,
-   `cmov`, `mul`/`imul` and `div`/`idiv` are done.
+1. ~~Translator coverage for the full image (switch tables from risk 3, then x87 float
+   returns and SSE, see the census below)~~: done, every function translates.
 2. ~~Local saves in place of Orbit (risk 6)~~: done, the game's own save code works
    offline against local files.
 3. Memory ordering (risk 5): the game now runs threaded into gameplay (Wwise, task
@@ -106,7 +110,7 @@ Highest first, by how much each blocks the path to the main menu:
 5. Exceptions (risk 2) and build size (risk 4): low.
 
 ## Assessment (2026-10-27)
-Static only (REA Mach-O/dylib inspection, `objdump` census, `scimitar-analyze`),
+Static only (Mach-O inspection, `objdump` census, `scimitar-analyze`),
 AC2 1.0.1 `scimitar_sf` only; nothing was executed.
 
 **Instruction census** (8,856,134 instructions, 208,730 functions, 278 distinct
@@ -140,8 +144,7 @@ game.
 **Threads**: created by Gear (`pthread_create_suspended_np`, `thread_suspend`), Wwise
 (5 sites) and Quazal; each needs its own guest stack and `Context`.
 
-**Tooling note**: REA's Ghidra provider needs Ghidra 12.1.x via `GHIDRA_INSTALL_DIR`
-(Homebrew has 12.2); everything above was done without a decompiler.
+Everything above was done without a decompiler.
 
 ## Runtime progress (2026-10-27)
 
@@ -212,7 +215,7 @@ stick (the game switches its prompts to controller buttons), Story Mode, name en
 the opening; in Florence (`/nobink /world:Firenze`) the right stick turns the camera,
 the left stick walks Ezio, Start opens the Animus menu, the d-pad moves in it and B
 closes it; loading a save, the HUD shows Y/X/B/A, or triangle/square/circle/cross with
-`SCIMITAR_PAD_KIND=playstation`. The owner played with an Xbox controller.
+`SCIMITAR_PAD_KIND=playstation`. The author played with an Xbox controller.
 
 The startup videos' "ko" directory is the original Mac build's own behaviour, not a
 port bug: `StartupVideoManager::DetectStartupVideosForLanguage` checks
@@ -227,9 +230,11 @@ e.g. `1`, gives the game a pad without a controller) does the same with the pad;
 scripted runs do not take the keyboard focus. `SCIMITAR_SAVE_DIR` pointing at a copy of
 a save lets a run load straight into gameplay with the HUD (`/world:` starts have none);
 `SCIMITAR_EXIT_FRAME`, `SCIMITAR_SCREENSHOT=dir`
-(+`SCIMITAR_SCREENSHOT_EVERY`), `SCIMITAR_SAVE_DIR`; traces: `SCIMITAR_TRACE_GL`,
+(+`SCIMITAR_SCREENSHOT_EVERY`, `_FROM`, `_COUNT`); traces: `SCIMITAR_TRACE_GL`,
 `SCIMITAR_TRACE_GL_FRAME=N`, `SCIMITAR_TRACE_INPUT`, `SCIMITAR_TRACE_FILES`, `SCIMITAR_TRACE_THREADS`,
-`SCIMITAR_TRACE_ALLOCS`, `SCIMITAR_TRACE_OBJC`.
+`SCIMITAR_TRACE_ALLOCS`, `SCIMITAR_TRACE_OBJC`. More switches are described in
+[games/ac2/README.md](../games/ac2/README.md), the launcher's
+[README](../games/common/launcher/README.md) and [METAL.md](METAL.md).
 
 ## Performance (2026-10-27)
 
@@ -256,35 +261,26 @@ That backend is designed in [METAL.md](METAL.md), and it runs the game with
 - Unoptimized, Florence benchmarks at about 60 fps against GL's 51. The render
   thread itself is now the limit, more than half of it the game's own code.
 
-GL stays the default until the Metal path has been checked further.
+Metal is now the default in the apps (the launcher sets it) and the only renderer on
+iOS; the plain executables still default to GL unless `SCIMITAR_RENDERER=metal`.
 
 ## Open questions
 
-- Which AC2 executable to target: ours (`afcbbbf8…`) is not the one Steam's current
-  manifest ships (`f7177dd82e…`, 13 MB smaller, not yet examined). See
-  [MAC_RELEASES.md](MAC_RELEASES.md).
 - Uplay reward unlocks: whether AC2 asks for them through the Orbit calls the port
   already answers.
 
-- AC2 file data starts with a 0 word; `DecompressBuffer` treats it as "nothing to
-  decompress", yet `CreateBigFileBinStream` and `BigFileBinStream::SwitchStream` call it
-  with such data. Find the path the shipped game actually uses (streaming, prefetch, or
-  a step that fills the word in).
-- Static initializers (`__mod_init_func`): the port must run them at startup; so far
-  only the codec-table one is run, by the test.
-
 ## Decisions so far
+- **AC2 executable**: 1.0.1 (`afcbbbf8…`). Steam's current manifest ships the older,
+  mostly stripped 1.0.0; 1.0.1 still comes from the Steam console
+  ([MAC_RELEASES.md](MAC_RELEASES.md)).
 - **Bink**: replaced natively with an FFmpeg-based implementation of the 14 functions
   the games import. All 86 `.bik` files (`BIKi`, Bink 1) decode cleanly with FFmpeg.
   Some carry several audio tracks (`BinkSetSoundTrack` must select them).
-- **LZO**: recompiled in the pilot (as a test of the recompiler), swapped for native
-  code in the port. Prefer a permissively licensed decompressor (e.g. lzokay, MIT)
-  over GPL `liblzo2` for anything distributed.
-- **zlib / libjpeg**: native swaps via small wrappers that translate their
-  pointer-bearing structs.
+- **LZO / zlib / libjpeg**: recompiled with the game (the pilot verified LZO bit for
+  bit); native swaps were considered but are not needed.
 - **Wwise, Havok, Scaleform-style UI, Quazal**: no public source; stay recompiled.
 - **Ubisoft launcher / Orbit (`ubiorbitapi_r2.dylib`)**: **not ported.** It talks to
-  old Ubisoft services that no longer exist, and the owner holds a licensed copy with
+  old Ubisoft services that no longer exist, and the author holds a licensed copy with
   its serial. Saves are local instead: the platform layer answers the game's
   `dlopen`/`dlsym` of `ubiorbitapi_r2.dylib` with our own implementation of the 22
   `MgOrbitdll*` functions. Savegame list/read/write/remove/info map to files in the

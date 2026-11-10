@@ -35,15 +35,23 @@ Image-mode output contains translated game code: it goes to `build/gen/`, never 
 
 - `macho.cpp` reads the i386 Mach-O: sections, function extents from the symbol
   table, import stubs and pointer slots from the indirect symbol table (stubs bound
-  to the image's own weak definitions resolve to those functions).
+  to the image's own weak definitions resolve to those functions), and applies
+  external relocations (Brotherhood's linker emits one for every reference to a weak
+  definition).
+- `pe.cpp` reads PE32 executables (the Windows ports): sections, imports by name and
+  ordinal, base relocations. With no symbols, functions are found by recursive
+  descent from the entry, exports, RTTI vtables, relocations and code addresses in
+  data; `--override` takes `sub_XXXXXXXX` names there.
 - `flow.cpp` decodes a function with Zydis by following control flow from its
   entry, and classifies each transfer: internal jump, tail call, call, import call,
   `call next` (PIC base), indirect call, jump table, other indirect jump. Jump
-  tables are recognised in the compiler's three forms (`jmp *T(,%i,4)`,
+  tables are recognised in GCC's three forms (`jmp *T(,%i,4)`,
   `lea (,%i,4),%r; jmp *T(%r)`, and PIC-relative `mov K(%pic,%i,4),%r; add %pic,%r;
   jmp *%r` with `%pic` set by `call next; pop`); the entry count comes from the
   `cmp imm; ja`/`jbe` bounds check (found through straight-line and branch
-  predecessors), or else the table ends at the first entry outside the function. Their targets are decoded like any branch target. The compiler emits nothing
+  predecessors), or else the table ends at the first entry outside the function.
+  MSVC's forms are recognised too: two-level switches with a byte index table,
+  masked indexes, `mov T(,%i,4),%r; jmp *%r`, and the CRT `memcpy`'s tables. Their targets are decoded like any branch target. The compiler emits nothing
   after calls that never return (or only `nop` padding), so falling into the next
   function right after a call ends the function quietly; the generated code calls
   `fatal` if execution ever gets there.
@@ -85,7 +93,10 @@ and 3 operands), `div`/`idiv` (32-bit; a zero divisor or overflow is fatal, as x
 faults), `nop` forms, jump tables, and the x87 instructions the game uses (`fld`/`fst`/`fstp`
 for m32/m64/m80 and registers, `fild`/`fist`/`fistp`/`fisttp`, `fldz`, `fld1`,
 `fadd`/`fsub`/`fsubr`/`fmul`/`fdiv`/`fdivr` with their popping and integer forms,
-`fxch`, `fchs`, `fabs`, `fcmovcc`, `fldcw`/`fnstcw`). x87 registers hold exact 80-bit
+`fxch`, `fchs`, `fabs`, `fcmovcc`, `fldcw`/`fnstcw`; and, for MSVC code and its CRT,
+the compares to flags and the status word, `fsqrt`, `frndint`, `fsin`/`fcos`/
+`fsincos`/`fptan`/`fpatan`, `fprem`, `f2xm1`/`fyl2x`/`fscale`, the constant loads, and
+the environment and state instructions). x87 registers hold exact 80-bit
 values (`runtime/src/x87.cpp`): conversions in are exact, stores and arithmetic round as
 the control word says, and `tests/x87` checks 450,000 results against Unicorn with no
 difference (apart from two places where QEMU differs from real hardware: fisttp
@@ -122,7 +133,8 @@ and `xchg` with memory as host atomics (sequentially consistent), rotates, `shld
 Whole image, compiled (`cmake -DSCIMITAR_FULL_IMAGE=ON`, target `ac2_full`): every
 function translated into 64 files (947 MB of C++, 39.9M lines, 12 s), which compile
 without errors in 125 s on 10 cores at `-O1` (204 MB of objects; at most 1.24 GB of
-memory and 53 s for one file). Linking needs the rest of the platform layer.
+memory and 53 s for one file; the ports now use `-O2`). The ports link it with the
+platform layer (`build/ac2`, `build/acb`; the top README).
 
 Whole image (`--coverage`): all 208,782 functions translate on their own (7,895,140
 instructions control flow reaches). 799 jump tables resolve; 5,413

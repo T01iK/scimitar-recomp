@@ -1,16 +1,17 @@
 # games/ac2
 
 Assassin's Creed II (Mac 1.0.1). What only AC2 has is here: `game.cpp` (its
-`game::Info`: names, paths, the PadProxyMac offset), `native_math.cpp`,
-`view.cpp`, `hud.cpp`, `language.cpp` (text and voices in different languages, every installed
+`game::Info`: names, paths, the PadProxyMac offset), `native_math.cpp` and
+`native_gfx.cpp` (native render-thread code, below), `pc_data.cpp` (running on the
+Windows release's data, [docs/PC_DATA.md](../../docs/PC_DATA.md)), `view.cpp`, `hud.cpp`, `language.cpp` (text and voices in different languages, every installed
 voice language in the options),
 and the iOS build (`ios/`). The build also makes `build/AC2.app`, which opens
 with the launcher, the game's settings before it starts
 ([../common/launcher/README.md](../common/launcher/README.md)). The port's entry point, shells and overrides are shared
 with Brotherhood in `games/common` (below), and the top-level CMakeLists builds
 it with `scimitar_add_game(ac2 ...)`, which lists the functions AC2 overrides.
-Machine-specific paths (e.g. where the game is installed) go in
-`games/ac2/local/`, which git ignores.
+The game's location is the CMake variable `AC2_APP`; at run time `$AC2_APP` or a
+`.app` passed as the first argument.
 
 `games/common/shell.mm` replaces the game's Cocoa layer on the Mac, and
 `shell_ios.mm` on iOS
@@ -23,7 +24,8 @@ calls are found by symbol in the loaded image (`scimitar::guest_symbol`). The Ma
 menu, the window (macOS's native full screen in a Space of its own, toggled with
 Cmd-Return or Ctrl-Cmd-F; the window is resizable and the GL view letterboxed to the
 mode's aspect; `SCIMITAR_WINDOWED=1` starts in a window), the OpenGL context and its
-surface size per display mode, the event pump (keys to the virtual HID keyboard and
+surface size per display mode (with `SCIMITAR_RENDERER=metal`, which the app sets, a
+CAMetalLayer the Metal backend presents into: [docs/METAL.md](../../docs/METAL.md)), the event pump (keys to the virtual HID keyboard and
 to the game's text handlers, mouse deltas and buttons for `MacGetMouseState`),
 activation (`MacSetApplicationActive`), mouse capture while active
 (`SCIMITAR_NO_MOUSE_CAPTURE=1` turns it off), presenting, and the F6 statistics
@@ -33,7 +35,8 @@ footprint and resident size, guest heap in use, peak and maximum;
 (`games/common/graphics_menu.cpp`: anisotropic filtering, draw distance,
 character detail, environment and shadow distances, shadow map size, changed
 live with the arrow keys; the launcher's Graphics section sets them from the
-start; `SCIMITAR_MENU_KEYS` drives it in unattended runs), and game pads: the first controller the
+start; `SCIMITAR_MENU_KEYS="FRAME:KEYS;..."` drives it in unattended runs: M opens or
+closes it, U D L R are the arrows, P logs the current values), and game pads: the first controller the
 GameController framework offers as an extended gamepad (Xbox, PlayStation, MFi...)
 drives the virtual HID pad in `platform/src/iokit.cpp`, polled once per frame. It also
 carries the switches for unattended runs (`SCIMITAR_KEYS`, `SCIMITAR_PAD`,
@@ -50,7 +53,9 @@ and the memory start screens while the pad is the selected input; the menus keep
 "PC", which keeps Exit to Desktop and the PC options).
 
 `native_math.cpp` replaces hot math of the render thread with native code that
-computes the same bits:
+computes the same bits (`native_gfx.cpp` does the same for the shader-constant
+uploads, `update_shader_constants` for `SetVSCEnv` and `SetPSCEnv`, through
+`games/common/native_constants.cpp`):
 - `CullPlaneAABBoxRes`;
 - `Gear::Matrix44::operator*=`;
 - `Gear::Quaternion4::ToMatrix`;

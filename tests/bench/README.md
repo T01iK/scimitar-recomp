@@ -8,7 +8,7 @@ time to another machine (the PS Vita, see docs/NEW_PLATFORMS.md).
   with small float functions (x87 returns on i386), particles, name hashing,
   a comparator-driven sort, entity updates through function tables over
   scattered objects, a binary tree, text parsing, double-precision n-body.
-- The Mac build compiles it twice: as an i386 Windows executable with MinGW's
+- With `mingw-w64` installed (optional, Homebrew), the Mac build compiles it twice: as an i386 Windows executable with MinGW's
   GCC (SSE floating point, frame pointers, no vectorizing, like the game's
   compiler), which `scimitar-recomp` translates (`gen/bench_kernels.cpp`), and
   natively. The LZO fixture's translation (`gen/lzo1x_decompress_safe.cpp`)

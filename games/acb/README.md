@@ -2,43 +2,48 @@
 
 Assassin's Creed Brotherhood (Mac, the executable of Steam depot 48193). The
 port shares its entry point, shells and overrides with AC2 (`games/common`);
-what is Brotherhood's own is `game.cpp` (its `game::Info`), `view.cpp` and
+what is Brotherhood's own is `game.cpp` (its `game::Info`), `native_math.cpp`
+and `native_gfx.cpp` (native render-thread code, below), `view.cpp` and
 `hud.cpp` (screen shapes, below), `language.cpp` (text and voice languages
 chosen outside the game, and every one installed offered in the options,
 Russian text included, which the game's own list leaves out), and the overrides
 listed in its `scimitar_add_game(acb ...)` in the top-level CMakeLists.
-Machine-specific paths go in `games/acb/local/`, which git ignores.
 
 ## Building and running
 
 ```bash
-cmake -S . -B build -DSCIMITAR_FULL_IMAGE=ON
-cmake --build build --target acb
+cmake -S . -B build -DSCIMITAR_FULL_IMAGE=ON \
+      -DACB_APP="/path/to/Assassin's Creed Brotherhood.app"
+cmake --build build --target acb -j 10
 build/acb                                     # GL
 SCIMITAR_RENDERER=metal build/acb             # Metal
 ```
 
 `build/ACB.app` is the same port as an app that opens with the launcher (game
-location, full screen or window, screen shape, text and voice languages,
-button prompts, skipping the intro videos; [../common/launcher/README.md](../common/launcher/README.md)).
+location, full screen or window, screen shape, graphics (also F4 while playing),
+text and voice languages, button prompts, skipping the intro videos, the frame rate
+overlay, game options; [../common/launcher/README.md](../common/launcher/README.md)).
 
-The game is found at `../steam_depot/48193_15/Assassin's Creed Brotherhood.app`
-(or `$ACB_APP`, or a `.app` passed as the first argument). The switches for
+The game is found at `ACB_APP` (the CMake variable), `$ACB_APP` at run time, or a
+`.app` passed as the first argument. The switches for
 unattended runs are AC2's (`SCIMITAR_KEYS`, `SCIMITAR_PAD`, `SCIMITAR_EXIT_FRAME`,
-`SCIMITAR_SCREENSHOT`, `SCIMITAR_HIDDEN`, `SCIMITAR_MUTE`; docs/PLAN.md), and
+`SCIMITAR_SCREENSHOT`; docs/PLAN.md; `SCIMITAR_HIDDEN=1`: a transparent,
+click-through window with no Dock icon; `SCIMITAR_MUTE=1`: no sound), and
 `SCIMITAR_HITCH_MS=N` logs every frame slower than N ms (with Metal's shader
 compile time in it).
 
 ## Where it stands
 
-Checked by scripted runs and by the owner: the Ubisoft logo video, the
+Checked by scripted runs and by the author: the Ubisoft logo video, the
 disclaimer, the title, the main menu, the Uplay dialog (dismissed offline),
-Story Mode, name entry, the "Previously on" recap, the first memory
-(Monteriggioni and the fight with Cesare), loading the owner's saves into the
-Animus room, keyboard and mouse, an Xbox controller with its name and layout in
-the options and Xbox buttons in the HUD; on GL and on Metal. Open: occasional
-stutter at camera cuts in cutscenes (under investigation with
-`SCIMITAR_HITCH_MS`), the multiplayer menu entry (should report that the
+Story Mode, name entry, the "Previously on" recap, the story
+from the start to the arrival in Rome (Monteriggioni and the siege; on the Mac
+and on the iPhone), loading the author's saves into the
+Animus room, keyboard and mouse, an Xbox controller and a DualSense with their
+names and layout in the options and their buttons in the HUD, a GameSir USB-C pad
+on the iPhone; on GL and on Metal. The iOS build: [../ac2/ios/README.md](../ac2/ios/README.md).
+Open: occasional stutter at camera cuts in cutscenes (`SCIMITAR_HITCH_MS` logs
+slow frames), the multiplayer menu entry (should report that the
 multiplayer executable could not start), the developer options.
 
 ## What differs from AC2
@@ -90,10 +95,10 @@ multiplayer executable could not start), the developer options.
   corner instead of being moved there by its clip, and icons over people at the
   sides of a wider screen (outside the centred stage) are not drawn.
   The videos stay 16:9 with black bars, as in AC2 (`games/common/intro.cpp`).
-- **Not done for Brotherhood:** AC2's native math replacements
-  (`games/ac2/native_math.cpp`). The same functions exist but are compiled
-  differently (other instruction order and constants), so each would need its
-  own check against the original.
+- **Native hot code** (`native_math.cpp`, `native_gfx.cpp`): the same functions as
+  AC2's, written from Brotherhood's own code, which is compiled differently (other
+  instruction order and constants); `ctest -R native_math_acb` checks them against
+  the original x86 in Unicorn.
 
 ## `Contents/Resources/scimitar.ini`
 

@@ -2,10 +2,11 @@
 
 `forge_test` reads the real `DataMAC.forge` with the engine's own code, translated
 from the local AC2 `scimitar_sf` at build time (output in `build/gen/`, never
-committed). CMake skips it when `AC2_APP` does not point at the game.
+committed). CMake skips it when `AC2_APP` does not point at the game or Unicorn is
+not installed.
 
 ```bash
-build/forge_test "../steam_depot/33362_5/Assassin's Creed 2.app" [--dump]
+build/forge_test "/path/to/Assassin's Creed 2.app" [--dump]
 build/forge_test "…/Assassin's Creed 2.app" --only-emulated   # original code only
 ```
 
@@ -60,7 +61,8 @@ Result on AC2 1.0.1 `DataMAC.forge`: 96 calls, 284 traced native calls, 4 sectio
 73 of the 75 entries are compressed, each as two sections: a 16-byte descriptor (count,
 the entry's own id, a type, …) and the data. How the shipped game consumes data whose
 leading word is 0 (it calls `DecompressBuffer` with it from `CreateBigFileBinStream`
-and `BigFileBinStream::SwitchStream`, which would yield nothing) is still open; the test
+and `BigFileBinStream::SwitchStream`, which would yield nothing) was not worked out (the
+recompiled game loads its data, so it no longer matters); the test
 passes each section with its size, as `DecompressBuffer` expects.
 
 `BigFile` holds its `scimitar::File` at `+0x22c` and its table object at `+0x28` (whose

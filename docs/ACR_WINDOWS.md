@@ -63,7 +63,7 @@ switch tables), which must not be decoded.
 | ubiorbitapi_r2_loader | 22 | the `mg::orbitclient` C++ client (MSVC `thiscall`): the same methods ACB Mac imports, plus `GetLoginDetails`; saves go through it |
 | binkw32 | 16 | stdcall (`_BinkOpen@8`...); same functions as the Mac build plus `BinkOpenDirectSound`, `BinkSetSoundSystem`, `BinkCopyToBufferRect`, `BinkGetFrameBuffersInfo` |
 | upc_r1_loader | 8 | Uplay R1: `UPLAY_Start`, `Update`, `Quit`, `GetNextEvent`-style overlapped results, product list, `UPLAY_ACH_Write` (achievements) |
-| ole32 | 5 | COM: `CoCreateInstance` for XAudio2 2.7 (its CLSID is in `.rdata`), WMI (`WbemLocator`), DirectSound (Bink) |
+| ole32 | 5 | COM: `CoCreateInstance`, which Wwise uses for DirectSound 8 (XAudio2 2.7's CLSID is in `.rdata` too, but unused at run time), WMI (`WbemLocator`) |
 | ADVAPI32, SHELL32 | 4 + 4 | registry reads, `SHGetFolderPathA` (save/settings folder), `ShellExecuteA` |
 | XINPUT1_3 | 3 | by ordinal: `XInputGetState`, `SetState`, `GetCapabilities` |
 | dbghelp | 3 | stack walks for crash reports (stubs) |
@@ -85,9 +85,10 @@ The executable exports 169 functions, all Wwise (`AK::SoundEngine`,
 - **Direct3D 9 only.** `Direct3DCreate9` plus two D3DX helpers; no D3D10/11 or
   DXGI anywhere in the binary. The archives hold D3D9 shader bytecode, the same
   kind the AC2 PC-data work translates (`platform/src/d3d9_arb.cpp`).
-- **Audio: XAudio2 2.7** through COM (CLSID `5a508685-…`, also the debug CLSID
-  and `IID_IXAudio2`), which answers the old open question of how these games
-  reach audio without importing a sound DLL. Bink videos use DirectSound.
+- **Audio:** the binary holds XAudio2 2.7's CLSIDs (`5a508685-…`, the debug one)
+  and `IID_IXAudio2`, but at run time Wwise creates DirectSound 8 through
+  `CoCreateInstance` (CLSID_DirectSound8); the port answers it with the shared
+  DirectSound (`platform/win32/acr_misc.cpp`). Bink videos use DirectSound too.
 - **Input:** DirectInput 8 (keyboard, mouse; `IID_IDirectInput8A/W` in
   `.rdata`), XInput 1.3 for pads, and a low-level keyboard hook.
 
@@ -136,7 +137,7 @@ D3D9 bytecode translator and knowledge of the PC formats.
 
 ### Function discovery and translator coverage
 
-With the AC1 session's PE front end (in progress, 2026-10-28) the analyzer finds
+With the PE front end built for AC1 (in progress then, 2026-10-28) the analyzer finds
 199,951 function starts by recursive descent from the entry point, exports,
 RTTI vtables and code addresses found in data, and translates 197,088 of them
 (98.6%; 95.5% of 7.68M instructions) on their own. What stops the rest:
@@ -178,7 +179,7 @@ translation does not need them.
 
 ### Work estimate per piece
 
-Rough guesses for one developer, not measurements; shared pieces (marked *) are
+Rough guesses for one developer made before the work, not measurements; shared pieces (marked *) are
 shared with the AC1 port and counted once for both.
 
 | Piece | Estimate | Notes |
@@ -188,7 +189,7 @@ shared with the AC1 port and counted once for both.
 | Full image translating and compiling | 1-2 days | the AC2/ACB pipeline (64 parts) |
 | Win32: KERNEL32/USER32/ADVAPI32/SHELL32/ole32* | 1-2 weeks | handles, files, threads, sync, heaps, INI files, window + message pump → the Cocoa shell |
 | Direct3D 9 → Metal | 4-8 weeks | the largest piece: device and resource COM objects, render states, D3D9 bytecode → MSL (via the existing ARB path or directly), `D3DXGetShaderConstantTableEx` |
-| XAudio2 2.7 → CoreAudio | 1 week | COM `IXAudio2`, mastering/source/submix voices; Wwise does the mixing |
+| XAudio2 2.7 → CoreAudio | 1 week | (as estimated; at run time Wwise used DirectSound 8 instead, shared with AC1) |
 | DirectInput 8, XInput → keyboard/mouse/virtual pad | 3-5 days | |
 | Bink (stdcall imports) | 1-2 days | `platform/src/bink.cpp` behind stdcall shims |
 | Orbit (thiscall) and Uplay R1 offline | 2-3 days | over `platform/src/orbit.cpp` |
@@ -196,17 +197,21 @@ shared with the AC1 port and counted once for both.
 
 First window: about three weeks of the above (translation, Win32 core, window
 creation). First rendered frame: plus the D3D9 device. Playable: two to three
-months.
+months. (Those were the estimates; with AC1's Windows layer and renderer done,
+Revelations reached gameplay on 2026-10-28.)
 
 ## Status
 
+Current: menus, voiced videos, Story Mode up to gameplay on Animus Island, from
+`ACR.app` (the launcher) or `acr`. Known: the menu background blinks, worked
+around by reporting one processor (below). Later parts are untested.
+
 ### 2026-11-06 (night): rendering glitches
 
-The owner played it from ACR.app and saw flicker, wrong colours and textures,
+The author played it from ACR.app and saw flicker, wrong colours and textures,
 and an offset or wrong-size image. Three Direct3D 9 on Metal faults were behind
 the gameplay ones. All three are shared with AC1 and PoP, and both still render
-afterwards. Before/after screenshots are outside the repo, in
-`../screenshots/acr/`.
+afterwards.
 
 1. **A haze band across the gameplay view** (`fix1_fog_layer_depth_before_after.png`).
    The game writes linear depth into an R32F second render target through a
@@ -270,7 +275,7 @@ default stays four.
 
 ### 2026-10-28 (afternoon)
 
-The owner played it: the menus blinked, the videos had no voices, the 3D was
+The author played it: the menus blinked, the videos had no voices, the 3D was
 broken (missing textures, characters showing only their eyes). With a save
 from the beginning, an unattended run now loads Animus Island from Story
 Mode: Desmond whole, the island, fog and grass, steady from frame to frame.
@@ -299,8 +304,8 @@ frames (one pass's vertex constant alternates irregularly between two
 values, 0.849 and 0.258, frame to frame), and some menu frames upload NaN
 in a 2x2 texture-coordinate matrix. Not the x87 stack (no underflow), not
 SSE NaN rules, not atomics (locked instructions and the Interlocked imports
-are atomic). Next suspects: the game's render thread reading the main
-thread's frame data, through our events/critical sections/waits.
+are atomic). (The 2026-11-06 findings above rule out our synchronisation
+shims.)
 
 Tools for this, all opt-in: `SCIMITAR_D3D_TRACE_FRAME`,
 `SCIMITAR_SCREENSHOT` with `_EVERY`, `_FROM` and `_COUNT`.
@@ -323,17 +328,20 @@ its render targets from `GetWindowRect`, and with the window left at 1280x720
 it composited into a 1280x720 target of its own and never drew to the
 1920x1080 back buffer: every frame after the disclaimer was black.
 
-Open: a black smear over the left of the session menu; sound untried (muted
-runs); play past the first memory's start.
+Open then: a black smear over the left of the session menu; sound untried (muted
+runs); play past the first memory's start. (All since resolved: the smear is the
+game's own, videos play with voices, and play reached Animus Island; see the later
+sections.)
 
 ### 2026-10-28 (night, later)
 
-`build/acr` (`cmake -DSCIMITAR_FULL_IMAGE=ON -DSCIMITAR_GAMES=acr`, target
-`acr`; or `ac1;acr` with AC1) builds from the repository: the executable
+`build/acr` and `build/ACR.app` (`cmake -DSCIMITAR_FULL_IMAGE=ON -DSCIMITAR_GAMES=acr
+-DACR_EXE=/path/to/ACRSP.exe`, target `acr`; or with the other ports) builds from the
+repository: the executable
 translated whole in 64 parts, linked with AC1's Windows layer and ACR's own
 pieces (7 minutes to build). Run from the repository's root like the other
 ports; it finds `ACRSP.exe` at `../windows-releases/Steam/Assassin's Creed
-Revelations/` (or `$ACR_EXE`, or a path to the `.exe` as the first argument).
+Revelations/` (or `$ACR_EXE`, the .exe or its folder, or a path to the `.exe` as the first argument).
 
 How far it gets, unattended (`SCIMITAR_HIDDEN=1 SCIMITAR_MUTE=1`,
 `SCIMITAR_KEYS` pressing Return): the window, the Direct3D 9 device on Metal,
@@ -379,7 +387,8 @@ constant tables; the GPU vendor libraries (absent); `ubi_logo.bik`;
   data) finds 254,302 but misses the C runtime's x87 dispatch labels, stored
   unaligned in `.data` (the game calls one at its title screen).
 - **The whole image translates and compiles**: 37 s to translate, about
-  5 minutes to compile at `-O2` on 10 cores, 179 MB of objects.
+  5 minutes to compile at `-O2` on 10 cores, 179 MB of objects (the `acr`
+  target now uses `-O1 -gline-tables-only`, `SCIMITAR_ACR_GEN_OPT`).
 - **Translator fixes** (both PE only): a function whose entry jumps back to
   code below it started at the lowest address instead of its entry (a static
   initializer ran its constructor with `ecx` = 0); MSVC's backward `memcpy`
@@ -424,6 +433,7 @@ there would do, **12,696 of the 12,728 translate, compile with this Mac's
 OpenGL, and convert to MSL that Metal compiles**. Refused: 28 with input usage 5 and four with a
 relative destination register.
 
-Next: the Direct3D 9 renderer (shared with AC1; the D3D9 bytecode translator
+Next then: the Direct3D 9 renderer (shared with AC1; the D3D9 bytecode translator
 from the PC-data work and the Metal backend are its parts), the host mix for
 DirectSound, XInput through the virtual pad, then the title screen and menus.
+(All done since: see the later sections.)

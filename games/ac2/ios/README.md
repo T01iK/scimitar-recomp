@@ -1,18 +1,25 @@
-# AC2 on iOS (iPhone, iPad)
+# AC2 and Brotherhood on iOS (iPhone, iPad)
 
-The same port as on the Mac: the translated game, the platform layer and the
+The same ports as on the Mac (AC2 here; Brotherhood, `acb`, built the same way,
+see [Brotherhood](#brotherhood)): the translated game, the platform layer and the
 Metal backend, built for iOS, with a UIKit shell (`games/common/shell_ios.mm`) in
 place of the AppKit one. What the two shells share (game pads, scripted input,
 mouse state, frame bookkeeping, the F6 statistics) is in
 `games/common/shell_common.mm`.
+
+Tested on an iPhone 17 and an iPad Air 11-inch (M3): AC2 with its videos, and
+Brotherhood up to the arrival in Rome on the iPhone 17; with an Xbox controller, a
+DualSense and a GameSir USB-C pad. The launcher shows at every start, in one
+scrolling form that turns with the device, and its Graphics choices hold while
+playing ([../../common/launcher/README.md](../../common/launcher/README.md)).
 
 What differs from the Mac:
 
 - **Metal only.** There is no desktop OpenGL; `platform/src/opengl_metal.cpp`
   sends every GL import to the backend. The backend uses its own GL enum header
   (`platform/src/metal/gl_enums.h`, from `tools/gen_gl_enums.sh`).
-- **Threads.** UIKit owns the main thread, so the game's `main` (`ac2_main` in
-  `main.cpp`) runs on a thread of its own, with a 64 MB stack. Its event pump
+- **Threads.** UIKit owns the main thread, so the game's `main` (`game::game_main` in
+  `games/common/main.cpp`) runs on a thread of its own, with a 64 MB stack. Its event pump
   takes the input UIKit queued.
 - **Input.** Game pads through the GameController framework, as on the Mac; a
   hardware keyboard (UIKey presses, as Mac key codes); a mouse or trackpad on
@@ -47,6 +54,10 @@ What differs from the Mac:
   `ios.cmake` finds them (`SCIMITAR_FFMPEG_IOS`). Without them the game skips
   its videos. FFmpeg is LGPL: an app given to others would have to let them
   relink it against another FFmpeg.
+- **Shaders.** The launcher precompiles only the pipelines recorded in earlier
+  play (`SCIMITAR_PRECOMPILE=full` compiles all the archives' programs, which takes
+  many minutes on a phone); the rest compile in the background as they first
+  appear.
 
 ## The game's files
 
@@ -62,8 +73,9 @@ The translator runs on the Mac, so build the Mac port first
 `build/gen/full` (or `-DSCIMITAR_GEN_DIR=...`).
 
 The app icon is made at build time from the Mac game's icon
-(`../steam_depot/33362_5/Assassin's Creed 2.app/Contents/Resources/AC2.icns`, or
-`-DAC2_ICON_SOURCE=...`): `make_icon.swift` draws it over a dark background at
+(`-DAC2_ICON_SOURCE="/path/to/Assassin's Creed 2.app/Contents/Resources/AC2.icns"`;
+the default is the author's layout, `../steam_depot/33362_5/...`, and does not follow
+`AC2_APP`): `make_icon.swift` draws it over a dark background at
 1024 px and `actool` compiles it into the bundle (`Assets.car`). It is game art,
 so it stays in the build directory; without the file the app has no icon.
 
@@ -74,7 +86,7 @@ cmake -S . -B build-ios-sim -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesi
       -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_BUILD_TYPE=Release
 cmake --build build-ios-sim --target ac2 -j10
 xcrun simctl install booted build-ios-sim/ac2.app
-SIMCTL_CHILD_AC2_APP="$PWD/../steam_depot/33362_5/Assassin's Creed 2.app" \
+SIMCTL_CHILD_AC2_APP="/path/to/Assassin's Creed 2.app" \
     xcrun simctl launch --console-pty booted local.scimitar.ac2
 ```
 
@@ -130,3 +142,27 @@ developer account:
 
 Without them a free account's personal team should be able to sign the app
 (untested; its profiles last 7 days).
+
+## Brotherhood
+
+One game per build directory: `-DSCIMITAR_IOS_GAME=acb` builds `acb.app`
+(bundle ID `local.scimitar.acb`, `ACB_BUNDLE_ID`; icon from `ACB.icns`,
+`ACB_ICON_SOURCE`) from the Mac build's `gen/full/acb_*.cpp` and Brotherhood's
+sources (`games/acb`), with the same shell, launcher and platform layer. The
+signing options keep their `AC2_` names. Any profile whose App ID covers the
+bundle ID works, a team wildcard one (`*`) included:
+
+```bash
+cmake -S . -B build-ios-acb -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
+      -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_BUILD_TYPE=Release \
+      -DSCIMITAR_IOS_GAME=acb -DAC2_SIGN_IDENTITY="Apple Development: ..." -DAC2_TEAM_ID=<team> \
+      -DAC2_PROFILE=<profile>
+cmake --build build-ios-acb --target acb -j10
+xcrun devicectl device install app --device <udid> build-ios-acb/acb.app
+xcrun devicectl device copy to --device <udid> --domain-type appDataContainer \
+      --domain-identifier local.scimitar.acb --source ".../Assassin's Creed Brotherhood.app" \
+      --destination "Documents/Assassin's Creed Brotherhood.app"
+```
+
+The game (about 10 GB) goes into Documents as `Assassin's Creed Brotherhood.app`;
+`ACB_APP` overrides the place.

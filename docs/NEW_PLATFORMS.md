@@ -1,8 +1,9 @@
 # AC2 on platforms that never had it: assessment
 
-Assessed 2026-10-28 for four targets the owner picked, in the owner's order:
-PS Vita, Android, Emscripten (browser) and tvOS. Nothing has been built for any
-of them yet; this document weighs them against what the port needs today.
+Assessed 2026-10-28 for four targets the author picked, in the author's order:
+PS Vita, Android, Emscripten (browser) and tvOS. Only the PS Vita has builds so far
+(a benchmark measured on the device and an ARMv7 build of the whole game); the
+others are paper assessments, weighed against what the port needs.
 
 ## What the port needs (measured)
 
@@ -13,7 +14,7 @@ of them yet; this document weighs them against what the port needs today.
 | Translated code | 2.4 GB of generated C++, a 155 MB arm64 executable | `build/gen/full`, `build/ac2` |
 | Game data | about 8.7 GB | the Mac app |
 | Shaders | 10,598 distinct ARB program translations | docs/METAL.md |
-| CPU | Metal path at about 60 fps in Florence, render thread CPU-bound | docs/METAL.md |
+| CPU | Metal path at about 60-67 fps in Florence (2026-10-28), render thread CPU-bound | docs/METAL.md |
 | Saves | about 52 KB | `~/Library/Application Support/scimitar-recomp/saves` |
 
 What carries over to a new platform:
@@ -26,7 +27,8 @@ What carries over to a new platform:
   POSIX imports itself, on its own objects (`bridge.h`). It is mostly portable
   C++, and file lookups already fall back to a case-insensitive match.
 - Host-specific code is small:
-  - the Metal backend and the ARB → MSL translator, about 4,500 lines;
+  - the Metal backend and the ARB → MSL translator, about 4,500 lines then (about
+    5,700 now, with the shader cache);
   - AudioUnit output in `audio.cpp`;
   - the AppKit and UIKit shells, about 1,800 lines;
   - Bink, which uses FFmpeg.
@@ -51,7 +53,7 @@ Hardware:
 - **Memory:** 512 MB of main RAM, of which homebrew gets roughly 300–365 MB, plus 128 MB of video memory.
 - **GPU:** PowerVR SGX543MP4+, driven through GXM or vitaGL.
 
-Measured 2026-10-28 with Vita-like settings (`/tmp/vita/cpu_run.sh`):
+Measured 2026-10-28 with Vita-like settings (ad hoc scripts, not kept):
 - **Run:** Florence (`/nobink /world:Firenze`), Metal renderer, 960x544,
   every quality setting at 0 including `TextureQuality`, hidden and muted, on an M1 Pro.
 - **Speed:** 86 fps.
@@ -88,8 +90,8 @@ Blockers:
 ### Heap trace (measured)
 
 `SCIMITAR_HEAP_REPORT=90` lists every live block by the guest call stack that
-allocated it. The run used the same Florence setup as above, and
-`/tmp/vita/heapsym.py` and `heapcat.py` name and group the stacks.
+allocated it. The run used the same Florence setup as above, and ad hoc scripts
+(not kept) named and grouped the stacks.
 - **Totals:** 558 MB live, 150 MB of it in pages that are still all zero.
 - **How sizes are attributed:** Gear's allocators take memory from the heap in
   chunks and sub-allocate from them, so each chunk counts toward whatever made it
@@ -125,7 +127,7 @@ What this means:
 
 ### Toward a tech demo
 
-Work from 2026-10-28; the owner's Vita is a PS Vita 2000 with HENkaku and Ensō.
+Work from 2026-10-28; the author's Vita is a PS Vita 2000 with HENkaku and Ensō.
 
 #### The CPU factor: `scimitar-bench`
 
@@ -160,7 +162,7 @@ writes the same report. **Its score over 455 ms is the factor** that replaces
 the 15–35× estimate above. The main thread's 9.2 ms times that factor gives
 the frame time.
 
-Measured 2026-10-28 on the owner's PS Vita 2000 (HENkaku + Ensō): ARM at
+Measured 2026-10-28 on the author's PS Vita 2000 (HENkaku + Ensō): ARM at
 444 MHz, bus at 222 MHz, every checksum matching (`RESULT: ok`).
 
 | Kernel | Vita translated | Vita native | Translated / native | Vita / Mac, translated |
@@ -239,7 +241,7 @@ Loading it:
 #### Memory cuts (measured)
 
 Same Florence run as the heap trace, with `SCIMITAR_GUEST_WINDOW_MB=1024`, which
-also turns on the stack and shader cuts (`/tmp/vita/hr.sh`):
+also turns on the stack and shader cuts:
 
 | | Before | After | How |
 |---|---|---|---|
@@ -305,7 +307,7 @@ cost. So it isn't needed now:
   1. Cross-compile the generated code with VitaSDK. Done: 134 MB of code.
   2. Add the 32-bit "Vita layout". Done: the window layout.
   3. Make the three memory cuts. Done on the Mac.
-  4. Measure the CPU factor on the device. The bench is ready.
+  4. Measure the CPU factor on the device. Done: 52×, about 1.5–2 fps in Florence.
   5. Write a loader that pages code in as it runs (kubridge).
   6. Write the Vita shell and a vitaGL backend with an on-card shader cache.
 
@@ -397,4 +399,5 @@ tvOS-specific problems:
   it can be compared with the Metal path frame by frame, then carry it to Android and the browser.
 - **PS Vita:** the guest heap now fits (about 220 MB in Florence once GPU buffers
   sit in video memory); the 134 MB of ARMv7 code needs a demand-paging loader;
-  the CPU factor waits on `scimitar-bench` on the owner's Vita (see PS Vita).
+  the CPU factor, measured on the device, is 52× (about 1.5–2 fps in Florence), so a
+  playable game is out of reach; what is left is a tech demo (see PS Vita).

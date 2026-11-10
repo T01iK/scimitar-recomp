@@ -27,7 +27,8 @@ changed then.
 | `__text` | 32,742,848 bytes | 32,754,496 bytes |
 
 All game data (every `.forge`, voice pack and video) is the same in both. The 2014
-manifest is an executable-only change, and it went back to the older 1.0.0. 1.0.1 is
+manifest changes only the executable (with its `Info.plist` and `version.plist`),
+and it went back to the older 1.0.0. 1.0.1 is
 built with a newer SDK (`$INODE64` file calls), detects the system language
 (`NSLocale`), picks display modes by refresh rate, follows view resizes, and links
 OpenSSL 0.9.8 and the Security framework. 1.0.0 draws through an `NSOpenGLView`.

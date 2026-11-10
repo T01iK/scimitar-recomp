@@ -28,7 +28,7 @@ the game and implementing what the stubs report is how this layer grows.
 | `src/mach_sync.cpp` | `OSAtomicAdd32/64`, `OSAtomicCompareAndSwap32Barrier`, `OSSpinLock*` as host atomics; Mach semaphores; `mach_absolute_time`, `mach_timebase_info`, `gettimeofday`, `time` |
 | `src/libc_misc.cpp` | `usleep`, `__cxa_atexit` (kept), `__stack_chk_fail`, `abort` (fatal), `asl_*` (the engine's logger: errors to stderr, all with `SCIMITAR_LOG=1`) |
 | `src/bridge.cpp` | the object model Foundation and CoreFoundation share (toll-free): strings, arrays, dictionaries, numbers, booleans, data, URLs, bundles, dates...; the game's constant `CFSTR` strings (`__DATA,__cfstring`) are recognised by address; property lists are parsed with the host's CoreFoundation and converted. Objects are never freed (the game's CF/ObjC reference counting is not tracked) |
-| `src/objc.cpp` | `objc_msgSend`, `objc_msgSend_fpret`: the game's Objective-C 1 class and selector references are name strings, so messages dispatch on (class or bridge object, selector). Foundation without UI: `NSString`, `NSArray`/`NSMutableArray`, `NSDictionary` (incl. plist files), `NSNumber`, `NSDate`, `NSBundle`, `NSFileManager`, `NSProcessInfo` (arguments from `set_process_arguments`), `NSLocale`, `NSRecursiveLock`, `NSNotificationCenter`, `NSTask` (not started), `NSThread sleepForTimeInterval:`, `NSAutoreleasePool`; `NSSearchPathForDirectoriesInDomains`, `NSLog`. The game sends 123 selectors in all; the application, window, OpenGL view and event ones are next |
+| `src/objc.cpp` | `objc_msgSend`, `objc_msgSend_fpret`: the game's Objective-C 1 class and selector references are name strings, so messages dispatch on (class or bridge object, selector). Foundation without UI: `NSString`, `NSArray`/`NSMutableArray`, `NSDictionary` (incl. plist files), `NSNumber`, `NSDate`, `NSBundle`, `NSFileManager`, `NSProcessInfo` (arguments from `set_process_arguments`), `NSLocale`, `NSRecursiveLock`, `NSNotificationCenter`, `NSTask` (not started), `NSThread sleepForTimeInterval:`, `NSAutoreleasePool`; `NSSearchPathForDirectoriesInDomains`, `NSLog`. The game sends 123 selectors in all; the application, window, OpenGL view and event ones are never sent, because the shells replace the game's `Mac*` functions that send them |
 | `src/cf.cpp` | the 50 CoreFoundation functions the game imports (bundles and Info.plist values, strings in any encoding, URLs as paths, dictionaries, arrays, numbers, data, preferences, locale, alerts to stderr) and Carbon `FSPathMakeRef`, `GetCurrentProcess`, `GetProcessBundleLocation` |
 | `src/libc_math.cpp` | libm, float/double results in x87 ST0; libgcc's 64-bit division (`__divdi3`, `__udivdi3`, `__moddi3`, `__umoddi3`) |
 | `src/libc_conv.cpp` | `strto*`/`ato*`, ctype/locale ("C"), multibyte conversions, `sscanf`/`swscanf` storing through guest pointers, `strftime`/`wcsftime` |
@@ -39,7 +39,8 @@ the game and implementing what the stubs report is how this layer grows.
 | `src/opengl.cpp` | OpenGL, CGL and GLU (103 imports) passed to the host's legacy OpenGL 2.1: buffer offsets instead of pointers when a VBO/IBO/PBO is bound, mapped buffers through a guest copy, ARB vertex programs cleaned of `vertex.attrib[N].secondary`; `SCIMITAR_TRACE_GL` counts draws and checks programs, `SCIMITAR_TRACE_GL_FRAME=N` (or `A-B`, 0 for from startup) logs every call of those frames; with `SCIMITAR_RENDERER=metal` each GL shim forwards to the Metal backend. Brotherhood also uses `APPLE_vertex_array_object` (the tracked element buffer follows the bound VAO) and `glDrawBuffers` |
 | `src/opengl_metal.cpp` | the GL, CGL and GLU imports on iOS, where there is no desktop GL: each goes to the Metal backend; CGL's pixel format and second context are handles for nothing |
 | `src/arb_msl.cpp` | not an import: the Metal backend's ARB vertex/fragment program → Metal Shading Language translator (`scimitar/arb_msl.h`, [docs/METAL.md](../docs/METAL.md)); its own library, `scimitar_arb_msl`, tested by `tests/metal/arb_msl_test.mm` |
-| `src/metal/` | the Metal rendering backend, `SCIMITAR_RENDERER=metal` ([docs/METAL.md](../docs/METAL.md)): each GL shim in `opengl.cpp` forwards to its `metal::m_*` twin (`metal/shims.h` lists them); `shims.mm` decodes guest arguments, `backend.mm` holds the state, guest-memory buffers, textures, render passes, pipelines, queries and presentation; the shell drives it through `scimitar/metal_gl.h`. Vertex array objects swap the arrays in and out of the state; `glDrawBuffers` adds colour attachments 1-3 to the pass (`PassTargets::more`), and every pipeline names all attachments of its pass |
+| `src/d3d9_arb.cpp` | not an import: Direct3D 9 shader bytecode → ARB programs, for AC2 on the Windows release's data ([docs/PC_DATA.md](../docs/PC_DATA.md)) and the Windows ports' renderer |
+| `src/metal/` | the Metal rendering backend, `SCIMITAR_RENDERER=metal` ([docs/METAL.md](../docs/METAL.md)): each GL shim in `opengl.cpp` forwards to its `metal::m_*` twin (`metal/shims.h` lists them); `shims.mm` decodes guest arguments, `backend.mm` holds the state, guest-memory buffers, textures, render passes, pipelines, queries and presentation; the shell drives it through `scimitar/metal_gl.h`. Vertex array objects swap the arrays in and out of the state; `glDrawBuffers` adds colour attachments 1-3 to the pass (`PassTargets::more`), and every pipeline names all attachments of its pass. `shader_cache.mm`: the shader cache and precompile (`scimitar_shader_precompile`); `dump.mm`: frame dumps |
 | `src/audio.cpp` | AUGraph, AudioUnit and AudioObject: Wwise's output graph as a host AUGraph whose render callback calls the guest's on a per-thread guest context; on iOS (no CoreAudio HAL) the device it asks about is a fixed 48 kHz one and its output unit is RemoteIO |
 | `src/iokit.cpp` | IOKit HID: one virtual keyboard fed by the shell (`hid_keyboard_event`, HID usages) and a silent virtual mouse; the game needs both to read the keyboard. One virtual game pad (`scimitar/gamepad.h`): the joystick service the game looks for once at startup, present when the shell's probe reports a controller or `SCIMITAR_PAD` is set, with the Xbox 360 controller's HID layout (buttons 1-15, X/Y/Rx/Ry sticks, Z/Rz triggers); each drain of its queue hands out every element's current value, because the game's Xbox 360 pad type rebuilds its state from the queue every frame. `SCIMITAR_TRACE_INPUT` logs the lookups and every change in what the game reads. It also holds which button art the UI should show (`set_gamepad_kind`) and whether the pad is the selected input (`set_gamepad_selected`), for the AC2 overrides |
 | `src/coregraphics.cpp` | the pre-10.6 display mode dictionaries (with the safe-for-hardware flag the engine filters on); mode switches are reported by the shell (`set_display_mode`) instead of changing the display |
@@ -52,10 +53,16 @@ functions) are registered with `register_host_function` (`scimitar/runtime.h`),
 which gives each a guest address in `kHostFnBase`. Host code calls back into guest
 code with `call_guest` and `call_virtual`.
 
-`games/common/main.cpp` is the port's entry point (`ac2`, built with
-`-DSCIMITAR_FULL_IMAGE=ON`): it loads the image, binds the imports, runs the 3,652
-static initializers and calls the game's `main`.
+`games/common/main.cpp` is the Mac and iOS ports' entry point (`ac2`, `acb`, built
+with `-DSCIMITAR_FULL_IMAGE=ON`): it loads the image, binds the imports, runs the
+static initializers (3,652 in AC2) and calls the game's `main`. The Windows ports
+have their own (`games/<id>/main.cpp`).
 
-The Cocoa shell itself (application, window, OpenGL context, event pump, display
-modes) is game code in `games/common/shell.mm`, which replaces the game's `Mac*`
-functions; it also feeds the virtual pad from the GameController framework.
+The shells are game code in `games/common`: `shell.mm` (Cocoa: application, window,
+GL or Metal view, event pump, display modes), `shell_ios.mm` (UIKit, Metal) and
+`shell_common.mm` (shared: the GameController pad feeding the virtual HID pad,
+scripted input). Each replaces the game's `Mac*` functions.
+
+Other folders: `win32/`, the Windows ports' platform layer (KERNEL32, USER32,
+Direct3D 9 on Metal, DirectInput and XInput, DirectSound, Bink, Uplay); `vita/`,
+PS Vita experiments ([vita/README.md](vita/README.md)).

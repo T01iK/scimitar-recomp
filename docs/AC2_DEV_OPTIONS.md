@@ -5,7 +5,8 @@ command-line options: 148 options registered by
 `scimitar::InitializeCommandLineOptions` (`0xf32a0`), each with a
 `CommandLineCallback_*` handler. The retail Mac build never calls that function,
 so on a real Mac the options do nothing. The port calls it itself before the
-game's `main` (`games/common/main.cpp`), with its arguments joined into one string.
+game's `main` (`games/common/main.cpp`), with its arguments joined into one string;
+`SCIMITAR_GAME_OPTIONS="/a /b:c"` (the launcher's Advanced → Game options) adds more.
 
 The syntax is the engine's own, Windows style: `/name`, with the parameter after
 `:` and several parameters separated by `,`. A leading `-` is not accepted (the

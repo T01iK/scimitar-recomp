@@ -6,7 +6,11 @@ code (LZO, zlib) up to 16 KB per function may be extracted.
 
 ## ac2-1.0.1 (from AC2 `scimitar_sf`, SHA-1 `afcbbbf8…f15e5`)
 
-The game statically links **LZO 2.01** (`lzo_version()` returns `0x2010`).
+The game statically links **LZO 2.01** (`lzo_version()` returns `0x2010`). LZO is
+Markus F.X.J. Oberhumer's library, licensed under the GNU GPL version 2 or later;
+these fixtures are its compiled code, distributed under the same terms as the rest
+of this repository (see [LICENSE](../LICENSE)). LZO's source is at
+<https://www.oberhumer.com/opensource/lzo/>.
 
 | Fixture | Load address | Size | Instructions | Calls / indirect / data refs |
 |---|---|---|---|---|

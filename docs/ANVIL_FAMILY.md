@@ -6,6 +6,10 @@ header parsing, `objdump` linear-sweep census of the code sections, `nm` symbol
 comparisons, and scans of the `.forge` archives (index tables, `FILEDATA` records,
 compressed-block headers, shader markers). The scripts were ad hoc and are not kept.
 
+Since then AC1, Revelations and Prince of Persia (2008) have been recompiled and run:
+see [AC1_WINDOWS.md](AC1_WINDOWS.md), [ACR_WINDOWS.md](ACR_WINDOWS.md) and
+[POP_WINDOWS.md](POP_WINDOWS.md).
+
 ## The engine family
 
 Scimitar was written for *Assassin's Creed* (2007) and renamed Anvil for *Assassin's
@@ -74,7 +78,7 @@ executable's port (below).
 |---|---|---|---|---|---|---|---|
 | Compiler | Apple GCC 4.x | Apple GCC 4.x | MSVC | MSVC | MSVC | MSVC | MSVC |
 | Symbols | 308k | 407k | none (PDB not shipped) | none | none | none | none |
-| RTTI type names | n/a (symbols) | n/a (symbols) | ~700, mostly libraries | 615, none `scimitar` | ~300 | 4,323, of which 2,582 `scimitar` | 383, none `scimitar` |
+| RTTI type names | n/a (symbols) | n/a (symbols) | ~700, mostly libraries | 615, none `scimitar` | ~300 | 4,323 names, 2,582 of them `scimitar` (string scan; the PE reader finds 4,376 type descriptors, see AC1_WINDOWS.md) | 383, none `scimitar` |
 | Base relocations | n/a (not PIE) | n/a (not PIE) | yes (1.4 MB) | yes (1.8 MB) | yes (1.8 MB) | none | none |
 | Instructions (linear sweep) | 8.9M | 9.8M | 10.7M | 13.6M | 13.4M | 9.9M | 3.4M |
 | x87 | 0.1% | 0.2% | 1.6% | 1.1% | 1.2% | 1.6% | 2.4% |
@@ -127,8 +131,8 @@ under a Wine-based layer. The executable is a separate Windows build that Ubisof
   They are identical because they are the GOG Russian download's files (dated 2 Dec 2008 in the Mac
   bundle too, where the Mac release's own files are from 6 Feb 2009): their localization settings
   support Russian alone, and the text is Russian only ([POP_WINDOWS.md](POP_WINDOWS.md)).
-- **Our Windows layer** (AC1 and ACR) already covers all but 49 of the imports
-  (2026-10-28). The missing ones are registry writes, resources, window management, a few Bink entry
+- **Our Windows layer** (AC1 and ACR) already covered all but 44 of the imports
+  (2026-10-28; [POP_WINDOWS.md](POP_WINDOWS.md) has the list). The missing ones are registry writes, resources, window management, a few Bink entry
   points and the two D3DX helpers.
 
 Prince of Persia's folder also holds `render3d.exe`, `render3d.dll` and `render3d.x86`:
@@ -166,6 +170,9 @@ a path to iOS.
 
 ### Suggested order
 
+(Written before the ports. The order taken was AC1, Revelations, then Prince of
+Persia; AC2 PC was not attempted.)
+
 1. **AC2 PC** first, although AC2 already runs: same game, data and behaviour, with
    the Mac port as the oracle. The Windows pieces get tested without new-game
    unknowns.
@@ -196,7 +203,8 @@ The same holds for the Windows builds, where the Mac binaries can act as a map: 
 AC2 Mac against AC2 PC and ACB Mac against ACR to carry names across. Matching across
 two compilers is inexact, but shared strings, constants and call structure take it far.
 A game with neither a Mac relative nor RTTI is the hardest case: Prince of Persia
-(2008), which we have, and Forgotten Sands.
+(2008), which we have, and Forgotten Sands. Prince of Persia's names came through AC1
+and Scimitar class IDs instead ([POP_WINDOWS.md](POP_WINDOWS.md)).
 
 ## Running AC2 data on the ACB executable
 
@@ -217,14 +225,14 @@ Not expected to work, and it would bring few of ACB's improvements:
 The renderer is ours now, so resolution, frame rate, upscaling and shadow filtering
 can be improved for both games without either engine's help.
 
-A cheap experiment once the ACB port boots: point it at AC2's archives and log the
+A cheap experiment, not tried yet: point the ACB port at AC2's archives and log the
 first missing type.
 
 ## Open questions
 
-- How AC2 and ACR on PC reach audio (no audio DLL imported; Wwise probably loads
-  DirectSound or XAudio2 at run time).
-- What `.nidata` in AC1 is for.
+- How AC2 on PC reaches audio (no audio DLL imported). Revelations' Wwise creates
+  DirectSound 8 through `CoCreateInstance` ([ACR_WINDOWS.md](ACR_WINDOWS.md)); AC2's
+  probably does the same.
 - What changed in forge container version 26 (Prince of Persia) against 25.
-- How ACR's archives compare with ACB's (same container version; contents not yet
-  compared).
+- How ACR's archives compare with ACB's beyond the root `World` object, whose
+  FastLoad layout differs ([ACR_WINDOWS.md](ACR_WINDOWS.md)).

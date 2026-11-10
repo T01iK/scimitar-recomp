@@ -72,8 +72,10 @@ window at start" can turn it off; holding Option while the app opens brings
 it back.
 
 On the Mac the settings are in four tabs (General, Graphics, Language and
-controls, Advanced; only those with settings the game supports; a segmented control, since SwiftUI's TabView puts its tabs
-in the window's toolbar, where they collapse behind an overflow button);
+controls, Advanced; only those with settings the game supports), drawn as a row of
+plain SwiftUI buttons: TabView puts its tabs in the window's toolbar, where they
+collapse behind an overflow button, and a segmented Picker came up stretched past
+the window;
 `SCIMITAR_LAUNCHER_TAB=graphics` (or `general`, `language`, `advanced`) opens
 on that tab and shows the window even when "Show this window at start" is off,
 for screenshots. iOS shows them in one scrolling form.
@@ -86,7 +88,12 @@ cache"). The window shows "Compiling shaders", a bar and "N of M shaders
 (P%)", then the game starts. The first start compiles every program in the
 game's archives (about 25-29k: minutes on a cold system cache); later starts
 compile only what is new, usually nothing. It is resumable: quit midway and
-the next Play continues. `SCIMITAR_PRECOMPILE=0` skips it. When the launcher
+the next Play continues. `SCIMITAR_PRECOMPILE=0` skips it, `background` compiles
+the archives' programs after the first frame, `recorded` compiles only the
+pipelines recorded in earlier play. On iOS `recorded` is the default (the
+archives' programs would hold a phone's launch for many minutes;
+`SCIMITAR_PRECOMPILE=full` compiles them all); the rest compile in the background
+as they first appear. When the launcher
 does not show, the game does the same step itself at its first frame, behind
 a plain progress bar.
 
@@ -150,7 +157,8 @@ build found it, `/Applications`, `~/Applications`, and Steam's library
 (`~/Library/Application Support/Steam/steamapps/common/*/`). For AC2, Steam's
 library holds the 1.0.0 executable the port cannot run; the 1.0.1 app comes from
 the Steam console ([docs/MAC_RELEASES.md](../../../docs/MAC_RELEASES.md)) and has to be
-chosen.
+chosen: the launcher does not check the version and shows Found for the 1.0.0
+install too.
 
 The resolution (including the display's native one) stays in the game's own
 options.

@@ -1,7 +1,8 @@
 # PS Vita
 
-The Vita build (VitaSDK, `-mcpu=cortex-a9 -mthumb`) of the runtime and, so far,
-the bench (tests/bench) as a homebrew app. Findings and numbers are in the PS
+The Vita build (VitaSDK, `-mcpu=cortex-a9 -mthumb`) of the runtime, the bench
+(tests/bench) as a homebrew app, and a load test of the whole translated game
+(`ac2-loadtest`). Findings and numbers are in the PS
 Vita section of [docs/NEW_PLATFORMS.md](../../docs/NEW_PLATFORMS.md).
 
 What is Vita-specific in the runtime:

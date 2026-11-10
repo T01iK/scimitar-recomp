@@ -83,8 +83,8 @@ it, which destroyed the device right after `CreateDevice`.
 
 PoP has no symbols and no engine RTTI, so its functions borrow names the way AC1's
 did ([AC1_WINDOWS.md](AC1_WINDOWS.md), "Names from AC2 Mac"), through AC1. Matched
-2026-10-29 (scripts and the result outside the repository, in
-`rea-evidence/pop-names/`; the names come from Ubisoft's binaries):
+2026-10-29 (scripts and the result are kept outside the repository: the names come
+from Ubisoft's binaries):
 
 - **PoP to AC1.** Both are MSVC builds, so equal code (instructions with addresses
   masked, at least 12 of them, unique on each side) is an anchor: 5,508 pairs.
@@ -117,8 +117,8 @@ did ([AC1_WINDOWS.md](AC1_WINDOWS.md), "Names from AC2 Mac"), through AC1. Match
   IDs, AC1's RTTI, or AC1-paired vtables). Tiny functions in many vtables are
   code the linker folded, and their names say `[shared by N vtables]`.
 
-`rea-evidence/pop-names/scripts/crash.py LOG build-pop/pop` shows the names in
-backtraces. The translation doesn't use them.
+A script outside the repository shows the names in backtraces. The translation
+doesn't use them.
 
 ## Status
 
@@ -128,7 +128,12 @@ intro video, the opening cutscene in the engine and the first canyon, where the
 Prince runs, jumps and climbs under keyboard or game pad control. At the main
 display's size (2560x1440 here) it runs at 110-120 fps throughout; with the
 game's vertical sync on, at 60. The sound engine plays music, cutscene sound
-and ambience (checked in the mix, not heard). Screenshots: `../screenshots/pop`.
+and ambience (checked in the mix, not heard).
+
+2026-11-06: the Direct3D 9 fixes found with Revelations apply here too
+([ACR_WINDOWS.md](ACR_WINDOWS.md)): depth buffers larger than the colour target are
+kept (a washed-out frame at window sizes whose height the game rounds down, such as
+1728x1117), and the half-pixel offset goes right and down.
 
 Not yet checked: playing by hand (visible window, mouse look, a real pad),
 hearing the sound, saves (none had been written by the end of the first
@@ -137,7 +142,7 @@ minutes. The text is Russian only (the data's), the voices selectable.
 
 ### How it got there (2026-10-28)
 
-`build-pop/pop` (`cmake -DSCIMITAR_FULL_IMAGE=ON -DSCIMITAR_GAMES=pop`, target
+`build/pop` (`cmake -DSCIMITAR_FULL_IMAGE=ON -DSCIMITAR_GAMES=pop`, target
 `pop`; 32 generated parts, about 2 minutes to build from scratch on 10 cores):
 the C runtime, the engine's settings, eight engine threads, DirectInput,
 `DataPC.forge`, the window (800x600, the game's default), Direct3D 9 on Metal,
@@ -150,8 +155,7 @@ Then, with Return pressed by `SCIMITAR_KEYS`: the **main menu** (New Game, Load
 Game, Options, Extras, Quit) over its video, New Game, the loading screen, the
 intro video with subtitles, and the **opening cutscene in the engine** (the
 Prince in the sandstorm, Elika, the soldiers), drawn right: the painted look,
-the ink outlines, fog and light shafts. Screenshots are outside the repository
-(`../screenshots/pop`).
+the ink outlines, fog and light shafts.
 
 What input needed: the game creates its DirectInput keyboard and mouse from
 `EnumDevices(DI8DEVCLASS_ALL)`, which listed only the pad (Windows lists the
@@ -211,13 +215,16 @@ Scripted runs: Return presses (`SCIMITAR_KEYS`, Mac key code 36) at frames
 ## Running
 
 ```bash
-cmake -S scimitar-recomp -B build-pop -DSCIMITAR_FULL_IMAGE=ON -DSCIMITAR_GAMES=pop
-cmake --build build-pop --target pop -j 10
-cd scimitar-recomp && ../build-pop/pop
+cmake -S . -B build -DSCIMITAR_FULL_IMAGE=ON -DSCIMITAR_GAMES=pop \
+      -DPOP_EXE="/path/to/Prince of Persia.exe"
+cmake --build build --target pop -j 10
+open build/PoP.app
 ```
 
-It finds the executable in the Mac bundle next to the repository (or `$POP_EXE`,
-or a path to the `.exe` as the first argument) and runs in its folder. The game's
+`PoP.app` shows the launcher first (full screen, statistics overlay, anisotropic
+filtering) and sets `$POP_EXE`; `build/pop` runs without it. `$POP_EXE` takes the
+.exe, its folder (a GOG install) or the Mac release's Cider `.app`; a path to the
+`.exe` as the first argument works too. The game runs in its own folder. The game's
 own files (saves under `My Documents\Prince of Persia\Save`, the registry) go to
 `~/Library/Application Support/scimitar-recomp/pop`.
 
@@ -226,8 +233,8 @@ ports' `SCIMITAR_HIDDEN`, `SCIMITAR_MUTE`, `SCIMITAR_TRACE_WIN32`,
 `SCIMITAR_KEYS`, `SCIMITAR_PAD`, `SCIMITAR_SCREENSHOT`, `SCIMITAR_FPS_LOG`
 ([AC1_WINDOWS.md](AC1_WINDOWS.md)), `SCIMITAR_AUDIO_DUMP` (above), and for
 the renderer `SCIMITAR_D3D_TRACE_FRAME`, `SCIMITAR_D3D_TRACE_PARAMS`,
-`SCIMITAR_DUMP_SHADERS`. `../build-pop/run.sh` runs it hidden and muted with
-`HOME=/tmp/pophome` (the log in `/tmp/pop_run.log`).
+`SCIMITAR_DUMP_SHADERS`. For unattended runs set `SCIMITAR_HIDDEN=1
+SCIMITAR_MUTE=1` and a scratch `HOME`, so your own save folder is untouched.
 The game's own switches follow on the command line (its strings name
 `language`, `mission`, `startpos`, `noconsole`, `msaa`, `shadows` and others;
 the syntax is not worked out yet: `-language English` changed nothing).

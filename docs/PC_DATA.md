@@ -7,8 +7,8 @@ Windows release's archives and videos. The title screen and Florence
 works with the Mac sound packs; the PC packs load but stay silent (below).
 
 ```bash
-tools/pc_bundle.sh "../steam_depot/33362_5/Assassin's Creed 2.app" \
-    "../windows-releases/Ubisoft Launcher/Assassin's Creed II" /tmp/ac2pc
+tools/pc_bundle.sh "/path/to/Assassin's Creed 2.app" \
+    "/path/to/Assassin's Creed II" /tmp/ac2pc     # the Mac app, the Windows install
 build/ac2 "/tmp/ac2pc/Assassin's Creed 2.app" /nobink /world:Firenze
 ```
 
