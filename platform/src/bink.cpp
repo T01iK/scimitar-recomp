@@ -340,6 +340,11 @@ void imp_BinkOpen(Context& c) {
     std::string path = (const char*)c.mem->ptr(arg32(c, 0));
     for (char& ch : path)
         if (ch == '\\') ch = '/';
+    // As the game spells it on a Mac's case-insensitive disk (Brotherhood's
+    // "UBI_LOGO.bik"): on iOS resolved ignoring case. A failed open leaves the
+    // game's music muted for the video (SoundManager::OnPlayVideo) until a
+    // level loads.
+    path = host_path(path.c_str());
 #ifdef SCIMITAR_HAVE_FFMPEG
     std::unique_ptr<Video> v = open_video(path);
     if (g_verbose) {

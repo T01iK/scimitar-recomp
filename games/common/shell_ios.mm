@@ -218,7 +218,7 @@ void set_foreground(bool fg) {
 }
 
 void* game_thread(void*) {
-    pthread_setname_np("ac2 main");
+    pthread_setname_np((std::string(game::kInfo.id) + " main").c_str());
     const int r = game::game_main(g_argc, g_argv);
     std::fflush(stdout);
     std::_Exit(r);

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>application-identifier</key>
-    <string>@AC2_TEAM_ID@.@AC2_BUNDLE_ID@</string>
+    <string>@AC2_TEAM_ID@.@IOS_BUNDLE_ID@</string>
     <key>com.apple.developer.team-identifier</key>
     <string>@AC2_TEAM_ID@</string>
     <key>get-task-allow</key>

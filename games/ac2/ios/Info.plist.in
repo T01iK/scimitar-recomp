@@ -5,16 +5,16 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>AC2</string>
+    <string>@IOS_APP_NAME@</string>
     <key>CFBundleExecutable</key>
-    <string>ac2</string>
+    <string>@IOS_GAME@</string>
     <key>CFBundleIdentifier</key>
-    <string>@AC2_BUNDLE_ID@</string>
+    <string>@IOS_BUNDLE_ID@</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
 @AC2_ICON_PLIST@
     <key>CFBundleName</key>
-    <string>AC2</string>
+    <string>@IOS_APP_NAME@</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
