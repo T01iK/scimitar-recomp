@@ -152,9 +152,17 @@ You need your own, legally obtained copies. The Mac games come from Steam:
   `Assassin's Creed 2.app`. Move that app wherever you like and choose it in the
   launcher (or pass it as below). The launcher also looks in Steam's library, where
   it would find the 1.0.0 install, so choose the downloaded app.
+- **Assassin's Creed** (Windows port): Steam's *Director's Cut Edition* works. The
+  Mac Steam client will not install it, but its console downloads the Windows
+  depots: enter `download_depot 15100 15101` through `download_depot 15100 15104`
+  (the executable and the forge archives, about 6 GB) and one voice pack
+  (`15105` English, `15106` French, `15107` German, `15108` Italian, `15109`
+  Spanish). Each lands in its own `depot_151xx` folder under Steam's
+  `steamapps/content/app_15100/`; copy their contents into one folder (no file
+  appears in two depots) and pass its `AssassinsCreed_Dx9.exe` as `AC1_EXE`.
 
 [docs/MAC_RELEASES.md](docs/MAC_RELEASES.md) has the details. The Windows ports use the
-Windows releases' executables: Assassin's Creed from Ubisoft Connect, Revelations from
+Windows releases' executables: Assassin's Creed from Ubisoft Connect or Steam, Revelations from
 Steam, and Prince of Persia from its Mac (Cider) release, which carries the Windows
 executable.
 
