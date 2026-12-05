@@ -1649,7 +1649,10 @@ void r_reset(Device* d) {
     Renderer* r = d->renderer;
     wait_completed(r, submit(r, true));
     r->backbuffer_tex = view_of(d->backbuffer).tex;
-    if (d->layer) d->layer.drawableSize = CGSizeMake(d->pp[0], d->pp[1]);
+    if (d->layer) {
+        d->layer.drawableSize = CGSizeMake(d->pp[0], d->pp[1]);
+        d->layer.displaySyncEnabled = !(d->pp[13] & 0x80000000u);
+    }
 }
 
 void r_clear(Device* d, uint32_t flags, uint32_t color, float z, uint32_t stencil) {

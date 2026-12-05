@@ -326,6 +326,9 @@ void d3d_CreateDevice(Context& c) {
             d->layer.device = d->mtl;
             d->layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
             d->layer.drawableSize = CGSizeMake(d->pp[0], d->pp[1]);
+            // D3DPRESENT_INTERVAL_IMMEDIATE (the game's vertical sync off):
+            // frames are not held to the display's refresh.
+            d->layer.displaySyncEnabled = !(d->pp[13] & 0x80000000u);
         }
     }
     set_default_states(d);
