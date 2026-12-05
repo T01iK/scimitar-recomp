@@ -85,7 +85,13 @@ struct Declaration : Native {
 struct Query : Native {
     static constexpr uint32_t kKind = 0xd3d90000u + 6;
     Query() { kind = kKind; }
+    ~Query() override;
     uint32_t type = 0;
+    // Occlusion (type 9): its counters in the renderer's visibility buffer
+    // (one per pass it spans), the batch it ended in, and the count once read.
+    std::vector<uint32_t> slots;
+    uint64_t batch = 0, asked = ~0ull, result = 0;
+    bool ended = false, resolved = false;
 };
 
 // A Set* call recorded between BeginStateBlock and EndStateBlock: the setter,
@@ -155,6 +161,9 @@ void r_draw_up(Device* d, uint32_t prim, uint32_t prims, uint32_t data, uint32_t
 void r_draw_indexed_up(Device* d, uint32_t prim, uint32_t vertices, uint32_t prims, uint32_t indices,
                        uint32_t index_format, uint32_t data, uint32_t stride);
 void r_present(Device* d);
+void r_query_issue(Device* d, Query* q, uint32_t flags);  // D3DISSUE_BEGIN (2) or D3DISSUE_END (1)
+// An occlusion query's sample count: 1 (S_FALSE) until the GPU has run it, then 0.
+uint32_t r_query_get(Device* d, Query* q, uint64_t* samples);
 void r_stretch_rect(Device* d, uint32_t src, uint32_t src_rect, uint32_t dst, uint32_t dst_rect, uint32_t filter);
 void r_read_back(Device* d, uint32_t src, uint32_t dst);  // GetRenderTargetData
 // Guest memory Metal can read in place, for buffers: 16-byte aligned.
