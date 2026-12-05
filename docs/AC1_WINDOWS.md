@@ -61,6 +61,31 @@ No C runtime DLL: the CRT is linked in. Direct3D, DirectInput and DirectSound ar
 interfaces, so behind the 5 graphics, input and sound imports there are a few hundred
 methods called through vtables.
 
+**The Steam release** (*Director's Cut Edition*, app 15100) carries the same
+build. Its `AssassinsCreed_Dx9.exe` (SHA-1 `a9ea476e70f076709cca59a802e26ec894432120`,
+24,666,760 bytes) has the same PE time stamp (2008-04-23 19:45:11), entry point,
+image base and section addresses, and lacks only the `.nidata` section: no
+`uplay32.dll` import, no DRM. With the discovery as of 2026-12, 128,892 of its
+128,974 functions translate (4,298,224 of 4,301,034 instructions); the rest are
+weak starts that are not code (`sldt`, `bndstx`, far pointers, segment
+registers). The port runs it unchanged: the intro, the title screen, and, played
+by hand, the Animus tutorial and the first memory.
+
+The Mac Steam client does not install the game, but its console
+(`steam://open/console`) downloads the Windows depots with
+`download_depot 15100 <depot>`:
+
+| Depot | Contents |
+|---|---|
+| 15101 | the executables, `binkw32.dll`, videos, `DataPC_Acre`, `_Arsuf`, `_SolomonTemple` |
+| 15102 | `DataPC.forge`, `DataPC_Common`, `_Damascus` |
+| 15103 | `DataPC_Extra`, `_Flashback_Paradise`, `_Jerusalem`, `_Kingdom` |
+| 15104 | `DataPC_Masyaf`, `_Memory_Corridor`, `_Present_Room`, `_Map_Menu`, `_LoadingRoom2`, `_Assassination_Talal`, `_StreamedSounds` |
+| 15105-15109 | `DataPC_StreamedSounds<lang>.forge` and localised videos: English, French, German, Italian, Spanish |
+
+No file is in two depots, so 15101-15104 and one voice pack copied into one folder
+make the game folder.
+
 **Exports**: 178, all from Ubisoft's DARE sound engine (`DareObjectFactory`,
 `SND_fn_*`), which is linked in and runs on DirectSound (with EAX).
 
