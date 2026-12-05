@@ -47,6 +47,14 @@ bool is_depth_format(uint32_t fmt) {
 uint32_t g_vt_surface, g_vt_texture, g_vt_cube, g_vt_volume, g_vt_vb, g_vt_ib, g_vt_vs, g_vt_ps, g_vt_decl,
     g_vt_query, g_vt_stateblock, g_vt_swapchain;
 
+// Released resources give their guest memory back: AC1 streams textures and
+// buffers as the player moves, and without this the guest heap ran out after
+// a while of play.
+Surface::~Surface() { gfree(data); }
+Buffer::~Buffer() {
+    if (mtl) r_buffer_release(mtl, offset, length);
+}
+
 uint32_t new_surface(uint32_t w, uint32_t h, uint32_t fmt, uint32_t usage, uint32_t pool, uint32_t container,
                      uint32_t level) {
     auto* s = new Surface;

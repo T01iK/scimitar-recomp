@@ -34,6 +34,7 @@ bool is_depth_format(uint32_t fmt);
 struct Surface : Native {
     static constexpr uint32_t kKind = 0xd3d90000u + 1;
     Surface() { kind = kKind; }
+    ~Surface() override;  // frees `data`
     uint32_t width = 0, height = 0, format = 0, usage = 0, pool = 0;
     uint32_t pitch = 0, data = 0;  // guest memory holding the texels (what LockRect hands out)
     uint32_t container = 0;        // the texture it is a level of, or 0
@@ -60,6 +61,7 @@ struct Texture : Native {
 struct Buffer : Native {
     static constexpr uint32_t kKind = 0xd3d90000u + 3;
     Buffer() { kind = kKind; }
+    ~Buffer() override;  // returns `data` to the Metal-visible memory
     uint32_t length = 0, usage = 0, format = 0, fvf = 0, pool = 0;
     uint32_t data = 0;               // guest address of the contents (in a Metal-visible block)
     id<MTLBuffer> mtl = nil;         // the block holding `data`
