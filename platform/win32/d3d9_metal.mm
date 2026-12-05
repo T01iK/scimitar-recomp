@@ -609,7 +609,7 @@ struct PipelineKeyHash {
 
 enum class Op : uint8_t {
     BeginPass, EndPass, Pipeline, DepthStencil, StencilRef, Cull, Fill, DepthBias, BlendColor, Viewport, Scissor,
-    VertexBytes, FragmentBytes, VertexBuffer, FragmentTexture, FragmentSampler, Draw, DrawIndexed, Run,
+    VertexBytes, FragmentBytes, VertexBuffer, FragmentTexture, FragmentSampler, Draw, DrawIndexed, Run, Visibility,
 };
 
 struct Cmd {
@@ -680,6 +680,10 @@ struct Renderer {
     // Scaled copies (StretchRect, Present): by destination format; samplers point, linear.
     std::map<MTLPixelFormat, id<MTLRenderPipelineState>> blit;
     id<MTLSamplerState> blit_samplers[2] = {};
+    // Occlusion queries: every pass counts into `vis`, a ring of 8-byte counters.
+    id<MTLBuffer> vis = nil;
+    uint32_t vis_next = 0;
+    Query* active_query = nullptr;
 };
 
 namespace {
@@ -726,6 +730,25 @@ void record_run(Renderer* r, std::function<void(id<MTLCommandBuffer>)> f) {
 }
 
 void dump_pass(Device* d);
+
+// A ring of 32,768 counters. Metal writes no visibility result at an offset of
+// 256 KB or more (measured on an M5: the count reads 0), so the ring stays
+// below that; with 1 MB, three quarters of the queries read "occluded" and the
+// game hid the world for seconds at a time.
+// ponytail: counters are reused without tracking; a query left unread for
+// ~150 frames (at ~200 a frame) would read a newer count.
+constexpr uint32_t kVisSize = 256u << 10;
+Renderer* g_renderer = nullptr;  // for Query's destructor
+
+// A counter for the active query in the pass being recorded.
+void bind_visibility(Renderer* r) {
+    const uint32_t off = r->vis_next;
+    r->vis_next = (off + 8) % kVisSize;
+    *(uint64_t*)((uint8_t*)r->vis.contents + off) = 0;
+    r->active_query->slots.push_back(off);
+    Cmd& c = record(r, Op::Visibility);
+    c.u[0] = MTLVisibilityResultModeCounting, c.u[1] = off;
+}
 
 void end_pass(Renderer* r) {
     static bool dumping = false;
@@ -804,6 +827,7 @@ void encode(Renderer* r, id<MTLCommandQueue> queue, Batch& b) {
                      indexBufferOffset:c.u[2] instanceCount:c.u[3] baseVertex:(NSInteger)(int64_t)c.u[4] baseInstance:0];
             break;
         case Op::Run: b.runs[c.u[0]](cb); break;
+        case Op::Visibility: [enc setVisibilityResultMode:(MTLVisibilityResultMode)c.u[0] offset:c.u[1]]; break;
         }
     }
     if (enc) [enc endEncoding];
@@ -909,9 +933,11 @@ bool pass(Device* d) {
         rp.renderTargetHeight = depth.tex.height;
     }
     r->pending_clear = false;
+    rp.visibilityResultBuffer = r->vis;
     record(r, Op::BeginPass).obj = rp;
     r->in_pass = true;
     r->ps = PassState{};
+    if (r->active_query) bind_visibility(r);
     return true;
 }
 
@@ -1596,6 +1622,8 @@ void r_init(Device* d) {
     d->renderer = r;
     d->mtl = metal_device();
     if (!d->queue) d->queue = [d->mtl newCommandQueue];
+    r->vis = [d->mtl newBufferWithLength:kVisSize options:MTLResourceStorageModeShared];
+    g_renderer = r;
     r->zeros = [d->mtl newBufferWithLength:256 options:MTLResourceStorageModeShared];
     std::memset(r->zeros.contents, 0, 256);
     for (auto& u : r->uploads) u = [d->mtl newBufferWithLength:kUploadSize options:MTLResourceStorageModeShared];
@@ -1621,7 +1649,10 @@ void r_reset(Device* d) {
     Renderer* r = d->renderer;
     wait_completed(r, submit(r, true));
     r->backbuffer_tex = view_of(d->backbuffer).tex;
-    if (d->layer) d->layer.drawableSize = CGSizeMake(d->pp[0], d->pp[1]);
+    if (d->layer) {
+        d->layer.drawableSize = CGSizeMake(d->pp[0], d->pp[1]);
+        d->layer.displaySyncEnabled = !(d->pp[13] & 0x80000000u);
+    }
 }
 
 void r_clear(Device* d, uint32_t flags, uint32_t color, float z, uint32_t stencil) {
@@ -1921,6 +1952,59 @@ void r_read_back(Device* d, uint32_t src, uint32_t dst) {
         wait_completed(r, submit(r, true));
         std::memcpy(gptr(b->data), out.contents, b->pitch * h);
     }
+}
+
+}  // namespace scimitar::win32::d3d9
+
+// ---- occlusion queries ----
+
+namespace scimitar::win32::d3d9 {
+
+Query::~Query() {
+    if (g_renderer && g_renderer->active_query == this) g_renderer->active_query = nullptr;
+}
+
+void r_query_issue(Device* d, Query* q, uint32_t flags) {
+    Renderer* r = d->renderer;
+    if (flags & 2) {  // D3DISSUE_BEGIN
+        q->slots.clear();
+        q->ended = q->resolved = false;
+        r->active_query = q;
+        if (r->in_pass) bind_visibility(r);
+    } else if (r->active_query == q) {  // D3DISSUE_END
+        if (r->in_pass) record(r, Op::Visibility).u[0] = MTLVisibilityResultModeDisabled;
+        r->active_query = nullptr;
+        q->batch = r->seq + 1;  // the batch being recorded
+        q->ended = true;
+    }
+}
+
+uint32_t r_query_get(Device* d, Query* q, uint64_t* samples) {
+    Renderer* r = d->renderer;
+    if (!q->ended) return 1;
+    if (!q->resolved) {
+        uint64_t completed;
+        {
+            std::lock_guard<std::mutex> l(r->lock);
+            completed = r->completed;
+        }
+        if (completed < q->batch) {
+            // The first poll in a frame is answered "not yet". A second one in
+            // the same frame means the game spins on it (AC1 polls about 100,000
+            // times a frame): its commands go to the GPU now, and the wait
+            // happens here rather than in the game's loop.
+            if (q->asked != d->frames) {
+                q->asked = d->frames;
+                return 1;
+            }
+            wait_completed(r, q->batch > r->seq ? submit(r, true) : q->batch);
+        }
+        q->result = 0;
+        for (uint32_t off : q->slots) q->result += *(const uint64_t*)((const uint8_t*)r->vis.contents + off);
+        q->resolved = true;
+    }
+    *samples = q->result;
+    return 0;
 }
 
 }  // namespace scimitar::win32::d3d9

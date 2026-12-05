@@ -47,6 +47,14 @@ bool is_depth_format(uint32_t fmt) {
 uint32_t g_vt_surface, g_vt_texture, g_vt_cube, g_vt_volume, g_vt_vb, g_vt_ib, g_vt_vs, g_vt_ps, g_vt_decl,
     g_vt_query, g_vt_stateblock, g_vt_swapchain;
 
+// Released resources give their guest memory back: AC1 streams textures and
+// buffers as the player moves, and without this the guest heap ran out after
+// a while of play.
+Surface::~Surface() { gfree(data); }
+Buffer::~Buffer() {
+    if (mtl) r_buffer_release(mtl, offset, length);
+}
+
 uint32_t new_surface(uint32_t w, uint32_t h, uint32_t fmt, uint32_t usage, uint32_t pool, uint32_t container,
                      uint32_t level) {
     auto* s = new Surface;
@@ -318,6 +326,9 @@ void d3d_CreateDevice(Context& c) {
             d->layer.device = d->mtl;
             d->layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
             d->layer.drawableSize = CGSizeMake(d->pp[0], d->pp[1]);
+            // D3DPRESENT_INTERVAL_IMMEDIATE (the game's vertical sync off):
+            // frames are not held to the display's refresh.
+            d->layer.displaySyncEnabled = !(d->pp[13] & 0x80000000u);
         }
     }
     set_default_states(d);
@@ -1154,12 +1165,22 @@ void dc_GetDeclaration(Context& c) {
 void qr_GetType(Context& c) { ret(c, as<Query>(arg(c, 0))->type, 1); }
 uint32_t query_size(uint32_t type) { return type == 9 ? 4 : type == 8 ? 4 : type == 2 ? 4 : 8; }
 void qr_GetDataSize(Context& c) { ret(c, query_size(as<Query>(arg(c, 0))->type), 1); }
-void qr_Issue(Context& c) { ret(c, D3D_OK, 2); }
+void qr_Issue(Context& c) {
+    Query* q = as<Query>(arg(c, 0));
+    if (q->type == 9 && g_device_object) r_query_issue(as<Device>(g_device_object), q, arg(c, 1));
+    ret(c, D3D_OK, 2);
+}
 void qr_GetData(Context& c) {
-    // Every query is done at once: events signalled, occlusion "all visible".
+    // Occlusion queries count the samples their draws passed on the GPU
+    // (S_FALSE until it has run them); other queries are done at once
+    // (events signalled).
     Query* q = as<Query>(arg(c, 0));
     const uint32_t data = arg(c, 1), size = arg(c, 2);
-    if (data && size >= 4) wr(data, q->type == 9 ? 100000 : 1);
+    uint64_t v = 1;
+    if (q->type == 9 && g_device_object) {
+        if (r_query_get(as<Device>(g_device_object), q, &v)) return ret(c, 1, 4);  // S_FALSE
+    }
+    if (data && size >= 4) wr(data, (uint32_t)v);
     if (data && size >= 8) wr(data + 4, 0);
     ret(c, D3D_OK, 4);
 }
