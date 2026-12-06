@@ -631,13 +631,15 @@ private:
             return emit("KIL " + x.text);
         }
         case kTex: case kTexLdl: {
-            if (vs_) return fail("texture fetch in a vertex program");
+            // Vertex shaders sample with texldl only (vs_3_0), as TXL: not ARB,
+            // an extension of this translator's own back end.
+            if (vs_ && in.op != kTexLdl) return fail("texture fetch in a vertex program");
             if (in.src.size() < 2 || in.src[1].type != kSampler) return fail("texture source");
             const int unit = in.src[1].num;
             auto it = targets_.find(unit);
             if (it == targets_.end()) return fail("undeclared sampler s" + std::to_string(unit));
-            // texldl's level of detail is not expressible in ARB: implicit LOD.
-            const char* op = in.op == kTex && in.control == 1 ? "TXP" : in.op == kTex && in.control == 2 ? "TXB" : "TEX";
+            // In pixel shaders texldl's level of detail is not expressible in ARB: implicit LOD.
+            const char* op = vs_ ? "TXL" : in.op == kTex && in.control == 1 ? "TXP" : in.op == kTex && in.control == 2 ? "TXB" : "TEX";
             const std::string suffix = ", texture[" + std::to_string(unit) + "], " + it->second;
             const std::string swz = swizzle_text(in.src[1].swizzle);
             if (swz.empty()) return write(op, d, {src(s(0))}, suffix);
