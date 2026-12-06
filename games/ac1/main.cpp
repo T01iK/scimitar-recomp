@@ -49,6 +49,11 @@ int main(int argc, char** argv) {
     char real[4096];
     if (realpath(exe.c_str(), real)) exe = real;
 
+    // At most 60 frames a second. Above that the game's ragdolls fly off and
+    // stretch, and hit reactions warp the body (known on Windows too, where
+    // players cap it at 60). SCIMITAR_MAX_FPS=0 removes the cap.
+    setenv("SCIMITAR_MAX_FPS", "60", 0);
+
     GuestMemory mem;
     LoadedImage image = load_image(mem, exe);
     if (!image.image->is_pe()) fatal("%s is not a Windows executable", exe.c_str());

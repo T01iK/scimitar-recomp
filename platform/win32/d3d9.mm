@@ -14,9 +14,11 @@
 #import <QuartzCore/CAMetalLayer.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <thread>
 #include <vector>
 
 #include "d3d9_internal.h"
@@ -409,6 +411,23 @@ void dv_Present(Context& c) {
     if (tracing() && (d->frames < 5 || d->frames % 300 == 0))
         trace("Present: frame %llu, %llu draws so far", (unsigned long long)d->frames, (unsigned long long)d->draws);
     r_present(d);
+    // SCIMITAR_MAX_FPS=N: at most N frames a second, evenly spaced, waited
+    // out after the frame is handed to the render thread. Games that step
+    // physics and animation by frame time can go wrong on short frames (AC1
+    // above 60 fps: ragdolls fly and stretch); the port sets their default.
+    static const double max_fps = std::getenv("SCIMITAR_MAX_FPS") ? std::atof(std::getenv("SCIMITAR_MAX_FPS")) : 0;
+    if (max_fps > 0) {
+        using clock = std::chrono::steady_clock;
+        static clock::time_point next = clock::now();
+        const auto period = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / max_fps));
+        auto now = clock::now();
+        if (now < next) {
+            // Sleep to just short of the deadline, then wait out the rest.
+            if (next - now > std::chrono::milliseconds(2)) std::this_thread::sleep_until(next - std::chrono::milliseconds(1));
+            while ((now = clock::now()) < next) {}
+        }
+        next = std::max(next + period, now);  // a late frame does not earn a burst of short ones
+    }
     ret(c, D3D_OK, 5);
 }
 
