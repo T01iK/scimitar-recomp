@@ -83,7 +83,8 @@ MouseState take_mouse_state() {
 
 // Scripted keys for unattended runs, as the Mac ports take them:
 // SCIMITAR_KEYS="frame:keycode[:hold],..." (Mac key codes: 36 Return, 49
-// Space, 53 Escape, 125 Down); a key is held `hold` frames (default 4).
+// Space, 53 Escape, 125 Down; mouse codes below); a key is held `hold` frames
+// (default 4).
 namespace {
 std::atomic<uint64_t> g_presented{0};
 }
@@ -117,9 +118,18 @@ void input_frame(uint64_t frame) {
         }
         return v;
     }();
+    // Codes from 1000 are the mouse: 1000 left button, 1001 right button,
+    // 1002/1003 turn right/left (20 counts a frame while held).
     for (const Press& p : script) {
-        if (frame == p.frame) window_key(p.key, true);
-        if (frame == p.frame + p.hold) window_key(p.key, false);
+        if (p.key >= 1002) {
+            if (frame >= p.frame && frame < p.frame + p.hold) mouse_event(0, p.key == 1002 ? 20 : -20, 0);
+        } else if (p.key >= 1000) {
+            if (frame == p.frame) mouse_event(p.key == 1000 ? 1 : 3, 0, 0);
+            if (frame == p.frame + p.hold) mouse_event(p.key == 1000 ? 2 : 4, 0, 0);
+        } else {
+            if (frame == p.frame) window_key(p.key, true);
+            if (frame == p.frame + p.hold) window_key(p.key, false);
+        }
     }
 }
 

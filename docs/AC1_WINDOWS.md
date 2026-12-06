@@ -265,7 +265,8 @@ flight).
 
 Debugging aids: `SCIMITAR_TRACE_WIN32=1` (shim log), `SCIMITAR_SCREENSHOT=dir`
 (+`SCIMITAR_SCREENSHOT_EVERY`, PPM of the back buffer, at most 1280 wide),
-`SCIMITAR_KEYS="frame:keycode[:hold],..."` (Mac key codes), and
+`SCIMITAR_KEYS="frame:keycode[:hold],..."` (Mac key codes; 1000 and 1001 are the
+left and right mouse buttons, 1002 and 1003 turn right and left while held), and
 `SCIMITAR_DISCOVERY_DEBUG=<hex address>` (why discovery dropped a weak start).
 The generated code is built with line tables: `dsymutil` plus `atos` name the
 generated line, whose comment is the guest instruction.
