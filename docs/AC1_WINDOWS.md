@@ -290,6 +290,6 @@ and makes `ac1` and `AC1.app`, which shows the launcher first. `$AC1_EXE` (the .
 or its folder) overrides the built-in location. `SCIMITAR_FULL_SCREEN=1` starts in
 full screen; `SCIMITAR_WIN32_CPUS` sets the processor count the game sees (4 by
 default). Frames are held to at most 60 a second (`SCIMITAR_MAX_FPS`, 0 for no
-limit): above 60 the game's ragdolls fly off and stretch and hit reactions warp the
-body, as on Windows, where players cap it the same way. Profiles and saves go to
+limit), as Windows players cap it. Known issue: bodies can still stretch after
+kills and hits; the cap does not fix that. Profiles and saves go to
 `~/Library/Application Support/scimitar-recomp/ac1`.
