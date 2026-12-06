@@ -609,7 +609,7 @@ struct PipelineKeyHash {
 
 enum class Op : uint8_t {
     BeginPass, EndPass, Pipeline, DepthStencil, StencilRef, Cull, Fill, DepthBias, BlendColor, Viewport, Scissor,
-    VertexBytes, FragmentBytes, VertexBuffer, FragmentTexture, FragmentSampler, Draw, DrawIndexed, Run,
+    VertexBytes, FragmentBytes, VertexBuffer, FragmentTexture, FragmentSampler, VertexTexture, VertexSampler, Draw, DrawIndexed, Run,
 };
 
 struct Cmd {
@@ -637,12 +637,12 @@ struct Batch {
 
 // What the current pass has set, so repeated settings are not recorded.
 struct PassState {
-    const void* obj[80] = {};
-    uint64_t val[80] = {};
-    bool set[80] = {};
+    const void* obj[96] = {};
+    uint64_t val[96] = {};
+    bool set[96] = {};
 };
 enum Slot { kPipeline, kDepthState, kStencilRef, kCull, kFill, kBias, kBlend, kViewport, kScissor, kVertexBuffer = 10,
-            kTexture = 41, kSampler = 57 };
+            kTexture = 41, kSampler = 57, kVertexTexture = 73, kVertexSampler = 77 };
 
 struct Renderer {
     // Game thread: the frame being recorded.
@@ -795,6 +795,8 @@ void encode(Renderer* r, id<MTLCommandQueue> queue, Batch& b) {
         case Op::VertexBuffer: [enc setVertexBuffer:(id<MTLBuffer>)c.obj offset:c.u[0] atIndex:c.index]; break;
         case Op::FragmentTexture: [enc setFragmentTexture:(id<MTLTexture>)c.obj atIndex:c.index]; break;
         case Op::FragmentSampler: [enc setFragmentSamplerState:(id<MTLSamplerState>)c.obj atIndex:c.index]; break;
+        case Op::VertexTexture: [enc setVertexTexture:(id<MTLTexture>)c.obj atIndex:c.index]; break;
+        case Op::VertexSampler: [enc setVertexSamplerState:(id<MTLSamplerState>)c.obj atIndex:c.index]; break;
         case Op::Draw:
             [enc drawPrimitives:(MTLPrimitiveType)c.u[0] vertexStart:c.u[1] vertexCount:c.u[2] instanceCount:c.u[3]];
             break;
@@ -1418,25 +1420,30 @@ bool prepare(Device* d, const Streams& st) {
             else vertex_buffer(1 + s, r->zeros, 0);
         }
     vertex_buffer(30, r->zeros, 0);
-    // Textures.
-    for (int u = 0; u < 16; u++) {
-        const arb::TexTarget t = cp->fragment.textures[u];
-        if (t == arb::TexTarget::None) continue;
+    // Textures: the pixel shader's samplers 0-15, the vertex shader's 0-3
+    // (D3DVERTEXTEXTURESAMPLER0-3, device slots 16-19).
+    auto bind_texture = [&](arb::TexTarget t, int slot, int index, bool vertex) {
         id<MTLTexture> tex = nil;
-        if (Texture* tx = as<Texture>(d->textures[u])) {
+        if (Texture* tx = as<Texture>(d->textures[slot])) {
             auto fb = r->feedback.find(tx);
             tex = fb != r->feedback.end() ? fb->second : sampled_view(tx);
         }
-        else if (Surface* sf = as<Surface>(d->textures[u])) tex = view_of(d->textures[u]).tex, (void)sf;
+        else if (Surface* sf = as<Surface>(d->textures[slot])) tex = view_of(d->textures[slot]).tex, (void)sf;
         const bool want_cube = t == arb::TexTarget::Cube, want_3d = t == arb::TexTarget::T3D;
         static const bool no_textures = std::getenv("SCIMITAR_D3D_NO_TEXTURES") != nullptr;  // debugging
         if (no_textures) tex = nil;
         if (!tex || (tex.textureType == MTLTextureTypeCube) != want_cube || (tex.textureType == MTLTextureType3D) != want_3d)
             tex = want_cube ? r->whitecube : want_3d ? r->white3d : r->white2d;
-        if (changed(r, kTexture + u, (__bridge const void*)tex, 0)) record(r, Op::FragmentTexture, (uint8_t)u).obj = tex;
-        id<MTLSamplerState> smp = sampler_of(r, d->sampler_state[u]);
-        if (changed(r, kSampler + u, (__bridge const void*)smp, 0)) record(r, Op::FragmentSampler, (uint8_t)u).obj = smp;
-    }
+        if (changed(r, (vertex ? kVertexTexture : kTexture) + index, (__bridge const void*)tex, 0))
+            record(r, vertex ? Op::VertexTexture : Op::FragmentTexture, (uint8_t)index).obj = tex;
+        id<MTLSamplerState> smp = sampler_of(r, d->sampler_state[slot]);
+        if (changed(r, (vertex ? kVertexSampler : kSampler) + index, (__bridge const void*)smp, 0))
+            record(r, vertex ? Op::VertexSampler : Op::FragmentSampler, (uint8_t)index).obj = smp;
+    };
+    for (int u = 0; u < 16; u++)
+        if (cp->fragment.textures[u] != arb::TexTarget::None) bind_texture(cp->fragment.textures[u], u, u, false);
+    for (int u = 0; u < 4; u++)
+        if (pv.textures[u] != arb::TexTarget::None) bind_texture(pv.textures[u], 16 + u, u, true);
     return true;
 }
 

@@ -162,6 +162,8 @@ const OpInfo kOps[] = {
     {"SUB", 2, OpKind::Vector, true, true},  {"SWZ", 1, OpKind::Swz, true, true},
     {"TEX", 1, OpKind::Tex, false, true},    {"TXB", 1, OpKind::Tex, false, true},
     {"TXP", 1, OpKind::Tex, false, true},    {"XPD", 2, OpKind::Vector, true, true},
+    // Not ARB: an explicit level of detail in a.w (D3D9 texldl), in either stage.
+    {"TXL", 1, OpKind::Tex, true, true},
 };
 
 struct Inst {
@@ -808,7 +810,9 @@ private:
         const std::string t = "tex" + u, s = "smp" + u;
         const std::string op = in.op->name;
         const bool proj = op == "TXP";
-        const std::string bias = op == "TXB" ? "bias(fx.lod_bias[" + u + "] + a.w)" : "bias(fx.lod_bias[" + u + "])";
+        const std::string bias = op == "TXL"   ? "level(a.w)"
+                                 : op == "TXB" ? "bias(fx.lod_bias[" + u + "] + a.w)"
+                                               : "bias(fx.lod_bias[" + u + "])";
         auto coord = [&](const char* c) { return proj ? std::string("a.") + c + " / a.w" : std::string("a.") + c; };
         switch (in.target) {
         case TexTarget::T1D: return t + ".sample(" + s + ", " + coord("x") + ")";
@@ -893,6 +897,23 @@ private:
         body_ += code + "    }\n";
     }
 
+    template <typename Arg> void texture_args(Arg& arg) const {
+        for (int u = 0; u < 16; u++) {
+            const char* type = nullptr;
+            switch (out_->textures[u]) {
+            case TexTarget::T1D: type = "texture1d<float>"; break;
+            case TexTarget::T2D: case TexTarget::Rect: type = "texture2d<float>"; break;
+            case TexTarget::T3D: type = "texture3d<float>"; break;
+            case TexTarget::Cube: type = "texturecube<float>"; break;
+            case TexTarget::Shadow2D: type = "depth2d<float>"; break;
+            case TexTarget::None: break;
+            }
+            if (!type) continue;
+            const std::string n = std::to_string(u);
+            arg(std::string(type) + " tex" + n + " [[texture(" + n + ")]], sampler smp" + n + " [[sampler(" + n + ")]]");
+        }
+    }
+
     void assemble() {
         const std::string& e = o_.entry;
         std::string s;
@@ -920,6 +941,7 @@ private:
             s += "};\n";
             if (out_->attribs) arg(e + "_in in [[stage_in]]");
             if (!out_->params.empty()) arg("constant float4* P [[buffer(0)]]");
+            texture_args(arg);
             s += "vertex " + e + "_out " + e + "(" + args + ") {\n" + locals;
             s += "    float4 o_pos = float4(0.0f, 0.0f, 0.0f, 1.0f);\n";
             for (int k = 0; k < (int)kVaryingCount; k++)
@@ -953,20 +975,7 @@ private:
             if (has_in) arg(e + "_in in [[stage_in]]");
             if (!out_->params.empty()) arg("constant float4* P [[buffer(0)]]");
             arg("constant arb_fixed& fx [[buffer(1)]]");
-            for (int u = 0; u < 16; u++) {
-                const char* type = nullptr;
-                switch (out_->textures[u]) {
-                case TexTarget::T1D: type = "texture1d<float>"; break;
-                case TexTarget::T2D: case TexTarget::Rect: type = "texture2d<float>"; break;
-                case TexTarget::T3D: type = "texture3d<float>"; break;
-                case TexTarget::Cube: type = "texturecube<float>"; break;
-                case TexTarget::Shadow2D: type = "depth2d<float>"; break;
-                case TexTarget::None: break;
-                }
-                if (!type) continue;
-                const std::string n = std::to_string(u);
-                arg(std::string(type) + " tex" + n + " [[texture(" + n + ")]], sampler smp" + n + " [[sampler(" + n + ")]]");
-            }
+            texture_args(arg);
             s += "fragment " + e + "_out " + e + "(" + args + ") {\n" + locals;
             for (int k = 0; k < 4; k++)
                 if (colours >> k & 1) s += "    float4 o_c" + std::to_string(k) + " = float4(0.0f);\n";
