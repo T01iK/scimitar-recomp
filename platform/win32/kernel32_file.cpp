@@ -284,6 +284,7 @@ W32(kernel32, SetFileAttributesA) { ret(c, 1, 2); }
 
 W32(kernel32, CreateDirectoryA) {
     const std::string path = host_path(gstr(arg(c, 0)));
+    trace("CreateDirectoryA(%s)", gstr(arg(c, 0)).c_str());
     if (::mkdir(path.c_str(), 0755) != 0) {
         set_last_error(errno == EEXIST ? 183 : error_from_errno(errno));
         return ret(c, 0, 2);

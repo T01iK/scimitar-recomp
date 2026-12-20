@@ -67,6 +67,7 @@ W32(shell32, SHGetSpecialFolderPathA) {
 
 W32(shell32, SHCreateDirectoryExA) {
     std::string p = host_path(gstr(arg(c, 1)));
+    trace("SHCreateDirectoryExA(%s)", gstr(arg(c, 1)).c_str());
     for (size_t k = 1; k <= p.size(); k++)
         if (k == p.size() || p[k] == '/') ::mkdir(p.substr(0, k).c_str(), 0755);
     ret(c, 0, 3);

@@ -196,6 +196,10 @@ if(APPLE)
     set_source_files_properties(tests/metal/arb_msl_test.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(arb_msl_test PRIVATE scimitar_arb_msl ${METAL_FW} ${FOUNDATION_FW})
     add_test(NAME arb_msl COMMAND arb_msl_test)
+    add_executable(visibility_test tests/metal/visibility_test.mm)
+    set_source_files_properties(tests/metal/visibility_test.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(visibility_test PRIVATE ${METAL_FW} ${FOUNDATION_FW})
+    add_test(NAME metal_visibility COMMAND visibility_test)
 
     # D3D9 bytecode -> ARB (the Windows release's shaders, docs/PC_DATA.md):
     # compiles translated programs with OpenGL and the ARB -> MSL translator.

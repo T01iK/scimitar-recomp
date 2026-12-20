@@ -265,7 +265,8 @@ flight).
 
 Debugging aids: `SCIMITAR_TRACE_WIN32=1` (shim log), `SCIMITAR_SCREENSHOT=dir`
 (+`SCIMITAR_SCREENSHOT_EVERY`, PPM of the back buffer, at most 1280 wide),
-`SCIMITAR_KEYS="frame:keycode[:hold],..."` (Mac key codes), and
+`SCIMITAR_KEYS="frame:keycode[:hold],..."` (Mac key codes; 1000 and 1001 are the
+left and right mouse buttons, 1002 and 1003 turn right and left while held), and
 `SCIMITAR_DISCOVERY_DEBUG=<hex address>` (why discovery dropped a weak start).
 The generated code is built with line tables: `dsymutil` plus `atos` name the
 generated line, whose comment is the guest instruction.
@@ -288,5 +289,7 @@ applied); EAX is reported absent.
 and makes `ac1` and `AC1.app`, which shows the launcher first. `$AC1_EXE` (the .exe
 or its folder) overrides the built-in location. `SCIMITAR_FULL_SCREEN=1` starts in
 full screen; `SCIMITAR_WIN32_CPUS` sets the processor count the game sees (4 by
-default). Profiles and saves go to
+default). Frames are held to at most 60 a second (`SCIMITAR_MAX_FPS`, 0 for no
+limit), as Windows players cap it. Known issue: bodies can still stretch after
+kills and hits; the cap does not fix that. Profiles and saves go to
 `~/Library/Application Support/scimitar-recomp/ac1`.

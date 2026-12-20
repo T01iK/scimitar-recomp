@@ -291,7 +291,10 @@ W32(kernel32, GetComputerNameExA) {
 
 W32(kernel32, GetLogicalDriveStringsA) {
     const uint32_t size = arg(c, 0), buf = arg(c, 1);
-    const char drives[] = "C:\\\0";
+    // C: (the game's folder) and D: (special folders: saves, settings;
+    // host_path). AC1's file system takes only the drives listed here: with
+    // C: alone, its save writer found no folder on D: and saved nothing.
+    const char drives[] = "C:\\\0D:\\\0";
     if (size >= sizeof drives) std::memcpy(gptr(buf), drives, sizeof drives);
     ret(c, sizeof drives - 1, 2);
 }
