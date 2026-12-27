@@ -262,10 +262,6 @@ void dv_SetDataFormat(Context& c) {
 void dv_SetEventNotification(Context& c) { ret(c, DI_OK, 2); }
 void dv_SetCooperativeLevel(Context& c) { ret(c, DI_OK, 3); }
 void dv_Poll(Context& c) { ret(c, DI_OK, 1); }
-void dv_EnumObjects(Context& c) {
-    trace("DirectInput EnumObjects(flags %x)", arg(c, 3));
-    ret(c, DI_OK, 4);
-}
 
 void dv_GetDeviceInfo(Context& c) {
     Device* d = as<Device>(arg(c, 0));
@@ -299,9 +295,13 @@ const char* key_name(uint32_t dik) {
         "B", "N", "M", ",", ".", "/", "Right Shift", "Num *", "Alt", "Space", "Caps Lock", "F1", "F2", "F3",
         "F4", "F5", "F6", "F7", "F8", "F9", "F10", "Num Lock", "Scroll Lock", "Num 7", "Num 8", "Num 9", "Num -",
         "Num 4", "Num 5", "Num 6", "Num +", "Num 1", "Num 2", "Num 3", "Num 0", "Num Del", nullptr, nullptr,
-        nullptr, "F11", "F12"};
+        "<", "F11", "F12"};
     if (dik < 0x59) return low[dik];
     switch (dik) {
+    case 0x64: return "F13";
+    case 0x65: return "F14";
+    case 0x66: return "F15";
+    case 0x8d: return "Num =";
     case 0x9c: return "Num Enter";
     case 0x9d: return "Right Ctrl";
     case 0xb5: return "Num /";
@@ -325,26 +325,10 @@ const char* key_name(uint32_t dik) {
     }
 }
 
-// GetObjectInfo(DIDEVICEOBJECTINSTANCE*, object, how): the mouse's axes
-// (offsets 0, 4, 8) and buttons (12-15), the keyboard's keys (offset = scan
-// code), the pad's as DIJOYSTATE lays them out; by offset (DIPH_BYOFFSET) or
-// by the type-and-instance ID GetObjectInfo returns (DIPH_BYID).
-void dv_GetObjectInfo(Context& c) {
-    Device* d = as<Device>(arg(c, 0));
-    const uint32_t info = arg(c, 1), obj = arg(c, 2), how = arg(c, 3);
-    const uint32_t size = rd(info);
-    uint32_t ofs = obj;
-    if (how == 2) {  // DIPH_BYID: instance << 8 | type
-        const uint32_t inst = (obj >> 8) & 0xffff, type = obj & 0xff;
-        if (d->keyboard) ofs = inst;
-        else if (type & 3) ofs = 4 * inst;  // axes
-        else ofs = (d->joystick ? 48 : 12) + inst;
-    } else if (how != 1) {
-        return ret(c, 0x80070002u, 4);  // DIERR_OBJECTNOTFOUND
-    }
+// The same DIDEVICEOBJECTINSTANCE is used for discovery and direct lookup.
+void put_object_info(const Device* d, uint32_t info, uint32_t size, uint32_t ofs) {
     const bool axis = !d->keyboard && ofs < (d->joystick ? 24u : 12u);
-    const bool exists = d->keyboard ? key_name(ofs) != nullptr : d->joystick ? ofs < 58 : ofs < 16;
-    if (!exists) return ret(c, 0x80070002u, 4);
+    wr(info, size);
     std::memset(gptr(info + 4), 0, size - 4);
     // guidType: GUID_XAxis.. {A36D02E0+n-C9F3-11CF-BFC7-444553540000}, GUID_Button
     // (A36D02F0), GUID_Key {55728220-D33C-11CF-...}.
@@ -362,6 +346,49 @@ void dv_GetObjectInfo(Context& c) {
     else std::snprintf(name, sizeof name, "Button %u", inst);
     if (g_wide) put_wstr(info + 32, 260, utf16(name));
     else put_str(info + 32, 260, name);
+}
+
+// Revelations builds the key labels for its HUD from EnumObjects at startup.
+// Only named keys have an object, and the offset is the DIK scan code.
+void dv_EnumObjects(Context& c) {
+    const Device* d = as<Device>(arg(c, 0));
+    const uint32_t cb = arg(c, 1), ref = arg(c, 2), flags = arg(c, 3);
+    trace("DirectInput EnumObjects(%s, flags %x)", kind(d), flags);
+    constexpr uint32_t kPushButton = 0x04;
+    if (d->keyboard && cb && (!flags || (flags & kPushButton))) {
+        const uint32_t size = g_wide ? 576 : 316;  // DIDEVICEOBJECTINSTANCEW / A
+        const uint32_t info = galloc(size);
+        for (uint32_t dik = 0; dik < 256; ++dik) {
+            if (!key_name(dik)) continue;
+            put_object_info(d, info, size, dik);
+            if (!call_guest(c, cb, {info, ref})) break;  // DIENUM_STOP
+        }
+        gfree(info);
+    }
+    ret(c, DI_OK, 4);
+}
+
+// GetObjectInfo(DIDEVICEOBJECTINSTANCE*, object, how): the mouse's axes
+// (offsets 0, 4, 8) and buttons (12-15), the keyboard's keys (offset = scan
+// code), the pad's as DIJOYSTATE lays them out; by offset (DIPH_BYOFFSET) or
+// by the type-and-instance ID GetObjectInfo returns (DIPH_BYID).
+void dv_GetObjectInfo(Context& c) {
+    Device* d = as<Device>(arg(c, 0));
+    const uint32_t info = arg(c, 1), obj = arg(c, 2), how = arg(c, 3);
+    const uint32_t size = rd(info);
+    if (size < 32 + (g_wide ? 520u : 260u)) return ret(c, DIERR_INVALIDPARAM, 4);
+    uint32_t ofs = obj;
+    if (how == 2) {  // DIPH_BYID: instance << 8 | type
+        const uint32_t inst = (obj >> 8) & 0xffff, type = obj & 0xff;
+        if (d->keyboard) ofs = inst;
+        else if (type & 3) ofs = 4 * inst;  // axes
+        else ofs = (d->joystick ? 48 : 12) + inst;
+    } else if (how != 1) {
+        return ret(c, 0x80070002u, 4);  // DIERR_OBJECTNOTFOUND
+    }
+    const bool exists = d->keyboard ? key_name(ofs) != nullptr : d->joystick ? ofs < 58 : ofs < 16;
+    if (!exists) return ret(c, 0x80070002u, 4);
+    put_object_info(d, info, size, ofs);
     ret(c, DI_OK, 4);
 }
 

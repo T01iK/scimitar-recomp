@@ -6,11 +6,24 @@
 // enough to round every operation correctly with a sticky bit.
 #include "scimitar/x87.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <utility>
 
+#pragma clang fp contract(off)
+
+namespace scimitar::sse {
+extern std::atomic<bool> g_non_nearest_seen;
+}
+
 namespace scimitar::x87 {
+
+namespace {
+inline bool host_fp_is_nearest() {
+    return !sse::g_non_nearest_seen.load(std::memory_order_relaxed);
+}
+}  // namespace
 
 namespace {
 
@@ -297,6 +310,58 @@ inline bool is_normal(F80 v) {
 }
 inline bool is_zero(F80 v) { return v.mant == 0 && (v.se & 0x7fff) != 0x7fff; }
 
+inline bool fits_precision(F80 v, int pc_bits) {
+    if (pc_bits == 0) return (v.mant & 0xffffffffffull) == 0;
+    if (pc_bits == 2) return (v.mant & 0x7ffull) == 0;
+    return true;
+}
+
+// Hardware IEEE float/double fast paths (exact, bit-for-bit identical to x87):
+// Valid only when host FPCR is nearest-even without FTZ/DAZ, x87 RC == 0,
+// both operands are exact in float (PC=0) or double (PC=2), and their exponents
+// lie well inside the safe range so overflow, underflow, and subnormals are
+// mathematically impossible (no double rounding, exact +0 on cancellation).
+inline bool is_exact_f32_safe(F80 v) {
+    const uint32_t e = v.se & 0x7fffu;
+    return (e - (16383u - 60u)) <= 120u && (v.mant >> 63) && (v.mant & 0xffffffffffull) == 0;
+}
+inline float f80_to_exact_f32(F80 v) {
+    const uint32_t e = (uint32_t)(v.se & 0x7fffu) - 16383u + 127u;
+    const uint32_t bits = ((uint32_t)(v.se & 0x8000u) << 16) | (e << 23) | (uint32_t)((v.mant >> 40) & 0x7fffffu);
+    float f;
+    std::memcpy(&f, &bits, 4);
+    return f;
+}
+inline F80 f32_to_f80_exact(float f) {
+    uint32_t bits;
+    std::memcpy(&bits, &f, 4);
+    const uint32_t e = bits >> 23 & 0xffu;
+    const uint16_t sign = (uint16_t)(bits >> 16 & 0x8000u);
+    if (e == 0) return {0, sign};
+    return {0x8000000000000000ull | ((uint64_t)(bits & 0x7fffffu) << 40), (uint16_t)(sign | (e - 127u + 16383u))};
+}
+
+inline bool is_exact_f64_safe(F80 v) {
+    const uint32_t e = v.se & 0x7fffu;
+    return (e - (16383u - 450u)) <= 900u && (v.mant >> 63) && (v.mant & 0x7ffull) == 0;
+}
+inline double f80_to_exact_f64(F80 v) {
+    const uint64_t e = (uint64_t)(v.se & 0x7fffu) - 16383ull + 1023ull;
+    const uint64_t bits = ((uint64_t)(v.se & 0x8000u) << 48) | (e << 52) | ((v.mant >> 11) & 0xfffffffffffffull);
+    double d;
+    std::memcpy(&d, &bits, 8);
+    return d;
+}
+inline F80 f64_to_f80_exact(double d) {
+    uint64_t bits;
+    std::memcpy(&bits, &d, 8);
+    const uint64_t e = bits >> 52 & 0x7ffu;
+    const uint16_t sign = (uint16_t)(bits >> 48 & 0x8000u);
+    if (e == 0) return {0, sign};
+    return {0x8000000000000000ull | ((bits & 0xfffffffffffffull) << 11),
+            (uint16_t)(sign | (uint32_t)(e - 1023u + 16383u))};
+}
+
 template <typename T> inline bool round_up(int rc, bool sign, T rest, T half, bool odd) {
     switch (rc) {
     case 0: return rest > half || (rest == half && odd);
@@ -336,7 +401,26 @@ inline bool round_normal(u128 p, int32_t e, bool sign, int prec, int rc, F80* ou
 }
 
 inline bool fast_mul(const X87& s, F80 a, F80 b, F80* out) {
+    const bool za = is_zero(a), zb = is_zero(b);
+    if (za || zb) {
+        if ((za || is_normal(a)) && (zb || is_normal(b))) {
+            *out = {0, (uint16_t)((a.se ^ b.se) & 0x8000u)};
+            return true;
+        }
+        return false;
+    }
     if (!is_normal(a) || !is_normal(b)) return false;
+    const int pc = s.cw >> 8 & 3;
+    if ((s.cw & 0x0c00u) == 0 && host_fp_is_nearest()) {
+        if (pc == 0 && is_exact_f32_safe(a) && is_exact_f32_safe(b)) {
+            *out = f32_to_f80_exact(f80_to_exact_f32(a) * f80_to_exact_f32(b));
+            return true;
+        }
+        if (pc == 2 && is_exact_f64_safe(a) && is_exact_f64_safe(b)) {
+            *out = f64_to_f80_exact(f80_to_exact_f64(a) * f80_to_exact_f64(b));
+            return true;
+        }
+    }
     u128 p = (u128)a.mant * b.mant;
     int32_t e = (int32_t)(a.se & 0x7fff) + (int32_t)(b.se & 0x7fff) - 16383;
     if (p >> 127) e++;
@@ -345,7 +429,32 @@ inline bool fast_mul(const X87& s, F80 a, F80 b, F80* out) {
 }
 
 inline bool fast_add(const X87& s, F80 a, F80 b, F80* out) {
+    const int pc = s.cw >> 8 & 3;
+    const bool za = is_zero(a), zb = is_zero(b);
+    if (za || zb) {
+        if (za && zb) {
+            const uint16_t sa = a.se & 0x8000u, sb = b.se & 0x8000u;
+            *out = {0, sa == sb ? sa : (uint16_t)(rounding(s) == 1 ? 0x8000u : 0u)};
+            return true;
+        }
+        const F80 nz = za ? b : a;
+        if (is_normal(nz) && fits_precision(nz, pc)) {
+            *out = nz;
+            return true;
+        }
+        return false;
+    }
     if (!is_normal(a) || !is_normal(b)) return false;
+    if ((s.cw & 0x0c00u) == 0 && host_fp_is_nearest()) {
+        if (pc == 0 && is_exact_f32_safe(a) && is_exact_f32_safe(b)) {
+            *out = f32_to_f80_exact(f80_to_exact_f32(a) + f80_to_exact_f32(b));
+            return true;
+        }
+        if (pc == 2 && is_exact_f64_safe(a) && is_exact_f64_safe(b)) {
+            *out = f64_to_f80_exact(f80_to_exact_f64(a) + f80_to_exact_f64(b));
+            return true;
+        }
+    }
     int32_t ea = a.se & 0x7fff, eb = b.se & 0x7fff;
     if (ea < eb || (ea == eb && a.mant < b.mant)) {
         std::swap(a, b);
@@ -365,6 +474,32 @@ inline bool fast_add(const X87& s, F80 a, F80 b, F80* out) {
     return round_normal(r << lz, ea + 1 - lz, sign, precision(s), rounding(s), out);
 }
 
+inline bool fast_sub(const X87& s, F80 a, F80 b, F80* out) {
+    if ((is_normal(a) || is_zero(a)) && (is_normal(b) || is_zero(b))) return fast_add(s, a, chs(b), out);
+    return false;
+}
+
+inline bool fast_div(const X87& s, F80 a, F80 b, F80* out) {
+    if (!is_normal(b)) return false;
+    if (is_zero(a)) {
+        *out = {0, (uint16_t)((a.se ^ b.se) & 0x8000u)};
+        return true;
+    }
+    if (!is_normal(a)) return false;
+    const int pc = s.cw >> 8 & 3;
+    if ((s.cw & 0x0c00u) == 0 && host_fp_is_nearest()) {
+        if (pc == 0 && is_exact_f32_safe(a) && is_exact_f32_safe(b)) {
+            *out = f32_to_f80_exact(f80_to_exact_f32(a) / f80_to_exact_f32(b));
+            return true;
+        }
+        if (pc == 2 && is_exact_f64_safe(a) && is_exact_f64_safe(b)) {
+            *out = f64_to_f80_exact(f80_to_exact_f64(a) / f80_to_exact_f64(b));
+            return true;
+        }
+    }
+    return false;
+}
+
 inline bool fast_from_f32(uint32_t bits, F80* out) {
     const uint32_t e = bits >> 23 & 0xff, f = bits & 0x7fffff;
     const uint16_t sign = (uint16_t)(bits >> 16 & 0x8000);
@@ -372,6 +507,23 @@ inline bool fast_from_f32(uint32_t bits, F80* out) {
     if (e == 0 || e == 0xff) return false;
     *out = {0x8000000000000000ull | (uint64_t)f << 40, (uint16_t)(sign | (e - 127 + 16383))};
     return true;
+}
+
+inline bool fast_from_f64(uint64_t bits, F80* out) {
+    const uint64_t e = bits >> 52 & 0x7ffu, f = bits & 0xfffffffffffffull;
+    const uint16_t sign = (uint16_t)(bits >> 48 & 0x8000u);
+    if (e == 0 && f == 0) return *out = {0, sign}, true;
+    if (e == 0 || e == 0x7ffu) return false;
+    *out = {0x8000000000000000ull | (f << 11), (uint16_t)(sign | (uint32_t)(e - 1023u + 16383u))};
+    return true;
+}
+
+inline F80 fast_from_int(int64_t v) {
+    if (v == 0) return {0, 0};
+    const uint16_t sign = v < 0 ? 0x8000u : 0u;
+    const uint64_t m = v < 0 ? 0ull - (uint64_t)v : (uint64_t)v;
+    const int lz = __builtin_clzll(m);
+    return {m << lz, (uint16_t)(sign | (uint32_t)(16383 + 63 - lz))};
 }
 
 inline bool fast_to_f32(const X87& s, F80 v, uint32_t* out) {
@@ -382,7 +534,7 @@ inline bool fast_to_f32(const X87& s, F80 v, uint32_t* out) {
     if (e < -126 || e > 127) return false;
     uint64_t kept = v.mant >> 40;
     const uint64_t rest = v.mant & ((1ull << 40) - 1);
-    if (round_up(rounding(s), sign, rest, 1ull << 39, kept & 1)) {
+    if (rest && round_up(rounding(s), sign, rest, 1ull << 39, kept & 1)) {
         kept++;
         if (kept >> 24) {
             kept >>= 1;
@@ -394,19 +546,49 @@ inline bool fast_to_f32(const X87& s, F80 v, uint32_t* out) {
     return true;
 }
 
+inline bool fast_to_f64(const X87& s, F80 v, uint64_t* out) {
+    const bool sign = v.se >> 15;
+    if (is_zero(v)) return *out = (uint64_t)sign << 63, true;
+    if (!is_normal(v)) return false;
+    int32_t e = (int32_t)(v.se & 0x7fff) - 16383;
+    if (e < -1022 || e > 1023) return false;
+    uint64_t kept = v.mant >> 11;
+    const uint64_t rest = v.mant & 0x7ffull;
+    if (rest && round_up(rounding(s), sign, rest, 1ull << 10, kept & 1)) {
+        kept++;
+        if (kept >> 53) {
+            kept >>= 1;
+            e++;
+        }
+    }
+    if (e > 1023) return false;
+    *out = ((uint64_t)sign << 63) | ((uint64_t)(e + 1023) << 52) | (kept & 0xfffffffffffffull);
+    return true;
+}
+
 inline bool fast_to_int(const X87& s, F80 v, int bits, bool truncate, int64_t* out) {
     if (is_zero(v)) return *out = 0, true;
     if (!is_normal(v)) return false;
     const int32_t e = (int32_t)(v.se & 0x7fff) - 16383;
-    if (e < -64 || e > 62) return false;
+    if (e > 62) return false;
     const bool sign = v.se >> 15;
-    const int shift = 63 - e;  // 1..127
-    u128 ip = (u128)v.mant >> shift;
-    const u128 rest = (u128)v.mant & (((u128)1 << shift) - 1), half = (u128)1 << (shift - 1);
-    if (round_up(truncate ? 3 : rounding(s), sign, rest, half, (ip & 1) != 0)) ip++;
-    const u128 limit = (u128)1 << (bits - 1);
+    const int rc = truncate ? 3 : rounding(s);
+    if (e < 0) {
+        bool inc = false;
+        if (rc == 0) inc = (e == -1) && ((v.mant & ((1ull << 63) - 1)) != 0);
+        else if (rc == 1) inc = sign;
+        else if (rc == 2) inc = !sign;
+        const uint64_t ip = inc ? 1ull : 0ull;
+        *out = (int64_t)(sign ? 0ull - ip : ip);
+        return true;
+    }
+    const int shift = 63 - e;  // 1..63
+    uint64_t ip = v.mant >> shift;
+    const uint64_t rest = v.mant & ((1ull << shift) - 1);
+    if (rest && round_up(rc, sign, rest, 1ull << (shift - 1), (ip & 1) != 0)) ip++;
+    const uint64_t limit = 1ull << (bits - 1);
     if (sign ? ip > limit : ip >= limit) return false;
-    *out = (int64_t)(sign ? 0 - (uint64_t)ip : (uint64_t)ip);
+    *out = (int64_t)(sign ? 0ull - ip : ip);
     return true;
 }
 
@@ -429,15 +611,11 @@ inline bool fast_compare(F80 a, F80 b, int* out) {
 }  // namespace
 
 
-void set_qemu_compat(bool on) { g_qemu = on; }
+namespace {
 
-F80 from_f32(uint32_t bits) {
-    if (F80 r; g_fast && fast_from_f32(bits, &r)) return r;
-    return exact(from_ieee(bits, 24, 8));
-}
-F80 from_f64(uint64_t bits) { return exact(from_ieee(bits, 53, 11)); }
-
-F80 from_int(int64_t v) {
+[[gnu::noinline]] F80 slow_from_f32(uint32_t bits) { return exact(from_ieee(bits, 24, 8)); }
+[[gnu::noinline]] F80 slow_from_f64(uint64_t bits) { return exact(from_ieee(bits, 53, 11)); }
+[[gnu::noinline]] F80 slow_from_int(int64_t v) {
     U u;
     if (v == 0) return exact(u);
     u.cls = kFinite;
@@ -448,28 +626,20 @@ F80 from_int(int64_t v) {
     normalize(u);
     return exact(u);
 }
+[[gnu::noinline]] uint32_t slow_to_f32(const X87& s, F80 v) { return (uint32_t)pack_ieee(unpack(v), 24, 8, rounding(s)); }
+[[gnu::noinline]] uint64_t slow_to_f64(const X87& s, F80 v) { return pack_ieee(unpack(v), 53, 11, rounding(s)); }
 
-uint32_t to_f32(const X87& s, F80 v) {
-    if (uint32_t r; g_fast && fast_to_f32(s, v, &r)) return r;
-    return (uint32_t)pack_ieee(unpack(v), 24, 8, rounding(s));
-}
-uint64_t to_f64(const X87& s, F80 v) { return pack_ieee(unpack(v), 53, 11, rounding(s)); }
-
-int64_t to_int(const X87& s, F80 v, int bits, bool truncate) {
-    if (int64_t r; g_fast && fast_to_int(s, v, bits, truncate, &r)) return r;
+[[gnu::noinline]] int64_t slow_to_int(const X87& s, F80 v, int bits, bool truncate) {
     const int64_t indefinite = (int64_t)(~0ull << (bits - 1));  // e.g. 0x8000 sign-extended
     const U u = unpack(v);
-    // QEMU's 32- and 64-bit fisttp saturate positive overflow (and NaN) to the
-    // maximum; its 16-bit form stores the indefinite like the hardware.
     const int64_t positive_overflow = g_qemu && truncate && bits >= 32 ? ~indefinite : indefinite;
     if (u.cls == kZeroC) return 0;
     if (u.cls == kNaN) return positive_overflow;
     if (u.cls == kInf) return u.sign ? indefinite : positive_overflow;
     if (u.exp >= 64) return u.sign ? indefinite : positive_overflow;
-    // Integer part and the bits below it.
     u128 ip, rest, half;
-    const int shift = kTop - u.exp;  // >= 63
-    if (shift >= 128) {  // |value| < 0.5
+    const int shift = kTop - u.exp;
+    if (shift >= 128) {
         ip = 0;
         rest = u.sig;
         half = ~(u128)0;
@@ -487,13 +657,12 @@ int64_t to_int(const X87& s, F80 v, int bits, bool truncate) {
     default: break;
     }
     if (inc) ip++;
-    const u128 limit = (u128)1 << (bits - 1);  // |min|
+    const u128 limit = (u128)1 << (bits - 1);
     if (u.sign ? ip > limit : ip >= limit) return u.sign ? indefinite : positive_overflow;
     return (int64_t)(u.sign ? 0 - (uint64_t)ip : (uint64_t)ip);
 }
 
-F80 add(const X87& s, F80 fa, F80 fb) {
-    if (F80 r; g_fast && fast_add(s, fa, fb, &r)) return r;
+[[gnu::noinline]] F80 slow_add(const X87& s, F80 fa, F80 fb) {
     U a = unpack(fa), b = unpack(fb);
     const int rc = rounding(s);
     if (a.cls == kNaN || b.cls == kNaN) return propagate(a, b);
@@ -528,14 +697,13 @@ F80 add(const X87& s, F80 fa, F80 fb) {
     return pack(r, precision(s), rc);
 }
 
-F80 sub(const X87& s, F80 a, F80 b) {
+[[gnu::noinline]] F80 slow_sub(const X87& s, F80 a, F80 b) {
     const U ua = unpack(a), ub = unpack(b);
     if (ua.cls == kNaN || ub.cls == kNaN) return propagate(ua, ub);  // signs unchanged
-    return add(s, a, chs(b));
+    return slow_add(s, a, chs(b));
 }
 
-F80 mul(const X87& s, F80 fa, F80 fb) {
-    if (F80 r; g_fast && fast_mul(s, fa, fb, &r)) return r;
+[[gnu::noinline]] F80 slow_mul(const X87& s, F80 fa, F80 fb) {
     const U a = unpack(fa), b = unpack(fb);
     if (a.cls == kNaN || b.cls == kNaN) return propagate(a, b);
     U r;
@@ -546,16 +714,15 @@ F80 mul(const X87& s, F80 fa, F80 fb) {
         return exact(r);
     }
     if (a.cls == kZeroC || b.cls == kZeroC) return exact(r);
-    // 64-bit significands (leading one at bit 63) multiply exactly into 128 bits.
     const uint64_t ma = (uint64_t)(a.sig >> 63), mb = (uint64_t)(b.sig >> 63);
     r.cls = kFinite;
-    r.sig = (u128)ma * mb;  // value = sig * 2^(ea + eb - 126)
+    r.sig = (u128)ma * mb;
     r.exp = a.exp + b.exp;
     normalize(r);
     return pack(r, precision(s), rounding(s));
 }
 
-F80 div(const X87& s, F80 fa, F80 fb) {
+[[gnu::noinline]] F80 slow_div(const X87& s, F80 fa, F80 fb) {
     const U a = unpack(fa), b = unpack(fb);
     if (a.cls == kNaN || b.cls == kNaN) return propagate(a, b);
     U r;
@@ -565,15 +732,14 @@ F80 div(const X87& s, F80 fa, F80 fb) {
         r.cls = kInf;
         return exact(r);
     }
-    if (b.cls == kInf) return exact(r);  // zero
+    if (b.cls == kInf) return exact(r);
     if (b.cls == kZeroC) {
         if (a.cls == kZeroC) return kIndefinite;
-        r.cls = kInf;  // division by zero (masked)
+        r.cls = kInf;
         return exact(r);
     }
     if (a.cls == kZeroC) return exact(r);
     const uint64_t ma = (uint64_t)(a.sig >> 63), mb = (uint64_t)(b.sig >> 63);
-    // Q = floor(ma * 2^k / mb) in [2^126, 2^127), by two 128/64 divisions.
     const int k = ma >= mb ? 126 : 127;
     const u128 n1 = (u128)ma << (k - 64);
     const u128 q1 = n1 / mb, r1 = n1 % mb;
@@ -584,6 +750,79 @@ F80 div(const X87& s, F80 fa, F80 fb) {
     r.exp = a.exp - b.exp - (k - 126);
     normalize(r);
     return pack(r, precision(s), rounding(s));
+}
+
+[[gnu::noinline]] int slow_compare(F80 fa, F80 fb) {
+    const U a = unpack(fa), b = unpack(fb);
+    if (a.cls == kNaN || b.cls == kNaN) return 2;
+    auto key = [](const U& u, int* cls) { *cls = u.cls == kZeroC ? 0 : u.cls == kInf ? 2 : 1; };
+    int ca, cb;
+    key(a, &ca);
+    key(b, &cb);
+    if (ca == 0 && cb == 0) return 0;
+    auto mag = [](const U& u, int cls, const U& v, int vcls) {
+        if (cls != vcls) return cls < vcls ? -1 : 1;
+        if (cls != 1) return 0;
+        if (u.exp != v.exp) return u.exp < v.exp ? -1 : 1;
+        return u.sig == v.sig ? 0 : u.sig < v.sig ? -1 : 1;
+    };
+    const bool sa = ca != 0 && a.sign, sb = cb != 0 && b.sign;
+    if (sa != sb) return sa ? -1 : 1;
+    const int m = mag(a, ca, b, cb);
+    return sa ? -m : m;
+}
+
+}  // namespace
+
+void set_qemu_compat(bool on) { g_qemu = on; }
+void set_fast_path(bool on) { g_fast = on; }
+
+F80 from_f32(uint32_t bits) {
+    if (F80 r; g_fast && fast_from_f32(bits, &r)) return r;
+    return slow_from_f32(bits);
+}
+F80 from_f64(uint64_t bits) {
+    if (F80 r; g_fast && fast_from_f64(bits, &r)) return r;
+    return slow_from_f64(bits);
+}
+
+F80 from_int(int64_t v) {
+    if (g_fast) return fast_from_int(v);
+    return slow_from_int(v);
+}
+
+uint32_t to_f32(const X87& s, F80 v) {
+    if (uint32_t r; g_fast && fast_to_f32(s, v, &r)) return r;
+    return slow_to_f32(s, v);
+}
+uint64_t to_f64(const X87& s, F80 v) {
+    if (uint64_t r; g_fast && fast_to_f64(s, v, &r)) return r;
+    return slow_to_f64(s, v);
+}
+
+int64_t to_int(const X87& s, F80 v, int bits, bool truncate) {
+    if (int64_t r; g_fast && fast_to_int(s, v, bits, truncate, &r)) return r;
+    return slow_to_int(s, v, bits, truncate);
+}
+
+F80 add(const X87& s, F80 fa, F80 fb) {
+    if (F80 r; g_fast && fast_add(s, fa, fb, &r)) return r;
+    return slow_add(s, fa, fb);
+}
+
+F80 sub(const X87& s, F80 a, F80 b) {
+    if (F80 r; g_fast && fast_sub(s, a, b, &r)) return r;
+    return slow_sub(s, a, b);
+}
+
+F80 mul(const X87& s, F80 fa, F80 fb) {
+    if (F80 r; g_fast && fast_mul(s, fa, fb, &r)) return r;
+    return slow_mul(s, fa, fb);
+}
+
+F80 div(const X87& s, F80 fa, F80 fb) {
+    if (F80 r; g_fast && fast_div(s, fa, fb, &r)) return r;
+    return slow_div(s, fa, fb);
 }
 
 namespace {
@@ -605,24 +844,7 @@ F80 from_double(double d) {
 
 int compare(F80 fa, F80 fb) {
     if (int r; g_fast && fast_compare(fa, fb, &r)) return r;
-    const U a = unpack(fa), b = unpack(fb);
-    if (a.cls == kNaN || b.cls == kNaN) return 2;
-    auto key = [](const U& u, int* cls) { *cls = u.cls == kZeroC ? 0 : u.cls == kInf ? 2 : 1; };
-    int ca, cb;
-    key(a, &ca);
-    key(b, &cb);
-    if (ca == 0 && cb == 0) return 0;  // +0 == -0
-    // Magnitude order, then sign.
-    auto mag = [](const U& u, int cls, const U& v, int vcls) {
-        if (cls != vcls) return cls < vcls ? -1 : 1;
-        if (cls != 1) return 0;
-        if (u.exp != v.exp) return u.exp < v.exp ? -1 : 1;
-        return u.sig == v.sig ? 0 : u.sig < v.sig ? -1 : 1;
-    };
-    const bool sa = ca != 0 && a.sign, sb = cb != 0 && b.sign;
-    if (sa != sb) return sa ? -1 : 1;
-    const int m = mag(a, ca, b, cb);
-    return sa ? -m : m;
+    return slow_compare(fa, fb);
 }
 
 void examine(X87& s) {
@@ -718,7 +940,7 @@ void load_env(X87& s, const uint8_t* p) {
     std::memcpy(&cw, p, 2);
     std::memcpy(&sw, p + 4, 2);
     std::memcpy(&tags, p + 8, 2);
-    s.cw = cw;
+    load_cw(s, cw);
     s.sw = sw & ~0x3800;
     s.top = sw >> 11 & 7;
     s.valid = 0;

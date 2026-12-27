@@ -101,6 +101,21 @@ namespace {
 
 using namespace shell;
 
+// Optional timing workaround for Brotherhood's Pax Romana cutscene.
+// Keep the real display modes so the saved resolution still matches.
+constexpr uint16_t kKeyF8 = 100;
+std::atomic<int> g_fps_limit{0};
+
+void pace_frame() {
+    const int fps = g_fps_limit.load();
+    if (!fps) return;
+    using Clock = std::chrono::steady_clock;
+    static thread_local Clock::time_point last;
+    const auto period = std::chrono::nanoseconds((1'000'000'000LL + fps - 1) / fps);
+    if (last != Clock::time_point{}) std::this_thread::sleep_until(last + period);
+    last = Clock::now();  // Do not catch up with short frames after a stall.
+}
+
 struct Shell {
     NSWindow* window = nil;
     NSView* view = nil;  // the GL view, a subview of the window's content view
@@ -383,6 +398,15 @@ void pump(Context& c) {
             switch (t) {
             case NSEventTypeKeyDown:
                 if (e.modifierFlags & NSEventModifierFlagCommand) break;  // menu shortcuts (Cmd-Q)
+                if (e.keyCode == kKeyF8 && g_fps_limit.load()) {
+                    if (!e.ARepeat) {
+                        const int fps = g_fps_limit.load() == 60 ? 30 : 60;
+                        g_fps_limit.store(fps);
+                        show_notice(fps == 60 ? "60 FPS limit" : "30 FPS limit", 3);
+                    }
+                    to_app = false;
+                    break;
+                }
                 if (e.keyCode == kKeyF6) {
                     if (!e.ARepeat) toggle_stats();
                     to_app = false;
@@ -408,7 +432,8 @@ void pump(Context& c) {
                 break;
             case NSEventTypeKeyUp:
                 if (e.modifierFlags & NSEventModifierFlagCommand) break;
-                if (e.keyCode == kKeyF6 || e.keyCode == kKeyF4 || (e.keyCode == kKeyF13 && g_metal)) {
+                if (e.keyCode == kKeyF6 || e.keyCode == kKeyF4 || (e.keyCode == kKeyF13 && g_metal) ||
+                    (e.keyCode == kKeyF8 && g_fps_limit.load())) {
                     to_app = false;
                     break;
                 }
@@ -501,6 +526,11 @@ using namespace shell;
 void ov_MacApplicationInit(Context& c) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        const NSInteger fps = [[NSBundle.mainBundle objectForInfoDictionaryKey:@"ScimitarFPSLimit"] integerValue];
+        if (fps == 60 || fps == 30) {
+            g_fps_limit.store((int)fps);
+            game::log("Frame limit: %ld FPS (F8 toggles 30/60)\n", (long)fps);
+        }
         // Full screen sits below a camera housing: the display's modes include
         // that area, which full screen fills without bars.
         for (NSScreen* s in NSScreen.screens)
@@ -632,6 +662,7 @@ void ov_MacSetContextOpenGL(Context& c) {
 
 // void MacUpdateOpenGL(void): presents the frame (and counts it, shell_common.mm).
 void ov_MacUpdateOpenGL(Context& c) {
+    pace_frame();
     count_frame([](int* w, int* h, std::vector<uint8_t>* px) {
         if (g_metal) return scimitar::metal::read_default(w, h, px);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);

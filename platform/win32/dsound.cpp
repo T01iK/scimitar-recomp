@@ -65,6 +65,7 @@ struct Listener {
 struct Buffer : Native {
     bool primary = false, playing = false, looping = false;
     uint32_t flags = 0, size = 0, data = 0;
+    std::shared_ptr<uint32_t> data_owner;
     uint32_t rate = 44100, channels = 2, bits = 16, block = 4;
     double pos = 0;  // play cursor, in frames (mixer-driven)
     int32_t volume = 0, pan = 0;
@@ -76,15 +77,18 @@ struct Buffer : Native {
         g_buffers.insert(this);
     }
     Buffer(const Buffer& o) : Native(o) {
-        primary = o.primary, flags = o.flags, size = o.size, data = o.data, rate = o.rate;
+        primary = o.primary, flags = o.flags, size = o.size, data = o.data, data_owner = o.data_owner, rate = o.rate;
         channels = o.channels, bits = o.bits, block = o.block, volume = o.volume, pan = o.pan, frequency = o.frequency;
         is3d = o.is3d, p3d = o.p3d;
         std::lock_guard<std::mutex> l(g_mix_lock);
         g_buffers.insert(this);
     }
     ~Buffer() override {
-        std::lock_guard<std::mutex> l(g_mix_lock);
-        g_buffers.erase(this);
+        {
+            std::lock_guard<std::mutex> l(g_mix_lock);
+            g_buffers.erase(this);
+        }
+        data_owner.reset();
     }
     uint32_t frames() const { return size / block; }
     uint32_t position() const { return (uint32_t)pos * block % std::max(1u, size); }
@@ -238,6 +242,10 @@ void ds_CreateSoundBuffer(Context& c) {
     b->size = b->primary ? 65536 : rd(desc + 8);
     read_format(b, rd(desc + 16));
     b->data = galloc(b->size + 16);
+    b->data_owner = std::shared_ptr<uint32_t>(new uint32_t(b->data), [](uint32_t* p) {
+        if (*p) gfree(*p);
+        delete p;
+    });
     std::memset(gptr(b->data), b->bits == 8 ? 0x80 : 0, b->size);
     start_mixer();
     trace("CreateSoundBuffer(flags %08x, %u bytes, %u Hz, %u ch, %u bits)", b->flags, b->size, b->rate,

@@ -130,9 +130,57 @@ float f32(uint32_t bits) {
 
 struct D3D : Native {};
 
+// Keep 60 Hz available for existing settings and the other Windows games.
+// As with modes(), use the main display's mode at startup.
+static uint32_t adapter_refresh() {
+    static const uint32_t hz = []() -> uint32_t {
+        if (process().game_id != "acr") return 60;
+        CGDisplayModeRef m = CGDisplayCopyDisplayMode(CGMainDisplayID());
+        if (!m) return 60;
+        const double rate = CGDisplayModeGetRefreshRate(m);
+        CGDisplayModeRelease(m);
+        return rate >= 119.5 ? 120 : 60;
+    }();
+    return hz;
+}
+
+static void set_presentation_parameters(Device* d, uint32_t pp) {
+    for (int k = 0; k < 14; k++) d->pp[k] = rd(pp + 4 * k);
+    // FullScreen_RefreshRateInHz is zero for the default rate and in windowed mode.
+    d->refresh_hz = d->pp[12] == 60 ? 60 : adapter_refresh();
+    d->next_present = {};
+    trace("Refresh: requested %u Hz, effective %u Hz", d->pp[12], d->refresh_hz);
+}
+
+// Height in points of the camera housing (notch) on the main display, or 0.
+static uint32_t main_display_safe_top() {
+    static const uint32_t top = []() -> uint32_t {
+        __block uint32_t inset = 0;
+        auto read = ^{
+            @autoreleasepool {
+                const CGDirectDisplayID main_id = CGMainDisplayID();
+                for (NSScreen* s in NSScreen.screens) {
+                    if ([s.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == main_id) {
+                        if (@available(macOS 12.0, *)) {
+                            const double t = s.safeAreaInsets.top;
+                            if (t > 0.5) inset = (uint32_t)std::lround(t);
+                        }
+                        break;
+                    }
+                }
+            }
+        };
+        if ([NSThread isMainThread]) read();
+        else dispatch_sync(dispatch_get_main_queue(), read);
+        return inset;
+    }();
+    return top;
+}
+
 // The adapter's modes, smallest first: common ones up to the main display's
-// size in pixels, the desktop's size in points (GetAdapterDisplayMode's), and
-// on a Retina display its pixels, the panel's own resolution (the last).
+// size in pixels, the desktop's size in points, the notch-safe fullscreen area
+// (in points and pixels on displays with a camera housing), and on a Retina
+// display its pixels, the panel's own resolution (the last).
 const std::vector<std::pair<uint32_t, uint32_t>>& modes() {
     static const std::vector<std::pair<uint32_t, uint32_t>> list = [] {
         const CGDirectDisplayID d = CGMainDisplayID();
@@ -144,6 +192,13 @@ const std::vector<std::pair<uint32_t, uint32_t>>& modes() {
             CGDisplayModeRelease(m);
         }
         if (!pixels.first || !pixels.second) pixels = {1920, 1080};
+        const uint32_t safe_top = main_display_safe_top();
+        std::pair<uint32_t, uint32_t> safe_points{0, 0}, safe_pixels{0, 0};
+        if (safe_top > 0 && points.second > safe_top) {
+            safe_points = {points.first, points.second - safe_top};
+            const uint32_t px_top = (uint32_t)std::lround((double)safe_top * pixels.second / points.second);
+            if (pixels.second > px_top) safe_pixels = {pixels.first, pixels.second - px_top};
+        }
         static const uint32_t kCommon[][2] = {{800, 600},   {1024, 768},  {1152, 864},  {1280, 720},
                                               {1280, 800},  {1280, 1024}, {1440, 900},  {1600, 900},
                                               {1680, 1050}, {1920, 1080}, {1920, 1200}, {2560, 1440},
@@ -151,7 +206,7 @@ const std::vector<std::pair<uint32_t, uint32_t>>& modes() {
         std::vector<std::pair<uint32_t, uint32_t>> out;
         for (const auto& m : kCommon)
             if (m[0] <= pixels.first && m[1] <= pixels.second) out.emplace_back(m[0], m[1]);
-        for (const auto& m : {points, pixels})
+        for (const auto& m : {safe_points, points, safe_pixels, pixels})
             if (m.first && m.second && std::find(out.begin(), out.end(), m) == out.end()) out.push_back(m);
         std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
             return (uint64_t)a.first * a.second < (uint64_t)b.first * b.second;
@@ -176,22 +231,47 @@ void d3d_GetAdapterIdentifier(Context& c) {
     ret(c, D3D_OK, 4);
 }
 
-void d3d_GetAdapterModeCount(Context& c) { ret(c, arg(c, 2) == FMT_X8R8G8B8 ? (uint32_t)modes().size() : 0, 3); }
+static uint32_t rates_per_mode() { return adapter_refresh() == 120 ? 2 : 1; }
+
+void d3d_GetAdapterModeCount(Context& c) {
+    ret(c, arg(c, 2) == FMT_X8R8G8B8 ? (uint32_t)modes().size() * rates_per_mode() : 0, 3);
+}
 
 void d3d_EnumAdapterModes(Context& c) {
     const uint32_t fmt = arg(c, 2), k = arg(c, 3), out = arg(c, 4);
-    if (fmt != FMT_X8R8G8B8 || k >= modes().size()) return ret(c, D3DERR_INVALIDCALL, 5);
-    wr(out, modes()[k].first), wr(out + 4, modes()[k].second), wr(out + 8, 60), wr(out + 12, FMT_X8R8G8B8);
+    const uint32_t rates = rates_per_mode(), index = k / rates;
+    if (fmt != FMT_X8R8G8B8 || index >= modes().size()) return ret(c, D3DERR_INVALIDCALL, 5);
+    wr(out, modes()[index].first), wr(out + 4, modes()[index].second);
+    wr(out + 8, k % rates ? 120 : 60), wr(out + 12, FMT_X8R8G8B8);
     ret(c, D3D_OK, 5);
 }
 
 void d3d_GetAdapterDisplayMode(Context& c) {
     const uint32_t out = arg(c, 2);
-    int w = 1920, h = 1080;
-    @autoreleasepool {
-        if (NSScreen* s = NSScreen.mainScreen) w = (int)s.frame.size.width, h = (int)s.frame.size.height;
-    }
-    wr(out, (uint32_t)w), wr(out + 4, (uint32_t)h), wr(out + 8, 60), wr(out + 12, FMT_X8R8G8B8);
+    static const std::pair<uint32_t, uint32_t> current = []() -> std::pair<uint32_t, uint32_t> {
+        const CGDirectDisplayID d = CGMainDisplayID();
+        std::pair<uint32_t, uint32_t> points{(uint32_t)CGDisplayPixelsWide(d), (uint32_t)CGDisplayPixelsHigh(d)};
+        if (!points.first || !points.second) points = {1920, 1080};
+        std::pair<uint32_t, uint32_t> pixels = points;
+        if (CGDisplayModeRef m = CGDisplayCopyDisplayMode(d)) {
+            const uint32_t w = (uint32_t)CGDisplayModeGetPixelWidth(m), h = (uint32_t)CGDisplayModeGetPixelHeight(m);
+            if (w > pixels.first && h > pixels.second) pixels = {w, h};
+            CGDisplayModeRelease(m);
+        }
+        const uint32_t safe_top = main_display_safe_top();
+        // Revelations defaults to the panel's native Retina resolution (below
+        // any camera housing) so menus and gameplay render crisp 1:1 on Retina.
+        if (process().game_id == "acr") {
+            if (safe_top > 0 && points.second > safe_top) {
+                const uint32_t px_top = (uint32_t)std::lround((double)safe_top * pixels.second / points.second);
+                if (pixels.second > px_top) return {pixels.first, pixels.second - px_top};
+            }
+            return pixels;
+        }
+        if (safe_top > 0 && points.second > safe_top) return {points.first, points.second - safe_top};
+        return points;
+    }();
+    wr(out, current.first), wr(out + 4, current.second), wr(out + 8, adapter_refresh()), wr(out + 12, FMT_X8R8G8B8);
     ret(c, D3D_OK, 3);
 }
 
@@ -297,7 +377,7 @@ void d3d_CreateDevice(Context& c) {
     if (!rd(pp)) wr(pp, (uint32_t)w);
     if (!rd(pp + 4)) wr(pp + 4, (uint32_t)h);
     if (!rd(pp + 8)) wr(pp + 8, FMT_X8R8G8B8);
-    for (int k = 0; k < 14; k++) d->pp[k] = rd(pp + 4 * k);
+    set_presentation_parameters(d, pp);
     trace("CreateDevice(hwnd %x, behavior %08x): %ux%u fmt %u, windowed %u, depth %u fmt %u, interval %08x",
           d->hwnd, behavior, d->pp[0], d->pp[1], d->pp[2], d->pp[8], d->pp[9], d->pp[10], d->pp[13]);
     // Direct3D drops the x87 to single precision unless asked not to.
@@ -352,7 +432,7 @@ void dv_GetDeviceCaps(Context& c) {
 void dv_GetDisplayMode(Context& c) {
     Device* d = dev(c);
     const uint32_t out = arg(c, 2);
-    wr(out, d->pp[0]), wr(out + 4, d->pp[1]), wr(out + 8, 60), wr(out + 12, FMT_X8R8G8B8);
+    wr(out, d->pp[0]), wr(out + 4, d->pp[1]), wr(out + 8, d->refresh_hz), wr(out + 12, FMT_X8R8G8B8);
     ret(c, D3D_OK, 3);
 }
 void dv_GetCreationParameters(Context& c) {
@@ -374,7 +454,7 @@ void dv_Reset(Context& c) {
     if (!rd(pp)) wr(pp, (uint32_t)w);
     if (!rd(pp + 4)) wr(pp + 4, (uint32_t)h);
     if (!rd(pp + 8)) wr(pp + 8, FMT_X8R8G8B8);
-    for (int k = 0; k < 14; k++) d->pp[k] = rd(pp + 4 * k);
+    set_presentation_parameters(d, pp);
     trace("Reset: %ux%u, back buffer %08x", d->pp[0], d->pp[1], d->backbuffer);
     d->backbuffer = reset_surface(d->backbuffer, d->pp[0], d->pp[1], d->pp[2], 1);
     bind(d->render_targets[0], d->backbuffer);
@@ -690,7 +770,7 @@ void recordable(Context& c) {
     Recorded r;
     r.fn = F;
     for (int k = 1; k < N; k++) r.args.push_back(arg(c, k));
-    if (Obj > 0) add_ref(arg(c, Obj));
+    if (Obj > 0) r.obj = arg(c, Obj), add_ref(r.obj);
     if (Ptr > 0 && arg(c, Ptr)) {
         const uint32_t bytes = Fixed ? (uint32_t)Fixed : (uint32_t)Per * arg(c, Count);
         r.ptr = Ptr;
@@ -822,6 +902,7 @@ uint32_t make_shader(bool vertex, uint32_t tokens) {
             p += 4 * n;
         }
     }
+    r_prepare_shader(s);
     return create(vertex ? g_vt_vs : g_vt_ps, s);
 }
 
@@ -925,6 +1006,7 @@ void dv_CreateQuery(Context& c) {
     if (!out) return ret(c, D3D_OK, 3);
     auto* q = new Query;
     q->type = type;
+    q->renderer = as<Device>(arg(c, 0))->renderer;
     wr(out, create(g_vt_query, q));
     ret(c, D3D_OK, 3);
 }
@@ -952,6 +1034,7 @@ template <uint32_t Type> void rs_GetType(Context& c) { ret(c, Type, 1); }
 void sf_GetContainer(Context& c) {
     Surface* s = as<Surface>(arg(c, 0));
     if (!s || !s->container) return ret(c, E_NOINTERFACE, 3);
+    add_ref(s->container);
     wr(arg(c, 2), s->container);
     ret(c, D3D_OK, 3);
 }
@@ -1154,12 +1237,18 @@ void dc_GetDeclaration(Context& c) {
 void qr_GetType(Context& c) { ret(c, as<Query>(arg(c, 0))->type, 1); }
 uint32_t query_size(uint32_t type) { return type == 9 ? 4 : type == 8 ? 4 : type == 2 ? 4 : 8; }
 void qr_GetDataSize(Context& c) { ret(c, query_size(as<Query>(arg(c, 0))->type), 1); }
-void qr_Issue(Context& c) { ret(c, D3D_OK, 2); }
+void qr_Issue(Context& c) {
+    Query* q = as<Query>(arg(c, 0));
+    ret(c, q->type == QUERY_OCCLUSION ? r_issue_visibility(q, arg(c, 1)) : D3D_OK, 2);
+}
 void qr_GetData(Context& c) {
-    // Every query is done at once: events signalled, occlusion "all visible".
     Query* q = as<Query>(arg(c, 0));
     const uint32_t data = arg(c, 1), size = arg(c, 2);
-    if (data && size >= 4) wr(data, q->type == 9 ? 100000 : 1);
+    if (q->type == QUERY_OCCLUSION) {
+        if (data && size < 4) return ret(c, D3DERR_INVALIDCALL, 4);
+        return ret(c, r_get_visibility(q, data, arg(c, 3) & 1), 4);  // D3DGETDATA_FLUSH
+    }
+    if (data && size >= 4) wr(data, 1);
     if (data && size >= 8) wr(data + 4, 0);
     ret(c, D3D_OK, 4);
 }
@@ -1325,6 +1414,10 @@ struct ConstantTable : Native {
     std::vector<ConstantInfo> constants;  // the table's, then array elements made on demand
     std::map<uint32_t, size_t> handles;   // handle -> index
     std::vector<uint32_t> handle_of;      // index -> handle
+    ~ConstantTable() override {
+        if (blob) gfree(blob);
+        for (uint32_t h : handle_of) gfree(h);
+    }
     uint32_t handle(size_t k) {
         while (handle_of.size() <= k) {
             const uint32_t h = galloc(4);

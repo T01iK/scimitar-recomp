@@ -48,7 +48,7 @@ it.
 | *Assassin's Creed Brotherhood* | Mac 1.0.0 | macOS | **Playable.** Menus, Story Mode from the start to the arrival in Rome (Monteriggioni, the siege), saves, keyboard and mouse, game pads. Known: occasional stutter at camera cuts in cutscenes. Multiplayer is not supported. |
 | *Assassin's Creed Brotherhood* | Mac 1.0.0 | iPhone, iPad | **Playable with a game pad or keyboard and mouse.** The story from the start to the arrival in Rome, as on the Mac (played on an iPhone 17). |
 | *Assassin's Creed* (2007) | Windows | macOS | The opening in the Abstergo lab, the Animus menus and the Animus tutorial, at about 50 fps at 2560x1440. Later parts are untested. ([docs/AC1_WINDOWS.md](docs/AC1_WINDOWS.md)) |
-| *Assassin's Creed Revelations* | Windows | macOS | Menus, voiced videos, gameplay on Animus Island. Known issues in [docs/ACR_WINDOWS.md](docs/ACR_WINDOWS.md). |
+| *Assassin's Creed Revelations* | Windows | macOS | Menus, voiced videos and Story Mode through the first meeting with Yusuf in Constantinople. See [docs/ACR_WINDOWS.md](docs/ACR_WINDOWS.md). |
 | *Prince of Persia* (2008) | Windows | macOS | From the title screen to the first canyon's gameplay, at 110-120 fps at 2560x1440. Later parts are untested. ([docs/POP_WINDOWS.md](docs/POP_WINDOWS.md)) |
 
 "Playable" means played through those parts by hand and in scripted runs, not
@@ -324,6 +324,7 @@ anywhere, such as `/Applications`; it points to the installed game.
 | Cmd-Return | full screen or window |
 | F4 | graphics menu (arrow keys choose and change) |
 | F6 | frame rate, CPU and memory |
+| F8 | switch between 30 and 60 fps in AC2 and Brotherhood on macOS when the app’s `Info.plist` sets `ScimitarFPSLimit` to 30 or 60 |
 | Cmd-Q | quit |
 
 The Mac games' saves are in `~/Library/Application Support/scimitar-recomp/`, one

@@ -77,6 +77,11 @@ inline void set_compare(X87& s, int r) {
 void examine(X87& s);
 // The status word as fnstsw stores it.
 inline uint16_t status(const X87& s) { return (uint16_t)((s.sw & ~0x3800u) | (s.top & 7) << 11); }
+// FLDCW and environment restores ignore reserved bits. Bit 6 reads as one,
+// including when the guest writes 0x0e3f. The MSVC math dispatch checks it.
+inline void load_cw(X87& s, uint16_t cw) {
+    s.cw = (cw & 0x1f3f) | 0x0040;
+}
 // fninit.
 inline void init(X87& s) {
     s.top = 0;

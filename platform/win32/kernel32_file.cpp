@@ -176,6 +176,7 @@ W32(kernel32, WriteFile) {
         r = ::pwrite(f->fd, gptr(buf), n, off);
         wr(ov, 0);
         wr(ov + 4, r < 0 ? 0 : (uint32_t)r);
+        if (rd(ov + 16)) signal_event(rd(ov + 16));
         if (r >= 0) overlapped_done(h, ov, (uint32_t)r);
     } else {
         std::lock_guard<std::mutex> l(f->lock);

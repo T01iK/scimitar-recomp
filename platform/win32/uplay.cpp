@@ -59,10 +59,12 @@ void imp_upc_r1_loader_UPLAY_PRODUCT_ReleaseProductList(Context& c) {
     if (const uint32_t list = arg32(c, 0)) heap::release(*c.mem, list);
     shim_return(c, 1);
 }
-// int UPLAY_ACH_Write(unsigned achievement, UPLAY_Overlapped*)
+// int UPLAY_ACH_Write(unsigned achievement): synchronous in ACR (1 cdecl
+// argument, no overlapped parameter); returns 0 on success (1 = bad
+// achievement, 2 = failed). Reading a second stack argument would dereference
+// the caller's saved EBP and corrupt its stack frame.
 void imp_upc_r1_loader_UPLAY_ACH_Write(Context& c) {
-    complete(c, arg32(c, 1), 0);
-    shim_return(c, 1);
+    shim_return(c, 0);
 }
 
 }  // namespace scimitar::imports

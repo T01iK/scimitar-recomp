@@ -15,10 +15,13 @@
 // function addresses (register_host_function), so the game's virtual calls
 // reach native methods. The native state hangs off a table keyed by the
 // object's guest address.
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -82,10 +85,19 @@ constexpr uint32_t kCurrentProcess = 0xffffffffu, kCurrentThread = 0xfffffffeu;
 
 // Waitable objects: events, semaphores, mutexes, threads (WaitFor*Object*).
 struct Waitable : Object {
+    std::mutex wait_lock;
+    std::condition_variable wait_cv;
+    uint64_t wait_epoch = 0;
+    std::atomic<uint32_t> waiters{0};
+    std::atomic<uint32_t> multi_waiters{0};
     // Takes the object if it is signalled (resets auto-reset events, counts a
     // semaphore down, takes a mutex); true if it was.
     virtual bool try_acquire() = 0;
     virtual bool signalled() const = 0;
+    // Wakes waiters on this object (one or all), plus WaitForMultipleObjects
+    // waiters only if any are currently waiting on this handle.
+    void notify(bool all = true);
+    bool wait_single(uint32_t ms);
 };
 // Sets an event (CreateEventA's), as SetEvent does.
 void signal_event(uint32_t handle);
@@ -150,6 +162,9 @@ struct DynamicRegistrar {
 // Debugging: SCIMITAR_TRACE_WIN32 logs every shim call that uses trace().
 bool tracing();
 [[gnu::format(printf, 1, 2)]] void trace(const char* fmt, ...);
+
+// Optional shutdown hook (e.g. flushing the D3D9 pipeline cache before _exit).
+void flush_before_exit();
 
 }  // namespace scimitar::win32
 

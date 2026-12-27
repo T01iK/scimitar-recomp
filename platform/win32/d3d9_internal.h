@@ -4,6 +4,8 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
+#include <atomic>
+#include <chrono>
 #include <map>
 #include <memory>
 #include <string>
@@ -30,6 +32,14 @@ constexpr uint32_t FMT_DXT1 = 0x31545844, FMT_DXT2 = 0x32545844, FMT_DXT3 = 0x33
 uint32_t format_pitch(uint32_t fmt, uint32_t w);
 uint32_t format_rows(uint32_t fmt, uint32_t h);
 bool is_depth_format(uint32_t fmt);
+void release(uint32_t obj);
+void r_destroy_shader(void* compiled);
+void r_buffer_release(id<MTLBuffer> buffer, uint32_t offset, uint32_t length);
+
+inline uint64_t next_object_uid() {
+    static std::atomic<uint64_t> next{1};
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
 
 struct Surface : Native {
     static constexpr uint32_t kKind = 0xd3d90000u + 1;
@@ -40,6 +50,9 @@ struct Surface : Native {
     uint32_t level = 0, face = 0;
     id<MTLTexture> tex = nil;      // standalone surfaces (render targets, depth): their own texture
     bool dirty = false;            // guest data newer than the texture
+    ~Surface() override {
+        if (data) gfree(data);
+    }
 };
 
 struct Texture : Native {
@@ -50,6 +63,7 @@ struct Texture : Native {
     std::vector<uint32_t> surfaces;  // guest Surface objects: level-major, faces within (cube)
     uint32_t lod = 0;
     id<MTLTexture> tex = nil;
+    id<MTLTexture> sampled_view = nil;  // swizzled view for sampling render-target textures
     bool dirty = true;               // some level's guest data is newer than the texture
     bool used = false;               // handed to a draw since `tex` was made
     ~Texture() override {
@@ -66,26 +80,39 @@ struct Buffer : Native {
     uint32_t offset = 0;             // `data` inside it
     bool index = false;
     bool used = false;               // bound by a draw since its memory last changed
+    ~Buffer() override {
+        r_buffer_release(mtl, offset, length);
+    }
 };
 
 struct Shader : Native {
     static constexpr uint32_t kKind = 0xd3d90000u + 4;
-    Shader() { kind = kKind; }
+    Shader() : uid(next_object_uid()) { kind = kKind; }
+    uint64_t uid = 0;
     bool vertex = false;
     std::vector<uint32_t> tokens;
     void* compiled = nullptr;        // the renderer's translation (d3d9_metal.mm)
+    ~Shader() override {
+        r_destroy_shader(compiled);
+    }
 };
 
 struct Declaration : Native {
     static constexpr uint32_t kKind = 0xd3d90000u + 5;
-    Declaration() { kind = kKind; }
+    Declaration() : uid(next_object_uid()) { kind = kKind; }
+    uint64_t uid = 0;
     std::vector<uint8_t> elements;  // D3DVERTEXELEMENT9 array, 8 bytes each, with its end marker
 };
 
+struct VisibilityQuery;
+struct Renderer;
+constexpr uint32_t QUERY_OCCLUSION = 9;
 struct Query : Native {
     static constexpr uint32_t kKind = 0xd3d90000u + 6;
     Query() { kind = kKind; }
     uint32_t type = 0;
+    Renderer* renderer = nullptr;
+    std::shared_ptr<VisibilityQuery> visibility;
 };
 
 // A Set* call recorded between BeginStateBlock and EndStateBlock: the setter,
@@ -94,6 +121,7 @@ struct Query : Native {
 struct Recorded {
     GuestFn fn = nullptr;
     std::vector<uint32_t> args;
+    uint32_t obj = 0;           // referenced object kept alive by the block
     int ptr = -1;               // which argument is a pointer (1-based, as arg())
     std::vector<uint8_t> blob;  // the data it points to
     uint32_t guest = 0;         // that data in guest memory, made on first Apply
@@ -103,9 +131,13 @@ struct StateBlock : Native {
     static constexpr uint32_t kKind = 0xd3d90000u + 7;
     StateBlock() { kind = kKind; }
     std::vector<Recorded> calls;  // recorded blocks: replayed by Apply
+    ~StateBlock() override {
+        for (const Recorded& r : calls) {
+            if (r.guest) gfree(r.guest);
+            if (r.obj) release(r.obj);
+        }
+    }
 };
-
-struct Renderer;
 
 struct Device : Native {
     static constexpr uint32_t kKind = 0xd3d90000u + 8;
@@ -113,6 +145,8 @@ struct Device : Native {
     StateBlock* recording = nullptr;  // between BeginStateBlock and EndStateBlock
     uint32_t hwnd = 0, behavior = 0;
     uint32_t pp[14] = {};  // D3DPRESENT_PARAMETERS
+    uint32_t refresh_hz = 60;
+    std::chrono::steady_clock::time_point next_present{};
     uint32_t d3d = 0;      // the IDirect3D9 that made it
     uint32_t backbuffer = 0, depth = 0;
     uint32_t render_targets[4] = {}, depth_stencil = 0;
@@ -148,6 +182,9 @@ void bind(uint32_t& slot, uint32_t obj);
 bool frame_traced(const Device* d);  // SCIMITAR_D3D_TRACE_FRAME(S)
 void r_init(Device* d);
 void r_reset(Device* d);
+void r_prepare_shader(const Shader* s);
+uint32_t r_issue_visibility(Query* q, uint32_t flags);
+uint32_t r_get_visibility(Query* q, uint32_t data, bool flush);
 void r_clear(Device* d, uint32_t flags, uint32_t color, float z, uint32_t stencil);
 void r_draw(Device* d, uint32_t prim, uint32_t start_vertex, uint32_t prims);
 void r_draw_indexed(Device* d, uint32_t prim, int32_t base_vertex, uint32_t start_index, uint32_t prims);

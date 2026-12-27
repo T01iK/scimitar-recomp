@@ -2,11 +2,13 @@
 
 #include <cxxabi.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cinttypes>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <map>
 
 #include "macho.h"
@@ -336,8 +338,9 @@ void flag_effects(Insn& i) {
 
 class Emitter {
 public:
-    Emitter(std::string* out, const Image* image, EmitResult* res, const DecodedFunction* fn)
-        : out_(out), image_(image), res_(res), fn_(fn) {}
+    Emitter(std::string* out, const Image* image, EmitResult* res, const DecodedFunction* fn,
+            const FlagMap* flags)
+        : out_(out), image_(image), res_(res), fn_(fn), flags_(flags) {}
 
     void line(const std::string& s) { *out_ += "        " + s + "\n"; }
 
@@ -347,14 +350,18 @@ public:
         if (want & PF) line(fmt("%spf = parity(r);", indent));
     }
 
-    // PE: functions may be entered with live flags (code split at a start
-    // discovery found inside it, conditional tail calls), so transfers to
-    // other functions other than calls pass them in the Context's eflags.
+    // PE: functions may be entered with live flags (split functions, tail calls,
+    // CRT math helpers), and CRT helpers may return live flags in c.eflags.
     bool passes_flags() const { return image_ && image_->is_pe(); }
     void store_flags() {
         if (passes_flags())
             line("c.eflags = (c.eflags & ~0x8d5u) | (uint32_t)cf | (uint32_t)pf << 2 | (uint32_t)zf << 6 | "
                  "(uint32_t)sf << 7 | (uint32_t)of << 11;");
+    }
+    void load_flags() {
+        if (passes_flags())
+            line("cf = c.eflags & 1; pf = c.eflags >> 2 & 1; zf = c.eflags >> 6 & 1; "
+                 "sf = c.eflags >> 7 & 1; of = c.eflags >> 11 & 1;");
     }
 
     void push_return(const Insn& i) {
@@ -465,7 +472,7 @@ public:
             line(fmt("x87::set(%s, 0, x87::abs(x87::get(%s, 0)));", F, F));
             return;
         case ZYDIS_MNEMONIC_FLDCW:
-            line(fmt("%s.cw = rd16(M, %s);", F, ea(o[0]).c_str()));
+            line(fmt("x87::load_cw(%s, rd16(M, %s));", F, ea(o[0]).c_str()));
             return;
         case ZYDIS_MNEMONIC_FNSTCW:
             line(fmt("wr16(M, %s, %s.cw);", ea(o[0]).c_str(), F));
@@ -1064,9 +1071,14 @@ public:
             push_return(i);
             return;
         case Xfer::Call:
+            if (passes_flags() && flags_ && flags_->entry_of(i.target)) store_flags();
+            push_return(i);
+            line(callee(i.target, false));
+            if (passes_flags() && flags_ && i.live_out) load_flags();
+            return;
         case Xfer::CallImport:
             push_return(i);
-            line(callee(i.target, i.xfer == Xfer::CallImport));
+            line(callee(i.target, true));
             return;
         case Xfer::CallIndirect:
             line(fmt("uint32_t t = %s;", read(o[0], 32).c_str()));
@@ -1075,7 +1087,7 @@ public:
             return;
         case Xfer::TailCall:
         case Xfer::TailImport:
-            if (i.xfer == Xfer::TailCall) store_flags();
+            if (i.xfer == Xfer::TailCall && (!flags_ || flags_->entry_of(i.target))) store_flags();
             line(callee(i.target, i.xfer == Xfer::TailImport));
             line("return;");
             return;
@@ -1090,7 +1102,7 @@ public:
                 } else if (image_ && image_->is_pe() && image_->function_at(t)) {
                     // PE: an entry at another function's start runs it.
                     line(fmt("case 0x%08xu:", t));
-                    store_flags();
+                    if (!flags_ || flags_->entry_of(t)) store_flags();
                     line(callee(t, false));
                     line("return;");
                 }
@@ -1152,6 +1164,7 @@ public:
             line("c.esp += 4;");
             return;
         case ZYDIS_MNEMONIC_RET:
+            if (passes_flags() && flags_ && flags_->ret_of(fn_->start)) store_flags();
             line(fmt("c.esp += %u;", 4 + (n ? (unsigned)o[0].imm.value.u : 0)));
             line("return;");
             return;
@@ -1616,7 +1629,7 @@ public:
             if (i.xfer == Xfer::CondTailCall) {
                 const std::string e = cond.expr[0] == '(' ? cond.expr : fmt("(%s)", cond.expr);
                 line(fmt("if %s {", e.c_str()));
-                store_flags();
+                if (!flags_ || flags_->entry_of(i.target)) store_flags();
                 line(callee(i.target, false));
                 line("return;");
                 line("}");
@@ -1637,6 +1650,7 @@ private:
     EmitResult* res_;
     uint8_t want_ = 0;  // flags the current instruction must produce
     const DecodedFunction* fn_;
+    const FlagMap* flags_;
 };
 
 bool is_call(Xfer x) {
@@ -1739,43 +1753,243 @@ std::string cache_registers(std::string& body) {
     return decl;
 }
 
+FlagSkeleton build_flag_skeleton(const DecodedFunction& fn, const Image* image) {
+    FlagSkeleton sk;
+    sk.start = fn.start;
+    sk.nodes.reserve(fn.insns.size());
+    for (const auto& [a, orig] : fn.insns) {
+        Insn tmp = orig;
+        flag_effects(tmp);
+        FlagSkeleton::Node nd;
+        nd.addr = a;
+        nd.next = orig.falls_through ? a + orig.in.length : 0;
+        nd.target = orig.target;
+        nd.use = tmp.use;
+        nd.def = tmp.def;
+        nd.xfer = orig.xfer;
+        sk.nodes.push_back(nd);
+    }
+    auto find_idx = [&](uint32_t addr) -> int32_t {
+        auto it = std::lower_bound(sk.nodes.begin(), sk.nodes.end(), addr,
+                                   [](const FlagSkeleton::Node& n, uint32_t v) { return n.addr < v; });
+        if (it != sk.nodes.end() && it->addr == addr) return (int32_t)(it - sk.nodes.begin());
+        return -1;
+    };
+    sk.start_idx = find_idx(fn.start);
+    const bool pe = image && image->is_pe();
+    size_t idx = 0;
+    for (const auto& [a, orig] : fn.insns) {
+        auto& nd = sk.nodes[idx];
+        if (orig.falls_through) {
+            nd.next_idx = find_idx(nd.next);
+            nd.falls_into_next = nd.next_idx < 0 && fn.falls_into.count(nd.next) != 0;
+        }
+        if (orig.xfer == Xfer::Jump || orig.xfer == Xfer::CondJump) nd.target_idx = find_idx(orig.target);
+        if (orig.xfer == Xfer::JumpTable) {
+            for (uint32_t t : orig.cases) {
+                int32_t ti = find_idx(t);
+                if (ti >= 0 || (pe && image->function_at(t)))
+                    sk.cases.push_back({(int32_t)idx, t, ti});
+            }
+        }
+        idx++;
+    }
+    return sk;
+}
+
+FlagMap solve_interprocedural_flags(const std::vector<FlagSkeleton>& funcs) {
+    const size_t N = funcs.size();
+    std::unordered_map<uint32_t, size_t> fidx;
+    fidx.reserve(N * 2);
+    for (size_t i = 0; i < N; i++) fidx[funcs[i].start] = i;
+
+    // Reverse edges: when callee `ti`'s entry_use grows, re-evaluate caller `fi`.
+    std::vector<std::vector<uint32_t>> deps(N);
+    auto add_dep = [&](uint32_t target_addr, size_t caller) {
+        auto it = fidx.find(target_addr);
+        if (it != fidx.end()) deps[it->second].push_back((uint32_t)caller);
+    };
+    for (size_t fi = 0; fi < N; fi++) {
+        const auto& f = funcs[fi];
+        for (const auto& nd : f.nodes) {
+            if (nd.xfer == Xfer::Call || nd.xfer == Xfer::TailCall || nd.xfer == Xfer::CondTailCall)
+                add_dep(nd.target, fi);
+            if (nd.falls_into_next) add_dep(nd.next, fi);
+        }
+        for (const auto& ce : f.cases)
+            if (ce.target_idx < 0) add_dep(ce.target, fi);
+    }
+    for (auto& d : deps) {
+        std::sort(d.begin(), d.end());
+        d.erase(std::unique(d.begin(), d.end()), d.end());
+    }
+
+    std::vector<uint8_t> entry_use(N, 0), ret_live(N, 0);
+    std::deque<uint32_t> q;
+    std::vector<uint8_t> in_q(N, 1);
+    for (size_t i = 0; i < N; i++) q.push_back((uint32_t)i);
+
+    auto entry_of = [&](uint32_t addr) -> uint8_t {
+        auto it = fidx.find(addr);
+        return it == fidx.end() ? 0 : entry_use[it->second];
+    };
+    auto enqueue = [&](uint32_t i) {
+        if (!in_q[i]) {
+            in_q[i] = 1;
+            q.push_back(i);
+        }
+    };
+    auto add_ret = [&](uint32_t target_addr, uint8_t mask) {
+        if (!mask) return;
+        auto it = fidx.find(target_addr);
+        if (it == fidx.end()) return;
+        const size_t ti = it->second;
+        if (mask & ~ret_live[ti]) {
+            ret_live[ti] |= mask;
+            enqueue((uint32_t)ti);
+        }
+    };
+
+    std::vector<uint8_t> live_in, live_out;
+    while (!q.empty()) {
+        const uint32_t fi = q.front();
+        q.pop_front();
+        in_q[fi] = 0;
+        const auto& f = funcs[fi];
+        if (f.start_idx < 0 || f.nodes.empty()) continue;
+
+        const size_t M = f.nodes.size();
+        live_in.assign(M, 0);
+        live_out.assign(M, 0);
+        const uint8_t my_ret = ret_live[fi];
+
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (size_t k = M; k-- > 0;) {
+                const auto& nd = f.nodes[k];
+                uint8_t live = 0;
+                if (nd.next_idx >= 0) live |= live_in[nd.next_idx];
+                else if (nd.falls_into_next) live |= entry_of(nd.next);
+                switch (nd.xfer) {
+                case Xfer::Ret:
+                    live |= my_ret;
+                    break;
+                case Xfer::Jump:
+                case Xfer::CondJump:
+                    if (nd.target_idx >= 0) live |= live_in[nd.target_idx];
+                    break;
+                case Xfer::TailCall:
+                case Xfer::CondTailCall:
+                    live |= entry_of(nd.target);
+                    break;
+                case Xfer::JumpTable:
+                    for (const auto& ce : f.cases) {
+                        if (ce.node_idx != (int32_t)k) continue;
+                        live |= ce.target_idx >= 0 ? live_in[ce.target_idx] : entry_of(ce.target);
+                    }
+                    break;
+                case Xfer::CallImport:
+                case Xfer::CallIndirect:
+                case Xfer::TailImport:
+                case Xfer::JumpIndirect:
+                    live = 0;
+                    break;
+                case Xfer::Call:
+                case Xfer::None:
+                case Xfer::CallNext:
+                    break;
+                }
+                const uint8_t lin =
+                    nd.xfer == Xfer::Call ? entry_of(nd.target) : (uint8_t)(nd.use | (live & ~nd.def));
+                if (live != live_out[k] || lin != live_in[k]) {
+                    live_out[k] = live;
+                    live_in[k] = lin;
+                    changed = true;
+                }
+            }
+        }
+
+        const uint8_t new_entry = live_in[f.start_idx];
+        if (new_entry & ~entry_use[fi]) {
+            entry_use[fi] |= new_entry;
+            for (uint32_t caller : deps[fi]) enqueue(caller);
+        }
+        for (size_t k = 0; k < M; k++) {
+            const auto& nd = f.nodes[k];
+            if (nd.xfer == Xfer::Call && live_out[k]) add_ret(nd.target, live_out[k]);
+            if (my_ret) {
+                if (nd.xfer == Xfer::TailCall || nd.xfer == Xfer::CondTailCall) add_ret(nd.target, my_ret);
+                if (nd.falls_into_next) add_ret(nd.next, my_ret);
+            }
+        }
+        if (my_ret) {
+            for (const auto& ce : f.cases)
+                if (ce.target_idx < 0) add_ret(ce.target, my_ret);
+        }
+    }
+
+    FlagMap out;
+    for (size_t i = 0; i < N; i++) {
+        if (entry_use[i]) out.entry_use[funcs[i].start] = entry_use[i];
+        if (ret_live[i]) out.ret_live[funcs[i].start] = ret_live[i];
+    }
+    return out;
+}
+
 EmitResult emit_function(DecodedFunction& fn, const std::string& cname, const Image* image,
-                         const std::string& comment) {
+                         const std::string& comment, const FlagMap* flags) {
     if (!fn.errors.empty()) die("%s: %s", cname.c_str(), fn.errors.front().c_str());
     const bool pe = image && image->is_pe();
     for (auto& [a, i] : fn.insns) flag_effects(i);
 
-    // Backward flag liveness to a fixed point. Flags are dead after ret, tail
-    // calls, and calls (callers never read flags a callee left behind).
+    // Backward flag liveness to a fixed point. On PE images with a global
+    // FlagMap, flags propagate accurately across tail calls, fall-throughs,
+    // direct calls (when the callee takes flag inputs or returns flag outputs),
+    // and returns.
+    auto entry_of = [&](uint32_t t) -> uint8_t {
+        if (!pe) return 0;
+        return flags ? flags->entry_of(t) : ALL;
+    };
+    const uint8_t ret_live = (pe && flags) ? flags->ret_of(fn.start) : 0;
     auto live_in = [&](uint32_t s) -> uint8_t {
         auto it = fn.insns.find(s);
         if (it == fn.insns.end()) return 0;
-        return it->second.use | (it->second.live_out & ~it->second.def);
+        const Insn& ins = it->second;
+        if (pe && flags && ins.xfer == Xfer::Call) return flags->entry_of(ins.target);
+        return ins.use | (ins.live_out & ~ins.def);
     };
     for (bool changed = true; changed;) {
         changed = false;
         for (auto it = fn.insns.rbegin(); it != fn.insns.rend(); ++it) {
             Insn& i = it->second;
             uint8_t live = 0;
-            if (i.falls_through) live |= live_in(i.addr + i.in.length);
-            // PE: flags go along to other functions this code transfers to.
-            if (pe && ((i.falls_through && fn.falls_into.count(i.addr + i.in.length)) || i.xfer == Xfer::TailCall ||
-                       i.xfer == Xfer::CondTailCall || i.xfer == Xfer::JumpTable))
-                live |= ALL;
+            if (i.falls_through) {
+                if (fn.insns.count(i.addr + i.in.length)) live |= live_in(i.addr + i.in.length);
+                else if (pe && fn.falls_into.count(i.addr + i.in.length)) live |= entry_of(i.addr + i.in.length);
+            }
+            if (i.xfer == Xfer::Ret) live |= ret_live;
             if (i.xfer == Xfer::Jump || i.xfer == Xfer::CondJump) live |= live_in(i.target);
-            for (uint32_t t : i.cases) live |= live_in(t);
+            if (pe && (i.xfer == Xfer::TailCall || i.xfer == Xfer::CondTailCall)) live |= entry_of(i.target);
+            if (i.xfer == Xfer::JumpTable) {
+                for (uint32_t t : i.cases) {
+                    if (fn.insns.count(t)) live |= live_in(t);
+                    else if (pe && image->function_at(t)) live |= entry_of(t);
+                }
+            }
+            if (i.xfer == Xfer::CallImport || i.xfer == Xfer::CallIndirect ||
+                i.xfer == Xfer::TailImport || i.xfer == Xfer::JumpIndirect)
+                live = 0;
             if (live != i.live_out) {
                 i.live_out = live;
                 changed = true;
             }
         }
     }
-    const Insn& entry = fn.insns.at(fn.start);
-    const uint8_t live_at_entry = entry.use | (entry.live_out & ~entry.def);
+    const uint8_t live_at_entry = live_in(fn.start);
 
     EmitResult res;
     std::string body;
-    Emitter em(&body, image, &res, &fn);
+    Emitter em(&body, image, &res, &fn, flags);
     std::set<uint32_t> jumped_to;
     for (auto& [a, i] : fn.insns)
         if (i.xfer == Xfer::Jump || i.xfer == Xfer::CondJump) jumped_to.insert(i.target);
@@ -1792,7 +2006,7 @@ EmitResult emit_function(DecodedFunction& fn, const std::string& cname, const Im
         em.insn(i);
         if (i.falls_through && fn.falls_into.count(a + i.in.length)) {
             // PE: the code runs on into the next function, as if tail-calling it.
-            em.store_flags();
+            if (!flags || flags->entry_of(a + i.in.length)) em.store_flags();
             em.line(func_symbol(a + i.in.length) + "(c);");
             em.line("return;");
             res.callees.insert(a + i.in.length);

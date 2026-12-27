@@ -55,6 +55,23 @@ add_test(NAME guest_memory COMMAND guest_memory_test)
 add_test(NAME guest_memory_window COMMAND guest_memory_test)
 set_tests_properties(guest_memory_window PROPERTIES ENVIRONMENT SCIMITAR_GUEST_WINDOW_MB=62)
 
+add_executable(x87_control_test tests/runtime/x87_control_test.cpp)
+target_link_libraries(x87_control_test PRIVATE scimitar_runtime)
+add_test(NAME x87_control COMMAND x87_control_test)
+
+add_executable(x87_fast_test tests/runtime/x87_fast_test.cpp)
+target_link_libraries(x87_fast_test PRIVATE scimitar_runtime)
+add_test(NAME x87_fast COMMAND x87_fast_test)
+
+add_executable(acr_havok_aabb_test tests/runtime/acr_havok_aabb_test.cpp games/acr/game.cpp)
+target_include_directories(acr_havok_aabb_test PRIVATE games/common)
+target_link_libraries(acr_havok_aabb_test PRIVATE scimitar_runtime)
+add_test(NAME acr_havok_aabb COMMAND acr_havok_aabb_test)
+
+add_executable(uplay_test tests/runtime/uplay_test.cpp platform/win32/uplay.cpp)
+target_link_libraries(uplay_test PRIVATE scimitar_platform scimitar_runtime)
+add_test(NAME uplay COMMAND uplay_test)
+
 set(LZO_FIXTURE ${CMAKE_SOURCE_DIR}/fixtures/ac2-1.0.1/lzo1x_decompress_safe.bin)
 set(LZO_FIXTURE_ADDR 0x0015c1c0)
 set(LZO_VECTORS ${CMAKE_SOURCE_DIR}/tests/lzo/vectors)
@@ -71,6 +88,10 @@ target_link_libraries(recomp_core PUBLIC Zydis::Zydis)
 
 add_executable(scimitar-recomp recomp/src/main.cpp)
 target_link_libraries(scimitar-recomp PRIVATE recomp_core)
+
+add_executable(flag_liveness_test tests/recomp/flag_liveness_test.cpp)
+target_link_libraries(flag_liveness_test PRIVATE recomp_core)
+add_test(NAME flag_liveness COMMAND flag_liveness_test)
 
 add_executable(scimitar-analyze recomp/src/analyze_main.cpp)
 target_link_libraries(scimitar-analyze PRIVATE recomp_core)
@@ -614,7 +635,7 @@ if(SCIMITAR_WINDOWS_GAMES)
     # the guest main thread on a host thread of its own (games/acr/main.cpp).
     if("acr" IN_LIST SCIMITAR_WINDOWS_GAMES)
         scimitar_add_windows_game(acr "${ACR_EXE}" 64 "${SCIMITAR_ACR_GEN_OPT}" games/acr/main.cpp
-            APP_NAME ACR APP_TITLE "Assassin's Creed Revelations")
+            APP_NAME ACR APP_TITLE "Assassin's Creed Revelations" OVERRIDES 0x2173090)
     endif()
     # Prince of Persia (2008, docs/POP_WINDOWS.md): the Windows executable of
     # the Mac (Cider) release, run like AC1.

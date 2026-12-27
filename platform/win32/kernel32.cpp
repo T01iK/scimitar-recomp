@@ -67,6 +67,8 @@ DynamicRegistrar::DynamicRegistrar(const DynamicShim* shims, size_t n) {
     dynamic_shims().insert(dynamic_shims().end(), shims, shims + n);
 }
 
+[[gnu::weak]] void flush_before_exit() {}
+
 }  // namespace scimitar::win32
 
 namespace scimitar::imports {
@@ -153,6 +155,7 @@ W32(kernel32, GetCurrentProcessId) { ret(c, 0x1000, 0); }
 
 W32(kernel32, ExitProcess) {
     trace("ExitProcess(%u)", arg(c, 0));
+    flush_before_exit();
     std::fflush(nullptr);
     std::fprintf(stderr, "%s: ExitProcess(%u)\n", process().game_id.c_str(), arg(c, 0));
     _exit((int)arg(c, 0));

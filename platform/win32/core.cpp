@@ -139,8 +139,10 @@ bool close_handle(uint32_t h) {
 }
 
 // ---- waiting ----
-// One condition variable for every waitable object: waits are few and short
-// enough that waking all waiters on any change costs nothing measurable.
+// Single-object waits sleep on the Waitable's own condition variable so
+// signalling an event or semaphore wakes only its own waiters without taking
+// any global lock. The global condition variable is used only when a thread
+// is actually waiting on that handle in WaitForMultipleObjects.
 
 namespace {
 std::mutex g_wait_lock;
@@ -156,9 +158,49 @@ void notify_waiters() {
     g_wait_cv.notify_all();
 }
 
+void Waitable::notify(bool all) {
+    if (waiters.load(std::memory_order_seq_cst) > 0) {
+        {
+            std::lock_guard<std::mutex> l(wait_lock);
+            wait_epoch++;
+        }
+        if (all) wait_cv.notify_all();
+        else wait_cv.notify_one();
+    }
+    if (multi_waiters.load(std::memory_order_seq_cst) > 0) notify_waiters();
+}
+
+bool Waitable::wait_single(uint32_t ms) {
+    if (try_acquire()) return true;
+    if (ms == 0) return false;
+    waiters.fetch_add(1, std::memory_order_seq_cst);
+    struct Guard {
+        std::atomic<uint32_t>& n;
+        ~Guard() { n.fetch_sub(1, std::memory_order_release); }
+    } guard{waiters};
+    using clock = std::chrono::steady_clock;
+    const auto deadline =
+        ms == 0xffffffffu ? clock::time_point::max() : clock::now() + std::chrono::milliseconds(ms);
+    std::unique_lock<std::mutex> l(wait_lock);
+    for (;;) {
+        const uint64_t epoch = wait_epoch;
+        l.unlock();
+        if (try_acquire()) return true;
+        l.lock();
+        if (wait_epoch != epoch) continue;
+        if (ms == 0xffffffffu) {
+            wait_cv.wait(l);
+        } else {
+            if (clock::now() >= deadline) return false;
+            wait_cv.wait_until(l, deadline);
+        }
+    }
+}
+
 bool wait_until(uint32_t ms, const std::function<bool()>& pred) {
     using clock = std::chrono::steady_clock;
-    const auto deadline = clock::now() + std::chrono::milliseconds(ms);
+    const auto deadline =
+        ms == 0xffffffffu ? clock::time_point::max() : clock::now() + std::chrono::milliseconds(ms);
     std::unique_lock<std::mutex> l(g_wait_lock);
     for (;;) {
         const uint64_t epoch = g_wait_epoch;
@@ -168,10 +210,10 @@ bool wait_until(uint32_t ms, const std::function<bool()>& pred) {
         if (ms == 0) return false;
         if (g_wait_epoch != epoch) continue;
         if (ms == 0xffffffffu) {
-            g_wait_cv.wait_for(l, std::chrono::milliseconds(50));
+            g_wait_cv.wait(l);
         } else {
             if (clock::now() >= deadline) return false;
-            g_wait_cv.wait_until(l, std::min(deadline, clock::now() + std::chrono::milliseconds(50)));
+            g_wait_cv.wait_until(l, deadline);
         }
     }
 }

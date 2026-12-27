@@ -82,7 +82,7 @@ struct ThreadExit {
 void signal_event(uint32_t handle) {
     if (auto e = handle_as<Event>(handle)) {
         e->state = true;
-        notify_waiters();
+        e->notify(e->manual);
     }
 }
 
@@ -137,7 +137,7 @@ W32(kernel32, CreateThread) {
         trace("thread %x ends with %u", t->tid, code);
         t->exit_code = code;
         t->done = true;
-        notify_waiters();
+        t->notify(true);
     };
     using Body = decltype(body);
     pthread_attr_t attr;
@@ -263,7 +263,7 @@ W32(kernel32, SetEvent) {
     auto e = handle_as<Event>(arg(c, 0));
     if (!e) return ret(c, 0, 1);
     e->state = true;
-    notify_waiters();
+    e->notify(e->manual);
     ret(c, 1, 1);
 }
 
@@ -280,7 +280,7 @@ W32(kernel32, PulseEvent) {
     auto e = handle_as<Event>(arg(c, 0));
     if (!e) return ret(c, 0, 1);
     e->state = true;
-    notify_waiters();
+    e->notify(e->manual);
     std::this_thread::sleep_for(std::chrono::microseconds(200));
     if (e->manual) e->state = false;
     ret(c, 1, 1);
@@ -296,9 +296,10 @@ W32(kernel32, CreateSemaphoreA) {
 W32(kernel32, ReleaseSemaphore) {
     auto s = handle_as<Semaphore>(arg(c, 0));
     if (!s) return ret(c, 0, 3);
-    const int32_t prev = s->count.fetch_add((int32_t)arg(c, 1));
+    const int32_t delta = (int32_t)arg(c, 1);
+    const int32_t prev = s->count.fetch_add(delta);
     if (arg(c, 2)) wr(arg(c, 2), (uint32_t)prev);
-    notify_waiters();
+    s->notify(delta != 1);
     ret(c, 1, 3);
 }
 
@@ -309,19 +310,20 @@ W32(kernel32, WaitForSingleObject) {
         trace("WaitForSingleObject(%x): not waitable", h);
         return ret(c, 0xffffffffu, 2);  // WAIT_FAILED
     }
-    ret(c, wait_until(ms, [&] { return w->try_acquire(); }) ? 0 : 0x102, 2);
+    ret(c, w->wait_single(ms) ? 0 : 0x102, 2);
 }
 
 W32(kernel32, WaitForMultipleObjects) {
     const uint32_t n = arg(c, 0), handles = arg(c, 1), all = arg(c, 2), ms = arg(c, 3);
     std::vector<std::shared_ptr<Waitable>> ws;
+    ws.reserve(n);
     for (uint32_t k = 0; k < n; k++) {
         auto w = handle_as<Waitable>(rd(handles + 4 * k));
         if (!w) return ret(c, 0xffffffffu, 4);
-        ws.push_back(w);
+        ws.push_back(std::move(w));
     }
     uint32_t which = 0;
-    const bool ok = wait_until(ms, [&] {
+    auto pred = [&] {
         if (all) {
             for (auto& w : ws)
                 if (!w->signalled()) return false;
@@ -334,7 +336,17 @@ W32(kernel32, WaitForMultipleObjects) {
                 return true;
             }
         return false;
-    });
+    };
+    if (pred()) return ret(c, which, 4);
+    if (ms == 0) return ret(c, 0x102, 4);
+    for (auto& w : ws) w->multi_waiters.fetch_add(1, std::memory_order_seq_cst);
+    struct Guard {
+        std::vector<std::shared_ptr<Waitable>>& ws;
+        ~Guard() {
+            for (auto& w : ws) w->multi_waiters.fetch_sub(1, std::memory_order_release);
+        }
+    } guard{ws};
+    const bool ok = wait_until(ms, pred);
     ret(c, ok ? which : 0x102, 4);
 }
 

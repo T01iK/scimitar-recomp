@@ -16,7 +16,8 @@
 // The game thread records each frame as compact commands (everything that
 // reads device state or guest memory happens there: pipelines, state
 // objects, texture uploads, constants, DrawPrimitiveUP data); a render thread
-// encodes them into one Metal command buffer per frame and commits it, while
+// encodes them into Metal command buffers (normally one per frame, with
+// earlier submissions for read-backs and visibility query flushes), while
 // the game builds the next frame, as a Windows driver does. One frame is in
 // flight: at Present the game waits for the frame before, so draws never race
 // the game's writes to the buffers they read.
@@ -25,9 +26,11 @@
 // SCIMITAR_SCREENSHOT_EVERY frames (default 300), from frame
 // SCIMITAR_SCREENSHOT_FROM on, at most SCIMITAR_SCREENSHOT_COUNT of them.
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -335,7 +338,6 @@ id<MTLTexture> texture_of(Texture* t) {
 
 // A render-target texture as shaders sample it: render targets are made
 // without a swizzle (L8, A8L8, X8R8G8B8 need one), so they get a view.
-std::map<Texture*, id<MTLTexture>> g_views;
 id<MTLTexture> sampled_view(Texture* t) {
     id<MTLTexture> tex = texture_of(t);
     if (!tex || !is_render_target(t->usage)) return tex;
@@ -343,13 +345,12 @@ id<MTLTexture> sampled_view(Texture* t) {
     const MTLTextureSwizzleChannels id_sw = {MTLTextureSwizzleRed, MTLTextureSwizzleGreen, MTLTextureSwizzleBlue,
                                              MTLTextureSwizzleAlpha};
     if (std::memcmp(&f.swizzle, &id_sw, sizeof id_sw) == 0) return tex;
-    auto it = g_views.find(t);
-    if (it != g_views.end() && it->second.parentTexture == tex) return it->second;
+    if (t->sampled_view && t->sampled_view.parentTexture == tex) return t->sampled_view;
     id<MTLTexture> v = [tex newTextureViewWithPixelFormat:tex.pixelFormat textureType:tex.textureType
                                                    levels:NSMakeRange(0, tex.mipmapLevelCount)
                                                    slices:NSMakeRange(0, tex.textureType == MTLTextureTypeCube ? 6 : 1)
                                                   swizzle:f.swizzle];
-    g_views[t] = v;
+    t->sampled_view = v;
     return v;
 }
 
@@ -380,93 +381,342 @@ struct Compiled {
     bool ok = false;
     int id = 0;  // creation order (SCIMITAR_DUMP_SHADERS file number)
     int major = 0;  // shader model
+    uint32_t base_written = 0;  // vertex: varyings written with extra=0
+    uint32_t base_attribs = 0;  // vertex: attributes actually read
     std::string arb;                          // the ARB program
     arb::Program fragment;                    // fragment programs: the MSL
-    // Vertex programs: by extra varyings and the integer attributes (unsigned, signed).
+    // Vertex programs: by (extra & ~base_written, uint_attribs & base_attribs, int_attribs & base_attribs).
     std::map<std::tuple<uint32_t, uint32_t, uint32_t>, arb::Program> vertex;
     std::map<int, int> bools;                 // bool register -> float register used for it
     std::vector<int8_t> bool_of;              // float register -> its bool register, or -1 (built on first draw)
 };
 
-std::unordered_map<std::string, id<MTLLibrary>> g_libraries;
+bool shader_stats_enabled() {
+    static const bool on = std::getenv("SCIMITAR_D3D_SHADER_STATS") != nullptr;
+    return on;
+}
 
-id<MTLFunction> function_of(const std::string& msl, const char* entry) {
-    auto it = g_libraries.find(msl);
-    if (it == g_libraries.end()) {
+bool shader_cache_disabled() {
+    static const bool off = std::getenv("SCIMITAR_NO_SHADER_CACHE") != nullptr;
+    return off;
+}
+
+uint64_t fnv1a_64(const char* s) {
+    uint64_t h = 14695981039346656037ull;
+    for (; s && *s; s++) h = (h ^ (uint8_t)*s) * 1099511628211ull;
+    return h;
+}
+
+void mkdir_p(const std::string& dir) {
+    for (size_t pos = 1; pos < dir.size(); pos++) {
+        if (dir[pos] == '/') ::mkdir(dir.substr(0, pos).c_str(), 0755);
+    }
+    ::mkdir(dir.c_str(), 0755);
+}
+
+struct LibSlot {
+    bool ready = false;
+    id<MTLLibrary> lib = nil;
+    id<MTLFunction> vs_fn = nil;
+    id<MTLFunction> ps_fn[8] = {};
+};
+std::mutex g_lib_lock;
+std::condition_variable g_lib_cv;
+std::unordered_map<std::string, std::shared_ptr<LibSlot>> g_libraries;
+
+id<MTLFunction> specialize_ps(id<MTLLibrary> lib, uint32_t alpha) {
+    if (!lib) return nil;
+    MTLFunctionConstantValues* fc = [[MTLFunctionConstantValues alloc] init];
+    [fc setConstantValue:&alpha type:MTLDataTypeUInt atIndex:0];
+    NSError* err = nil;
+    return [lib newFunctionWithName:@"ps_main" constantValues:fc error:&err];
+}
+
+// Starts an asynchronous Metal library compile (and default entry-point
+// specialization) if `msl` has not been seen yet. Invokes `on_done` once the
+// async compile completes (or immediately if `msl` was already known).
+void precompile_library(const std::string& msl, bool vertex, std::function<void()> on_done) {
+    if (msl.empty()) {
+        if (on_done) on_done();
+        return;
+    }
+    std::shared_ptr<LibSlot> slot;
+    {
+        std::lock_guard<std::mutex> l(g_lib_lock);
+        if (g_libraries.count(msl)) slot = nullptr;
+        else {
+            slot = std::make_shared<LibSlot>();
+            g_libraries.emplace(msl, slot);
+        }
+    }
+    if (!slot) {
+        if (on_done) on_done();
+        return;
+    }
+    NSString* src = [[NSString alloc] initWithBytes:msl.data() length:msl.size() encoding:NSUTF8StringEncoding];
+    auto done = std::make_shared<std::function<void()>>(std::move(on_done));
+    [metal_device() newLibraryWithSource:src options:nil
+                       completionHandler:^(id<MTLLibrary> lib, NSError* err) {
+        if (!lib && err)
+            std::fprintf(stderr, "d3d9: async MSL compile failed: %s\n", err.localizedDescription.UTF8String);
+        // Pre-specialize the default entry point off the game thread (alpha=7 is D3DCMP_ALWAYS / no alpha test).
+        id<MTLFunction> fn = nil;
+        if (lib) fn = vertex ? [lib newFunctionWithName:@"vs_main"] : specialize_ps(lib, 7);
+        {
+            std::lock_guard<std::mutex> l(g_lib_lock);
+            slot->lib = lib;
+            if (vertex) slot->vs_fn = fn;
+            else slot->ps_fn[7] = fn;
+            slot->ready = true;
+        }
+        g_lib_cv.notify_all();
+        if (done && *done) (*done)();
+    }];
+}
+
+std::shared_ptr<LibSlot> slot_of(const std::string& msl, bool* was_cached = nullptr) {
+    if (msl.empty()) return nullptr;
+    std::shared_ptr<LibSlot> slot;
+    bool need_compile = false;
+    {
+        std::unique_lock<std::mutex> l(g_lib_lock);
+        auto it = g_libraries.find(msl);
+        if (it != g_libraries.end()) {
+            slot = it->second;
+            if (was_cached) *was_cached = slot->ready;
+            if (!slot->ready) g_lib_cv.wait(l, [&] { return slot->ready; });
+            return slot;
+        }
+        slot = std::make_shared<LibSlot>();
+        g_libraries.emplace(msl, slot);
+        need_compile = true;
+        if (was_cached) *was_cached = false;
+    }
+    if (need_compile) {
         NSError* err = nil;
-        MTLCompileOptions* o = [[MTLCompileOptions alloc] init];
-        o.fastMathEnabled = NO;
-        id<MTLLibrary> lib = [metal_device() newLibraryWithSource:@(msl.c_str()) options:o error:&err];
+        NSString* src = [[NSString alloc] initWithBytes:msl.data() length:msl.size() encoding:NSUTF8StringEncoding];
+        id<MTLLibrary> lib = [metal_device() newLibraryWithSource:src options:nil error:&err];
         if (!lib) {
             std::fprintf(stderr, "d3d9: MSL does not compile: %s\n", err.localizedDescription.UTF8String);
             if (std::getenv("SCIMITAR_VERBOSE")) std::fprintf(stderr, "%s\n", msl.c_str());
         }
-        it = g_libraries.emplace(msl, lib).first;
+        {
+            std::lock_guard<std::mutex> l(g_lib_lock);
+            slot->lib = lib;
+            slot->ready = true;
+        }
+        g_lib_cv.notify_all();
     }
-    return it->second ? [it->second newFunctionWithName:@(entry)] : nil;
+    return slot;
 }
 
-Compiled* compile(Shader* s) {
-    if (s->compiled) return static_cast<Compiled*>(s->compiled);
-    auto* c = new Compiled;
-    s->compiled = c;
-    static int next_id = 0;
-    c->id = next_id++;
-    ::scimitar::d3d9::Program p = ::scimitar::d3d9::parse(s->tokens.data(), s->tokens.size());
-    c->major = p.major;
-    ::scimitar::d3d9::ArbOptions o;
-    o.transpose_column_matrices = false;  // the engine uploads them as its HLSL reads them
-    o.vertex_cmp = true;                  // MSL selects: no NaN from branches not taken
-    o.texcoords = 16;                     // shader model 3's interpolators (MSL has room)
-    o.derivatives = true;                 // dsx, dsy as DDX, DDY
-    o.separate_attributes = true;         // Metal has 31 attributes: no aliasing
-    // Booleans become float registers the draw fills, just past the float
-    // constants Direct3D has (256 vertex, 224 pixel): the top float registers
-    // are in use too (Revelations' bone palettes reach c255).
-    const int first = s->vertex ? 256 : 224;
-    for (int b = 0; b < 16; b++) o.bool_registers[b] = first + b;
-    c->bools = o.bool_registers;
-    std::string err;
-    if (!p.error.empty()) err = p.error;
-    else c->arb = ::scimitar::d3d9::to_arb(p, o, &err);
-    if (c->arb.empty()) {
-        trace("shader not translated (%s): fallback", err.c_str());
-        c->arb = ::scimitar::d3d9::fallback_arb(p);
+id<MTLFunction> function_of(const std::string& msl, const char* entry, bool* was_cached = nullptr) {
+    auto slot = slot_of(msl, was_cached);
+    if (!slot || !slot->lib) return nil;
+    const bool is_vs_main = std::strcmp(entry, "vs_main") == 0;
+    if (is_vs_main) {
+        std::lock_guard<std::mutex> l(g_lib_lock);
+        if (slot->vs_fn) return slot->vs_fn;
     }
-    if (const char* dir = std::getenv("SCIMITAR_DUMP_SHADERS")) {
-        ::mkdir(dir, 0755);
-        char path[1024];
-        std::snprintf(path, sizeof path, "%s/%04d_%s.arb", dir, c->id, s->vertex ? "vs" : "ps");
-        if (FILE* f = std::fopen(path, "w")) {
-            std::fprintf(f, "# %s\n%s", err.c_str(), c->arb.c_str());
-            std::fclose(f);
+    id<MTLFunction> fn = [slot->lib newFunctionWithName:@(entry)];
+    if (is_vs_main && fn) {
+        std::lock_guard<std::mutex> l(g_lib_lock);
+        if (!slot->vs_fn) slot->vs_fn = fn;
+    }
+    return fn;
+}
+
+id<MTLFunction> fragment_function_of(const std::string& msl, uint32_t alpha, bool* was_cached = nullptr) {
+    auto slot = slot_of(msl, was_cached);
+    if (!slot || !slot->lib) return nil;
+    if (alpha < 8) {
+        std::lock_guard<std::mutex> l(g_lib_lock);
+        if (slot->ps_fn[alpha]) return slot->ps_fn[alpha];
+    }
+    id<MTLFunction> fn = specialize_ps(slot->lib, alpha);
+    if (alpha < 8 && fn) {
+        std::lock_guard<std::mutex> l(g_lib_lock);
+        if (!slot->ps_fn[alpha]) slot->ps_fn[alpha] = fn;
+    }
+    return fn;
+}
+
+// Persistent on-disk Metal binary archive for compiled render pipeline states.
+// Uses a single MTLBinaryArchive handle (opening the same URL twice on macOS
+// Metal can unlink the backing file on serialize) guarded by `archive_lock`
+// only during miss lookups, background appends, and quiet-window flushes.
+struct PipelineArchive {
+    std::string path;
+    id<MTLBinaryArchive> archive = nil;
+    std::mutex archive_lock;
+    std::mutex lock;
+    std::condition_variable cv;
+    std::deque<MTLRenderPipelineDescriptor*> pending;
+    bool dirty = false;
+    bool shutdown = false;
+    bool done = false;
+    std::atomic<bool> has_entries{false};
+    std::atomic<uint64_t> hits{0}, misses{0};
+
+    void flush_archive() {
+        if (!archive || path.empty()) return;
+        const std::string tmp = path + ".tmp." + std::to_string((unsigned long)::getpid());
+        NSError* err = nil;
+        NSURL* url = [NSURL fileURLWithPath:@(tmp.c_str())];
+        bool ok = false;
+        {
+            std::lock_guard<std::mutex> al(archive_lock);
+            ok = [archive serializeToURL:url error:&err];
+        }
+        if (ok) {
+            if (::rename(tmp.c_str(), path.c_str()) != 0) ::unlink(tmp.c_str());
+        } else {
+            ::unlink(tmp.c_str());
+            if (err) trace("d3d9: binary archive serialize failed: %s", err.localizedDescription.UTF8String);
         }
     }
-    if (!s->vertex) {
-        arb::Options ao;
-        ao.entry = "ps_main";
-        ao.gl_clip = false;
-        ao.integer_pixel_centers = true;  // vPos
-        c->fragment = arb::translate(c->arb, ao);
-        if (!c->fragment.ok) trace("fragment ARB -> MSL failed: %s", c->fragment.error.c_str());
+
+    void worker() {
+        pthread_setname_np("d3d9 pso archive");
+        for (;;) {
+            MTLRenderPipelineDescriptor* pd = nil;
+            bool do_flush = false;
+            bool exiting = false;
+            {
+                std::unique_lock<std::mutex> l(lock);
+                if (pending.empty()) {
+                    if (shutdown) {
+                        do_flush = dirty;
+                        dirty = false;
+                        exiting = true;
+                    } else if (dirty) {
+                        if (!cv.wait_for(l, std::chrono::seconds(2), [&] { return !pending.empty() || shutdown; })) {
+                            do_flush = true;
+                            dirty = false;
+                        } else if (pending.empty() && shutdown) {
+                            do_flush = dirty;
+                            dirty = false;
+                            exiting = true;
+                        }
+                    } else {
+                        cv.wait(l, [&] { return !pending.empty() || shutdown; });
+                        if (pending.empty() && shutdown) exiting = true;
+                    }
+                }
+                if (!exiting && !do_flush && !pending.empty()) {
+                    pd = pending.front();
+                    pending.pop_front();
+                }
+            }
+            if (do_flush) {
+                @autoreleasepool { flush_archive(); }
+            }
+            if (exiting) {
+                std::lock_guard<std::mutex> l(lock);
+                done = true;
+                cv.notify_all();
+                return;
+            }
+            if (pd && archive) {
+                @autoreleasepool {
+                    NSError* err = nil;
+                    bool added = false;
+                    {
+                        std::lock_guard<std::mutex> al(archive_lock);
+                        added = [archive addRenderPipelineFunctionsWithDescriptor:pd error:&err];
+                    }
+                    if (added) {
+                        has_entries.store(true, std::memory_order_relaxed);
+                        std::lock_guard<std::mutex> l(lock);
+                        dirty = true;
+                    }
+                }
+            }
+        }
     }
-    c->ok = true;
-    return c;
+};
+
+PipelineArchive* g_pso_archive = nullptr;
+
+void flush_pipeline_archive() {
+    if (!g_pso_archive) return;
+    std::unique_lock<std::mutex> l(g_pso_archive->lock);
+    if (g_pso_archive->done) return;
+    g_pso_archive->shutdown = true;
+    g_pso_archive->cv.notify_all();
+    g_pso_archive->cv.wait_for(l, std::chrono::seconds(5), [] { return g_pso_archive->done; });
 }
 
-const arb::Program& vertex_program(Compiled* c, uint32_t extra, uint32_t uint_attribs, uint32_t int_attribs) {
-    const auto key = std::make_tuple(extra, uint_attribs, int_attribs);
-    auto it = c->vertex.find(key);
-    if (it != c->vertex.end()) return it->second;
+PipelineArchive* pipeline_archive() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        if (shader_cache_disabled()) return;
+        const char* home = std::getenv("HOME");
+        if (!home || !*home) return;
+        id<MTLDevice> dev = metal_device();
+        if (!dev) return;
+        const std::string dir = std::string(home) + "/Library/Caches/scimitar-recomp/d3d9";
+        mkdir_p(dir);
+        const char* dev_name = dev.name ? dev.name.UTF8String : "metal";
+        NSString* os_ver = NSProcessInfo.processInfo.operatingSystemVersionString;
+        const char* os_str = os_ver ? os_ver.UTF8String : "macos";
+        char fname[128];
+        std::snprintf(fname, sizeof fname, "/pipelines-v2-%016llx-%016llx.metallib",
+                      (unsigned long long)fnv1a_64(dev_name), (unsigned long long)fnv1a_64(os_str));
+        auto* pa = new PipelineArchive;
+        pa->path = dir + fname;
+        NSURL* url = [NSURL fileURLWithPath:@(pa->path.c_str())];
+        struct stat st{};
+        const bool exists = ::stat(pa->path.c_str(), &st) == 0 && st.st_size > 0;
+        if (exists) {
+            MTLBinaryArchiveDescriptor* d = [[MTLBinaryArchiveDescriptor alloc] init];
+            d.url = url;
+            NSError* err = nil;
+            pa->archive = [dev newBinaryArchiveWithDescriptor:d error:&err];
+            if (pa->archive) {
+                pa->has_entries.store(true, std::memory_order_relaxed);
+            } else if (err) {
+                trace("d3d9: ignoring stale binary archive %s: %s", pa->path.c_str(),
+                      err.localizedDescription.UTF8String);
+            }
+        }
+        if (!pa->archive) {
+            MTLBinaryArchiveDescriptor* d = [[MTLBinaryArchiveDescriptor alloc] init];
+            NSError* err = nil;
+            pa->archive = [dev newBinaryArchiveWithDescriptor:d error:&err];
+        }
+        g_pso_archive = pa;
+        if (pa->archive) {
+            std::thread([pa] { pa->worker(); }).detach();
+            std::atexit(flush_pipeline_archive);
+        }
+    });
+    return g_pso_archive;
+}
+
+void archive_record_pipeline(MTLRenderPipelineDescriptor* pd) {
+    PipelineArchive* pa = pipeline_archive();
+    if (!pa || !pa->archive || !pd) return;
+    MTLRenderPipelineDescriptor* copy = [pd copy];
+    copy.binaryArchives = nil;
+    {
+        std::lock_guard<std::mutex> l(pa->lock);
+        pa->pending.push_back(copy);
+    }
+    pa->cv.notify_one();
+}
+
+// Translates a vertex ARB program to MSL and injects D3D9 half-pixel bias.
+arb::Program translate_vertex_msl(const std::string& arb_src, int major, uint32_t extra, uint32_t uint_attribs,
+                                  uint32_t int_attribs) {
     arb::Options ao;
     ao.entry = "vs_main";
     ao.gl_clip = false;
-    ao.clamp_colors = c->major < 3;  // vs_3_0 colour outputs are not clamped
+    ao.clamp_colors = major < 3;  // vs_3_0 colour outputs are not clamped
     ao.extra_varyings = extra;
     ao.uint_attribs = uint_attribs;
     ao.int_attribs = int_attribs;
-    arb::Program p = arb::translate(c->arb, ao);
-    if (!p.ok) trace("vertex ARB -> MSL failed: %s", p.error.c_str());
+    arb::Program p = arb::translate(arb_src, ao);
     // D3D9 puts pixel centres on integer coordinates, Metal half a pixel
     // further (D3D9's pixel k is Metal's k + 0.5): positions move half a
     // pixel right and down (buffer 29: 1/viewport size), as Wine does, by a
@@ -484,6 +734,228 @@ const arb::Program& vertex_program(Compiled* c, uint32_t extra, uint32_t uint_at
         const bool none = p.msl[args] == ')';
         p.msl.insert(args, std::string("constant float2& d3d_hp [[buffer(29)]]") + (none ? "" : ",\n        "));
     }
+    return p;
+}
+
+// Translates D3D9 bytecode tokens into ARB assembly using the renderer's fixed options.
+std::string translate_d3d_to_arb(const std::vector<uint32_t>& tokens, bool vertex, int* major_out,
+                                 std::map<int, int>* bools_out, std::string* err_out) {
+    ::scimitar::d3d9::Program p = ::scimitar::d3d9::parse(tokens.data(), tokens.size());
+    if (major_out) *major_out = p.major;
+    ::scimitar::d3d9::ArbOptions o;
+    o.transpose_column_matrices = false;  // the engine uploads them as its HLSL reads them
+    o.vertex_cmp = true;                  // MSL selects: no NaN from branches not taken
+    o.texcoords = 16;                     // shader model 3's interpolators (MSL has room)
+    o.derivatives = true;                 // dsx, dsy as DDX, DDY
+    o.separate_attributes = true;         // Metal has 31 attributes: no aliasing
+    // Booleans become float registers the draw fills, just past the float
+    // constants Direct3D has (256 vertex, 224 pixel): the top float registers
+    // are in use too (Revelations' bone palettes reach c255).
+    const int first = vertex ? 256 : 224;
+    for (int b = 0; b < 16; b++) o.bool_registers[b] = first + b;
+    if (bools_out) *bools_out = o.bool_registers;
+    std::string err;
+    std::string arb_src;
+    if (!p.error.empty()) err = p.error;
+    else arb_src = ::scimitar::d3d9::to_arb(p, o, &err);
+    if (arb_src.empty()) {
+        trace("shader not translated (%s): fallback", err.c_str());
+        arb_src = ::scimitar::d3d9::fallback_arb(p);
+    }
+    if (err_out) *err_out = std::move(err);
+    return arb_src;
+}
+
+// Background precompile pool fed by CreateVertexShader / CreatePixelShader:
+// translates D3D9 -> ARB -> MSL off the game thread and kicks off Metal's
+// async compiler while assets are loading, ahead of first draw. Concurrency
+// into MTLCompilerService is capped (kMaxInflight) so background jobs never
+// starve synchronous pipeline creation on the game thread, while keeping
+// pixel shaders strictly ahead of vertex-layout variants.
+struct PrecompileJob {
+    bool vertex = false;
+    std::vector<uint32_t> tokens;
+};
+struct VsVariantJob {
+    std::string arb;
+    int major = 0;
+    uint32_t uint_attribs = 0;
+    uint32_t int_attribs = 0;
+};
+struct Precompiler {
+    static constexpr int kMaxInflight = 2;
+    std::mutex lock;
+    std::condition_variable cv;
+    int inflight = 0;
+    std::deque<PrecompileJob> ps_queue;
+    std::deque<PrecompileJob> vs_queue;
+    std::deque<VsVariantJob> vs_pri_queue;
+    std::deque<VsVariantJob> vs_extra_queue;
+
+    void release_slot() {
+        {
+            std::lock_guard<std::mutex> l(lock);
+            inflight--;
+        }
+        cv.notify_all();
+    }
+
+    void worker() {
+        pthread_setname_np("d3d9 shader precompile");
+        for (;;) {
+            int kind = 0;
+            PrecompileJob job;
+            VsVariantJob vjob;
+            {
+                std::unique_lock<std::mutex> l(lock);
+                cv.wait(l, [&] {
+                    return inflight < kMaxInflight &&
+                           (!ps_queue.empty() || !vs_queue.empty() || !vs_pri_queue.empty() || !vs_extra_queue.empty());
+                });
+                inflight++;
+                if (!ps_queue.empty()) {
+                    kind = 0;
+                    job = std::move(ps_queue.front());
+                    ps_queue.pop_front();
+                } else if (!vs_queue.empty()) {
+                    kind = 1;
+                    job = std::move(vs_queue.front());
+                    vs_queue.pop_front();
+                } else if (!vs_pri_queue.empty()) {
+                    kind = 2;
+                    vjob = std::move(vs_pri_queue.front());
+                    vs_pri_queue.pop_front();
+                } else {
+                    kind = 2;
+                    vjob = std::move(vs_extra_queue.front());
+                    vs_extra_queue.pop_front();
+                }
+            }
+            @autoreleasepool {
+                bool dispatched = false;
+                if (kind == 0) {
+                    int major = 0;
+                    const std::string arb_src = translate_d3d_to_arb(job.tokens, false, &major, nullptr, nullptr);
+                    arb::Options ao;
+                    ao.entry = "ps_main";
+                    ao.gl_clip = false;
+                    ao.integer_pixel_centers = true;
+                    arb::Program p = arb::translate(arb_src, ao);
+                    if (p.ok) {
+                        dispatched = true;
+                        precompile_library(p.msl, false, [this] { release_slot(); });
+                    }
+                } else if (kind == 1) {
+                    int major = 0;
+                    const std::string arb_src = translate_d3d_to_arb(job.tokens, true, &major, nullptr, nullptr);
+                    arb::Program base = translate_vertex_msl(arb_src, major, 0, 0, 0);
+                    if (base.ok) {
+                        const uint32_t attribs = base.attribs;
+                        // Common Scimitar compressed vertex formats (NORMAL=2, BLENDINDICES=7, TANGENT=16,
+                        // BINORMAL=17 as UBYTE4; POSITION=0 as SHORT4). Mask by `attribs` and deduplicate.
+                        constexpr uint32_t kSkinnedU = (1u << 2) | (1u << 7) | (1u << 16) | (1u << 17);
+                        constexpr uint32_t kStaticNormTanU = (1u << 2) | (1u << 16);
+                        constexpr uint32_t kStaticNormU = 1u << 2;
+                        constexpr uint32_t kPosShortI = 1u << 0;
+                        std::vector<std::pair<uint32_t, uint32_t>> seen = {{0u, 0u}};
+                        auto add_unique = [&](uint32_t u, uint32_t i) -> bool {
+                            u &= attribs;
+                            i &= attribs;
+                            for (const auto& s : seen)
+                                if (s.first == u && s.second == i) return false;
+                            seen.emplace_back(u, i);
+                            return true;
+                        };
+                        std::vector<VsVariantJob> pris, extras;
+                        if (attribs & (1u << 7)) {
+                            if (add_unique(kSkinnedU, 0u))
+                                pris.push_back({arb_src, major, kSkinnedU & attribs, 0u});
+                        } else if (attribs & kPosShortI) {
+                            if (add_unique(kStaticNormTanU, kPosShortI))
+                                pris.push_back({arb_src, major, kStaticNormTanU & attribs, kPosShortI & attribs});
+                            for (auto [u, i] : std::initializer_list<std::pair<uint32_t, uint32_t>>{
+                                     {kStaticNormU, kPosShortI}, {0u, kPosShortI}}) {
+                                if (add_unique(u, i))
+                                    extras.push_back({arb_src, major, u & attribs, i & attribs});
+                            }
+                        }
+                        if (!pris.empty() || !extras.empty()) {
+                            {
+                                std::lock_guard<std::mutex> l(lock);
+                                for (auto& e : pris) vs_pri_queue.push_back(std::move(e));
+                                for (auto& e : extras) vs_extra_queue.push_back(std::move(e));
+                            }
+                            cv.notify_all();
+                        }
+                        dispatched = true;
+                        precompile_library(base.msl, true, [this] { release_slot(); });
+                    }
+                } else {
+                    arb::Program p = translate_vertex_msl(vjob.arb, vjob.major, 0, vjob.uint_attribs, vjob.int_attribs);
+                    if (p.ok) {
+                        dispatched = true;
+                        precompile_library(p.msl, true, [this] { release_slot(); });
+                    }
+                }
+                if (!dispatched) release_slot();
+            }
+        }
+    }
+};
+
+Precompiler& precompiler() {
+    static Precompiler* p = [] {
+        auto* inst = new Precompiler;
+        for (int k = 0; k < Precompiler::kMaxInflight; k++) std::thread([inst] { inst->worker(); }).detach();
+        return inst;
+    }();
+    return *p;
+}
+
+Compiled* compile(Shader* s) {
+    if (s->compiled) return static_cast<Compiled*>(s->compiled);
+    auto* c = new Compiled;
+    s->compiled = c;
+    static int next_id = 0;
+    c->id = next_id++;
+    std::string err;
+    c->arb = translate_d3d_to_arb(s->tokens, s->vertex, &c->major, &c->bools, &err);
+    if (const char* dir = std::getenv("SCIMITAR_DUMP_SHADERS")) {
+        ::mkdir(dir, 0755);
+        char path[1024];
+        std::snprintf(path, sizeof path, "%s/%04d_%s.arb", dir, c->id, s->vertex ? "vs" : "ps");
+        if (FILE* f = std::fopen(path, "w")) {
+            std::fprintf(f, "# %s\n%s", err.c_str(), c->arb.c_str());
+            std::fclose(f);
+        }
+    }
+    if (!s->vertex) {
+        arb::Options ao;
+        ao.entry = "ps_main";
+        ao.gl_clip = false;
+        ao.integer_pixel_centers = true;  // vPos
+        c->fragment = arb::translate(c->arb, ao);
+        if (!c->fragment.ok) trace("fragment ARB -> MSL failed: %s", c->fragment.error.c_str());
+    } else {
+        arb::Program base = translate_vertex_msl(c->arb, c->major, 0, 0, 0);
+        if (!base.ok) trace("vertex ARB -> MSL failed: %s", base.error.c_str());
+        c->base_written = base.varyings;
+        c->base_attribs = base.attribs;
+        c->vertex.emplace(std::make_tuple(0u, 0u, 0u), std::move(base));
+    }
+    c->ok = true;
+    return c;
+}
+
+const arb::Program& vertex_program(Compiled* c, uint32_t extra, uint32_t uint_attribs, uint32_t int_attribs) {
+    extra &= ~c->base_written;
+    uint_attribs &= c->base_attribs;
+    int_attribs &= c->base_attribs;
+    const auto key = std::make_tuple(extra, uint_attribs, int_attribs);
+    auto it = c->vertex.find(key);
+    if (it != c->vertex.end()) return it->second;
+    arb::Program p = translate_vertex_msl(c->arb, c->major, extra, uint_attribs, int_attribs);
+    if (!p.ok) trace("vertex ARB -> MSL failed: %s", p.error.c_str());
     return c->vertex.emplace(key, std::move(p)).first->second;
 }
 
@@ -609,7 +1081,8 @@ struct PipelineKeyHash {
 
 enum class Op : uint8_t {
     BeginPass, EndPass, Pipeline, DepthStencil, StencilRef, Cull, Fill, DepthBias, BlendColor, Viewport, Scissor,
-    VertexBytes, FragmentBytes, VertexBuffer, FragmentTexture, FragmentSampler, Draw, DrawIndexed, Run,
+    VertexBytes, FragmentBytes, VertexBuffer, FragmentBuffer, FragmentTexture, FragmentSampler, Visibility,
+    Draw, DrawIndexed, Run,
 };
 
 struct Cmd {
@@ -619,16 +1092,34 @@ struct Cmd {
     uint64_t u[6] = {};
 };
 
+// One buffer per submitted batch with queries. A query may outlive the batch
+// and span multiple passes. Each uninterrupted counting interval gets a slot.
+struct VisibilityBuffer {
+    id<MTLBuffer> buffer = nil;
+    size_t slots = 0;
+};
+struct VisibilityQuery {
+    struct Range {
+        std::shared_ptr<VisibilityBuffer> results;
+        size_t slot;
+    };
+    std::vector<Range> ranges;
+    uint64_t seq = 0;
+    bool active = false;
+};
+
 // Commands from the game thread to the render thread: a frame, or the part
 // of one before a read-back.
 struct Batch {
     std::vector<Cmd> cmds;
+    std::shared_ptr<VisibilityBuffer> visibility;
     std::vector<uint8_t> bytes;  // setVertexBytes/setFragmentBytes data
     std::vector<std::function<void(id<MTLCommandBuffer>)>> runs;  // copies, present, read-back
     bool commit = false;
     uint64_t seq = 0;
     void clear() {
         cmds.clear();
+        visibility.reset();
         bytes.clear();
         runs.clear();
         commit = false;
@@ -649,13 +1140,16 @@ struct Renderer {
     Device* dev = nullptr;
     Batch* batch = nullptr;
     bool in_pass = false;
+    size_t pass_start = 0;
+    std::vector<std::weak_ptr<VisibilityQuery>> queries;
+    bool counting = false;
     PassState ps;
     uint64_t seq = 0, prev_frame_seq = 0;
     // The render thread's side and the hand-over.
     std::mutex lock;
     std::condition_variable cv;
     std::deque<Batch*> queue, pool;
-    uint64_t completed = 0;  // the last batch whose command buffer the GPU finished
+    std::atomic<uint64_t> completed{0};  // the last batch whose command buffer the GPU finished
     id<MTLCommandBuffer> rt_cmd = nil;
     View colors[4], depth;
     bool has_depth = false, has_stencil = false;
@@ -710,7 +1204,17 @@ uint64_t bits_of(const void* p, size_t n) {  // a short value's bytes as a key (
     return h;
 }
 
+uint32_t upload_bytes(Device* d, const void* data, uint32_t n);
+
 void record_bytes(Renderer* r, Op op, uint8_t index, const void* data, size_t n) {
+    // Metal limits inline bytes to 4 KiB. Translated shaders can exceed
+    // that once their literal constants are included in the parameter array.
+    if (n > 4096) {
+        Cmd& c = record(r, op == Op::VertexBytes ? Op::VertexBuffer : Op::FragmentBuffer, index);
+        c.obj = r->upload;
+        c.u[0] = upload_bytes(r->dev, data, (uint32_t)n);
+        return;
+    }
     std::vector<uint8_t>& b = r->batch->bytes;
     const size_t off = (b.size() + 15) & ~(size_t)15;
     b.resize(off + n);
@@ -760,8 +1264,9 @@ uint64_t submit(Renderer* r, bool commit) {
 
 // Waits until the GPU has finished the command buffer committed with batch `seq`.
 void wait_completed(Renderer* r, uint64_t seq) {
+    if (r->completed.load(std::memory_order_acquire) >= seq) return;
     std::unique_lock<std::mutex> l(r->lock);
-    r->cv.wait(l, [&] { return r->completed >= seq; });
+    r->cv.wait(l, [&] { return r->completed.load(std::memory_order_acquire) >= seq; });
 }
 
 // ---- encoding (render thread) ----
@@ -770,11 +1275,24 @@ void encode(Renderer* r, id<MTLCommandQueue> queue, Batch& b) {
     if (!r->rt_cmd) r->rt_cmd = [queue commandBuffer];
     id<MTLCommandBuffer> cb = r->rt_cmd;
     id<MTLRenderCommandEncoder> enc = nil;
+    if (b.visibility)
+        b.visibility->buffer = [queue.device newBufferWithLength:b.visibility->slots * sizeof(uint64_t)
+                                                         options:MTLResourceStorageModeShared];
     auto f = [](const Cmd& c, int k) { float v; uint32_t w = (uint32_t)c.u[k]; std::memcpy(&v, &w, 4); return v; };
     auto dbl = [](const Cmd& c, int k) { double v; std::memcpy(&v, &c.u[k], 8); return v; };
     for (const Cmd& c : b.cmds) {
         switch (c.op) {
-        case Op::BeginPass: enc = [cb renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor*)c.obj]; break;
+        case Op::BeginPass: {
+            MTLRenderPassDescriptor* rp = (MTLRenderPassDescriptor*)c.obj;
+            if (c.index) rp.visibilityResultBuffer = b.visibility->buffer;
+            enc = [cb renderCommandEncoderWithDescriptor:rp];
+            break;
+        }
+        case Op::Visibility:
+            if (b.visibility->buffer)
+                [enc setVisibilityResultMode:c.index ? MTLVisibilityResultModeCounting : MTLVisibilityResultModeDisabled
+                                      offset:c.u[0]];
+            break;
         case Op::EndPass: [enc endEncoding], enc = nil; break;
         case Op::Pipeline: [enc setRenderPipelineState:(id<MTLRenderPipelineState>)c.obj]; break;
         case Op::DepthStencil: [enc setDepthStencilState:(id<MTLDepthStencilState>)c.obj]; break;
@@ -793,6 +1311,7 @@ void encode(Renderer* r, id<MTLCommandQueue> queue, Batch& b) {
         case Op::VertexBytes: [enc setVertexBytes:b.bytes.data() + c.u[0] length:c.u[1] atIndex:c.index]; break;
         case Op::FragmentBytes: [enc setFragmentBytes:b.bytes.data() + c.u[0] length:c.u[1] atIndex:c.index]; break;
         case Op::VertexBuffer: [enc setVertexBuffer:(id<MTLBuffer>)c.obj offset:c.u[0] atIndex:c.index]; break;
+        case Op::FragmentBuffer: [enc setFragmentBuffer:(id<MTLBuffer>)c.obj offset:c.u[0] atIndex:c.index]; break;
         case Op::FragmentTexture: [enc setFragmentTexture:(id<MTLTexture>)c.obj atIndex:c.index]; break;
         case Op::FragmentSampler: [enc setFragmentSamplerState:(id<MTLSamplerState>)c.obj atIndex:c.index]; break;
         case Op::Draw:
@@ -811,7 +1330,8 @@ void encode(Renderer* r, id<MTLCommandQueue> queue, Batch& b) {
         const uint64_t seq = b.seq;
         [cb addCompletedHandler:^(id<MTLCommandBuffer>) {
             std::lock_guard<std::mutex> l(r->lock);
-            r->completed = std::max(r->completed, seq);
+            const uint64_t cur = r->completed.load(std::memory_order_relaxed);
+            if (seq > cur) r->completed.store(seq, std::memory_order_release);
             r->cv.notify_all();
         }];
         [cb commit];
@@ -909,6 +1429,8 @@ bool pass(Device* d) {
         rp.renderTargetHeight = depth.tex.height;
     }
     r->pending_clear = false;
+    r->pass_start = r->batch->cmds.size();
+    r->counting = false;
     record(r, Op::BeginPass).obj = rp;
     r->in_pass = true;
     r->ps = PassState{};
@@ -1172,9 +1694,9 @@ bool prepare(Device* d, const Streams& st) {
     // The pipeline's key: everything the descriptor below depends on.
     const uint32_t* rs = d->render_state;
     PipelineKey key{};
-    key.w[0] = (uint64_t)(uintptr_t)cv;
-    key.w[1] = (uint64_t)(uintptr_t)cp;
-    key.w[2] = (uint64_t)(uintptr_t)decl;
+    key.w[0] = vs->uid;
+    key.w[1] = ps->uid;
+    key.w[2] = decl->uid;
     for (uint32_t s = 0; s < 16; s++) {
         if (!(used_streams >> s & 1)) continue;
         const uint64_t stride = st.buffer[s] ? st.stride[s] : 0;
@@ -1234,17 +1756,15 @@ bool prepare(Device* d, const Streams& st) {
             vd.layouts[30].stepRate = 0;
         }
         MTLRenderPipelineDescriptor* pd = [[MTLRenderPipelineDescriptor alloc] init];
-        pd.vertexFunction = function_of(pv.msl, "vs_main");
-        MTLFunctionConstantValues* fc = [[MTLFunctionConstantValues alloc] init];
+        const auto t0 = std::chrono::steady_clock::now();
+        bool vs_hit = false, ps_hit = false;
+        pd.vertexFunction = function_of(pv.msl, "vs_main", &vs_hit);
+        const auto t1 = std::chrono::steady_clock::now();
         // ALPHATESTENABLE -> the alpha function minus D3DCMP_NEVER (GL's order is the same).
-        uint32_t alpha = rs[15] ? (rs[25] >= 1 && rs[25] <= 8 ? rs[25] - 1 : 7) : 7;
-        [fc setConstantValue:&alpha type:MTLDataTypeUInt atIndex:0];
+        const uint32_t alpha = rs[15] ? (rs[25] >= 1 && rs[25] <= 8 ? rs[25] - 1 : 7) : 7;
         NSError* err = nil;
-        {
-            auto lib = g_libraries.find(cp->fragment.msl);
-            if (lib == g_libraries.end()) function_of(cp->fragment.msl, "ps_main"), lib = g_libraries.find(cp->fragment.msl);
-            pd.fragmentFunction = lib->second ? [lib->second newFunctionWithName:@"ps_main" constantValues:fc error:&err] : nil;
-        }
+        pd.fragmentFunction = fragment_function_of(cp->fragment.msl, alpha, &ps_hit);
+        const auto t2 = std::chrono::steady_clock::now();
         pd.vertexDescriptor = vd;
         const uint32_t masks[4] = {rs[168], rs[190], rs[191], rs[192]};
         for (int k = 0; k < 4; k++) {
@@ -1274,11 +1794,51 @@ bool prepare(Device* d, const Streams& st) {
         }
         if (r->depth_format != MTLPixelFormatInvalid) pd.depthAttachmentPixelFormat = r->depth_format;
         if (r->has_stencil) pd.stencilAttachmentPixelFormat = r->depth_format;
+        bool arch_hit = false;
         if (!pd.vertexFunction || !pd.fragmentFunction) {
             pso = nil;
         } else {
-            pso = [metal_device() newRenderPipelineStateWithDescriptor:pd error:&err];
-            if (!pso) std::fprintf(stderr, "d3d9: pipeline: %s\n", err.localizedDescription.UTF8String);
+            PipelineArchive* pa = pipeline_archive();
+            if (pa && pa->archive && pa->has_entries.load(std::memory_order_relaxed)) {
+                pd.binaryArchives = @[pa->archive];
+                NSError* aerr = nil;
+                {
+                    std::lock_guard<std::mutex> al(pa->archive_lock);
+                    pso = [metal_device() newRenderPipelineStateWithDescriptor:pd
+                                                                       options:MTLPipelineOptionFailOnBinaryArchiveMiss
+                                                                    reflection:nil
+                                                                         error:&aerr];
+                }
+                if (pso) {
+                    arch_hit = true;
+                    pa->hits.fetch_add(1, std::memory_order_relaxed);
+                } else {
+                    pd.binaryArchives = nil;
+                }
+            }
+            if (!pso) {
+                pso = [metal_device() newRenderPipelineStateWithDescriptor:pd error:&err];
+                if (!pso) {
+                    std::fprintf(stderr, "d3d9: pipeline: %s\n", err.localizedDescription.UTF8String);
+                } else if (pa) {
+                    pa->misses.fetch_add(1, std::memory_order_relaxed);
+                    archive_record_pipeline(pd);
+                }
+            }
+        }
+        if (shader_stats_enabled()) {
+            const auto t3 = std::chrono::steady_clock::now();
+            auto ms = [](auto a, auto b) {
+                return std::chrono::duration<double, std::milli>(b - a).count();
+            };
+            const double total_ms = ms(t0, t3);
+            if (total_ms >= 0.5)
+                std::fprintf(stderr,
+                             "PSO frame=%llu vs=%d(hit=%d %.2fms u=%x i=%x x=%x) ps=%d(hit=%d %.2fms) pso=(arch=%d %.2fms) tot=%.2fms\n",
+                             (unsigned long long)d->frames, cv->id, (int)vs_hit, ms(t0, t1),
+                             uint_attribs & cv->base_attribs, int_attribs & cv->base_attribs,
+                             cp->fragment.varyings & ~cv->base_written, cp->id, (int)ps_hit, ms(t1, t2),
+                             (int)arch_hit, ms(t2, t3), total_ms);
         }
         r->pipelines[key] = pso;
     }
@@ -1458,12 +2018,37 @@ uint32_t instances(Device* d) {
     return (f >> 30) == 1 ? std::max(1u, f & 0x3fffffff) : 1;
 }
 
+// Delay enabling visibility until a draw actually uses the pass. Overlapping
+// queries share the samples drawn while both are active.
+void count_visibility(Renderer* r) {
+    if (r->counting || r->queries.empty()) return;
+    // A guest can release an active query without issuing END.
+    auto& active = r->queries;
+    active.erase(std::remove_if(active.begin(), active.end(), [](const auto& v) { return v.expired(); }),
+                 active.end());
+    if (active.empty()) return;
+    Batch& b = *r->batch;
+    if (!b.visibility) b.visibility = std::make_shared<VisibilityBuffer>();
+    b.cmds[r->pass_start].index = 1;
+    const size_t slot = b.visibility->slots++;
+    record(r, Op::Visibility, 1).u[0] = slot * sizeof(uint64_t);
+    for (auto& weak : active) {
+        auto query = weak.lock();
+        if (!query) continue;
+        query->ranges.push_back({b.visibility, slot});
+        query->seq = r->seq + 1;
+    }
+    r->counting = true;
+}
+
 void record_draw(Renderer* r, MTLPrimitiveType type, uint64_t start, uint64_t count, uint64_t instances) {
+    count_visibility(r);
     Cmd& c = record(r, Op::Draw);
     c.u[0] = type, c.u[1] = start, c.u[2] = count, c.u[3] = instances;
 }
 void record_draw_indexed(Renderer* r, MTLPrimitiveType type, uint64_t count, MTLIndexType itype, id<MTLBuffer> ib,
                          uint64_t offset, uint64_t instances, int64_t base) {
+    count_visibility(r);
     Cmd& c = record(r, Op::DrawIndexed);
     c.obj = ib;
     c.u[0] = (uint64_t)type | (uint64_t)itype << 8, c.u[1] = count, c.u[2] = offset, c.u[3] = instances;
@@ -1590,11 +2175,73 @@ void dump_pass(Device* d) {
 
 }  // namespace
 
+uint32_t r_issue_visibility(Query* q, uint32_t flags) {
+    Renderer* r = q->renderer;
+    if (flags != 2 && flags != 1) return D3DERR_INVALIDCALL;
+    if (flags == 1 && (!q->visibility || !q->visibility->active)) {
+        q->visibility.reset();  // END without an open bracket has no samples.
+        return D3D_OK;
+    }
+    if (r->in_pass && r->counting) record(r, Op::Visibility, 0);
+    r->counting = false;
+    auto& active = r->queries;
+    active.erase(std::remove_if(active.begin(), active.end(), [&](const auto& v) {
+        return v.lock() == q->visibility;
+    }), active.end());
+    if (flags == 2) {  // D3DISSUE_BEGIN discards any previous result.
+        if (!q->visibility) q->visibility = std::make_shared<VisibilityQuery>();
+        q->visibility->ranges.clear();
+        q->visibility->seq = 0;
+        active.push_back(q->visibility);
+    }
+    q->visibility->active = flags == 2;
+    return D3D_OK;
+}
+
+uint32_t r_get_visibility(Query* q, uint32_t data, bool flush) {
+    Renderer* r = q->renderer;
+    const auto& v = q->visibility;
+    if (!v) {  // A newly created query is already signaled.
+        if (data) wr(data, 0);
+        return D3D_OK;
+    }
+    if (v->active) return D3DERR_INVALIDCALL;
+    // ACR reads a group of results during the frame it draws them. Flush
+    // the whole group once, and let nonblocking polls return S_FALSE lock-free.
+    if (v->seq > r->seq && flush) submit(r, true);
+    if (v->seq > r->completed.load(std::memory_order_acquire)) return 1;
+    if (data) {
+        uint64_t samples = 0;
+        for (const auto& range : v->ranges) {
+            id<MTLBuffer> buffer = range.results->buffer;
+            if (!buffer) return D3DERR_NOTAVAILABLE;
+            samples += static_cast<const uint64_t*>(buffer.contents)[range.slot];
+        }
+        wr(data, (uint32_t)std::min<uint64_t>(samples, UINT32_MAX));
+    }
+    return D3D_OK;
+}
+
+void r_destroy_shader(void* compiled) { delete static_cast<Compiled*>(compiled); }
+
+void r_prepare_shader(const Shader* s) {
+    if (!s || s->tokens.empty()) return;
+    if (std::getenv("SCIMITAR_NO_SHADER_PRECOMPILE")) return;
+    Precompiler& p = precompiler();
+    {
+        std::lock_guard<std::mutex> l(p.lock);
+        if (s->vertex) p.vs_queue.push_back({true, s->tokens});
+        else p.ps_queue.push_back({false, s->tokens});
+    }
+    p.cv.notify_one();
+}
+
 void r_init(Device* d) {
     auto* r = new Renderer;
     r->dev = d;
     d->renderer = r;
     d->mtl = metal_device();
+    (void)pipeline_archive();
     if (!d->queue) d->queue = [d->mtl newCommandQueue];
     r->zeros = [d->mtl newBufferWithLength:256 options:MTLResourceStorageModeShared];
     std::memset(r->zeros.contents, 0, 256);
@@ -1655,6 +2302,10 @@ void resolve_feedback(Device* d) {
         bool hit = false;
         for (const View& v : colors) hit = hit || v.tex == tx->tex;
         if (!hit || r->feedback.count(tx)) continue;
+        // A previous draw may have left this target bound on an unused
+        // texture unit. Only copy it if prepare() will bind it for sampling.
+        Shader* ps = as<Shader>(d->ps);
+        if (!ps || compile(ps)->fragment.textures[u] == arb::TexTarget::None) continue;
         end_pass(r);
         id<MTLTexture> src = tx->tex;
         MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:src.pixelFormat
@@ -1785,11 +2436,20 @@ void r_present(Device* d) {
         id<MTLTexture> bb = r->backbuffer_tex;
         CAMetalLayer* layer = d->layer;
         if (layer && bb) {
+            // Keep the Metal drawable matched to the back buffer's exact pixel
+            // dimensions so full-screen transitions never shrink a Retina
+            // back buffer to 1x points and presents take the lossless 1:1 blit.
+            const CGSize ds = layer.drawableSize;
+            if (bb.width > 0 && bb.height > 0 &&
+                ((NSUInteger)ds.width != bb.width || (NSUInteger)ds.height != bb.height))
+                layer.drawableSize = CGSizeMake(bb.width, bb.height);
+            static const bool no_sync = std::getenv("SCIMITAR_VSYNC") && std::getenv("SCIMITAR_VSYNC")[0] == '0';
+            layer.displaySyncEnabled = (d->pp[13] == 1) && !no_sync;
             // The drawable is taken on the render thread, when the frame is encoded.
             __block id<CAMetalDrawable> drawable = nil;
             auto next = [layer]() -> id<CAMetalDrawable> { return [layer nextDrawable]; };
-            const CGSize ds = layer.drawableSize;
-            if ((NSUInteger)ds.width == bb.width && (NSUInteger)ds.height == bb.height &&
+            const CGSize ds_now = layer.drawableSize;
+            if ((NSUInteger)ds_now.width == bb.width && (NSUInteger)ds_now.height == bb.height &&
                 layer.pixelFormat == bb.pixelFormat) {
                 record_run(r, [bb, next](id<MTLCommandBuffer> cb) {
                     id<CAMetalDrawable> drawable = next();
@@ -1820,28 +2480,29 @@ void r_present(Device* d) {
             (void)drawable;
         }
         save_screenshot(d);
-        // D3DPRESENT_INTERVAL_ONE waits for the display's refresh. A layer
-        // that is hidden or not composited hands out drawables at once, so
-        // presents are paced to 60 Hz here as well (Prince of Persia with
-        // vertical sync on has no frame limiter of its own: its loading
-        // screen ran at 1,400 fps and never finished).
-        if (d->pp[13] == 1) {
-            using sclock = std::chrono::steady_clock;
-            static sclock::time_point next;
-            const auto period = std::chrono::microseconds(16667);
-            const auto now = sclock::now();
-            if (next > now) std::this_thread::sleep_until(next);
-            next = std::max(next, now) + period;
-        }
         const uint64_t seq = submit(r, true);
         // One frame in flight: the render thread encodes this frame and the
         // GPU runs it while the game builds the next; the frame before must
-        // be done before its memory is reused.
+        // be done before its memory is reused. Submitting before VSync pacing
+        // lets the GPU finish this frame during the idle sleep window.
         wait_completed(r, r->prev_frame_seq);
         r->prev_frame_seq = seq;
         r->upload = r->uploads[d->frames & 1];
         r->upload_used = 0;
         recycle_retired();
+        // D3DPRESENT_INTERVAL_ONE waits for the display's refresh. A layer
+        // that is hidden or not composited hands out drawables at once, so
+        // presents are paced to the selected rate here as well (Prince of Persia with
+        // vertical sync on has no frame limiter of its own: its loading
+        // screen ran at 1,400 fps and never finished).
+        if (d->pp[13] == 1) {
+            using sclock = std::chrono::steady_clock;
+            auto& next = d->next_present;
+            const auto period = std::chrono::nanoseconds(1'000'000'000 / d->refresh_hz);
+            const auto now = sclock::now();
+            if (next > now) std::this_thread::sleep_until(next);
+            next = std::max(next, now) + period;
+        }
         input_frame(d->frames);
         pad_frame(d->frames);
         if (tracing() && (d->frames < 5 || d->frames % 300 == 0))
@@ -1867,6 +2528,13 @@ void r_stretch_rect(Device* d, uint32_t src, uint32_t src_rect, uint32_t dst, ui
         NSUInteger sx = 0, sy = 0, sw = aw, sh = ah, dx = 0, dy = 0, dw = bw, dh = bh;
         if (src_rect) sx = rd(src_rect), sy = rd(src_rect + 4), sw = rd(src_rect + 8) - sx, sh = rd(src_rect + 12) - sy;
         if (dst_rect) dx = rd(dst_rect), dy = rd(dst_rect + 4), dw = rd(dst_rect + 8) - dx, dh = rd(dst_rect + 12) - dy;
+        // ACR passes the backbuffer's centered viewport again when copying
+        // between two viewport-sized bloom surfaces. Clipping that rectangle
+        // crops off the top of the image and stretches the rest. Rebase only
+        // this full-surface copy, keeping the real backbuffer crop intact.
+        if (!dst_rect && (sx || sy) && sw == aw && sh == ah && aw == bw && ah == bh &&
+            aw <= d->pp[0] && ah <= d->pp[1] && sx == (d->pp[0] - aw) / 2 && sy == (d->pp[1] - ah) / 2)
+            sx = sy = 0;
         if (sx >= aw || sy >= ah || dx >= bw || dy >= bh) return;
         sw = std::min(sw, aw - sx), sh = std::min(sh, ah - sy), dw = std::min(dw, bw - dx), dh = std::min(dh, bh - dy);
         if (!sw || !sh || !dw || !dh) return;
@@ -1923,4 +2591,10 @@ void r_read_back(Device* d, uint32_t src, uint32_t dst) {
     }
 }
 
+void r_flush_shader_cache() { flush_pipeline_archive(); }
+
 }  // namespace scimitar::win32::d3d9
+
+namespace scimitar::win32 {
+void flush_before_exit() { d3d9::r_flush_shader_cache(); }
+}  // namespace scimitar::win32

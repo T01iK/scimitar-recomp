@@ -60,8 +60,16 @@
     NSSize a = self.aspect;
     if (a.width <= 0 || a.height <= 0) a = b.size;
     const double s = std::min(b.size.width / a.width, b.size.height / a.height);
-    const double w = std::floor(a.width * s), h = std::floor(a.height * s);
+    double w = std::floor(a.width * s), h = std::floor(a.height * s);
+    // A mode within 1% of the window's shape fills it (no 1-pixel slivers on
+    // full-screen notch displays).
+    if (b.size.width > 0 && b.size.height > 0 &&
+        std::abs((b.size.width / b.size.height) / (a.width / a.height) - 1.0) < 0.01)
+        w = b.size.width, h = b.size.height;
     self.game.frame = NSMakeRect(std::floor((b.size.width - w) / 2), std::floor((b.size.height - h) / 2), w, h);
+    const CGFloat scale = self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor
+                                                             : (NSScreen.mainScreen ? NSScreen.mainScreen.backingScaleFactor : 1.0);
+    if (self.game.layer && self.game.layer.contentsScale != scale) self.game.layer.contentsScale = scale;
     if (self.stats) {
         const NSRect g = self.game.frame;
         [self.stats setFrameOrigin:NSMakePoint(g.origin.x + 8, g.origin.y + g.size.height - self.stats.frame.size.height - 8)];
@@ -69,6 +77,10 @@
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)old {
     (void)old;
+    [self layoutGame];
+}
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
     [self layoutGame];
 }
 @end
@@ -547,6 +559,8 @@ W32(user32, CreateWindowExA) {
         view.wantsLayer = YES;
         CAMetalLayer* layer = [CAMetalLayer layer];
         layer.backgroundColor = NSColor.blackColor.CGColor;
+        layer.contentsScale = ns.backingScaleFactor > 0 ? ns.backingScaleFactor
+                                                        : (NSScreen.mainScreen ? NSScreen.mainScreen.backingScaleFactor : 1.0);
         view.layer = layer;
         [content addSubview:view];
         content.game = view;
@@ -774,6 +788,9 @@ W32(user32, SystemParametersInfoA) {
         int w, h;
         screen_size(&w, &h);
         wr(p, 0), wr(p + 4, 0), wr(p + 8, (uint32_t)w), wr(p + 12, (uint32_t)h);
+    } else if (action == 0x70 && p) {  // SPI_GETMOUSESPEED
+        // ACR scales DirectInput deltas by speed / 10. Use the Windows default.
+        wr(p, 10);
     } else if (p && (action == 0x3a || action == 0x34 || action == 0x32)) {
         // SPI_GETSTICKYKEYS / TOGGLEKEYS / FILTERKEYS: structures with a size first.
         const uint32_t size = rd(p);
@@ -790,6 +807,7 @@ W32(user32, EnumDisplayMonitors) {
     const uint32_t r = galloc(16);
     wr(r, 0), wr(r + 4, 0), wr(r + 8, (uint32_t)w), wr(r + 12, (uint32_t)h);
     if (proc) call_guest(c, proc, {0x10030, 0, r, data});
+    gfree(r);
     ret(c, 1, 4);
 }
 

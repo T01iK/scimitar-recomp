@@ -147,12 +147,17 @@ W32(kernel32, CreateMutexA) {
 W32(kernel32, ReleaseMutex) {
     auto m = handle_as<Mutex>(arg(c, 0));
     bool ok = false;
+    bool released = false;
     if (m) {
         std::lock_guard<std::mutex> l(m->lock);
-        if (m->count && m->owner == current_thread_id()) ok = true, m->count--;
+        if (m->count && m->owner == current_thread_id()) {
+            ok = true;
+            m->count--;
+            released = m->count == 0;
+        }
     }
-    if (ok) notify_waiters();
-    else set_last_error(288);  // ERROR_NOT_OWNER
+    if (released) m->notify(false);
+    else if (!ok) set_last_error(288);  // ERROR_NOT_OWNER
     ret(c, ok, 1);
 }
 

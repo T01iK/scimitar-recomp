@@ -95,6 +95,55 @@ static int image_mode(const std::string& path, std::vector<std::string> roots,
     std::set<uint32_t> overridden;
     for (const auto& s : overrides) overridden.insert(resolve(s));
 
+    // PE images: solve interprocedural flag liveness first so flags crossing
+    // direct calls, returns (MSVC CRT math helpers), tail calls, and split
+    // function fall-throughs are preserved accurately without spurious eflags
+    // traffic on ordinary functions.
+    FlagMap flag_map;
+    const FlagMap* flag_ptr = nullptr;
+    if (image.is_pe()) {
+        std::set<uint32_t> seen;
+        std::vector<uint32_t> scan;
+        for (const auto& s : roots) scan.push_back(resolve(s));
+        std::vector<FlagSkeleton> skeletons;
+        while (!scan.empty()) {
+            const uint32_t a = scan.back();
+            scan.pop_back();
+            if (!seen.insert(a).second || overridden.count(a)) continue;
+            const Function* f = image.function_at(a);
+            DecodedFunction fn = decode_image_function(image, *f);
+            if (fn.errors.empty()) skeletons.push_back(build_flag_skeleton(fn, &image));
+            for (const auto& [ia, i] : fn.insns) {
+                if (i.xfer == Xfer::Call || i.xfer == Xfer::TailCall || i.xfer == Xfer::CondTailCall)
+                    scan.push_back(i.target);
+                else if (i.xfer == Xfer::CallImport || i.xfer == Xfer::TailImport) {
+                    auto it = image.stubs().find(i.target);
+                    if (it != image.stubs().end() && it->second.internal) scan.push_back(it->second.internal);
+                } else if (i.xfer == Xfer::JumpTable) {
+                    for (uint32_t t : i.cases)
+                        if (!fn.insns.count(t) && image.function_at(t)) scan.push_back(t);
+                }
+                if (i.falls_through && fn.falls_into.count(ia + i.in.length)) scan.push_back(ia + i.in.length);
+            }
+            if (follow_vtables)
+                for (uint32_t ref : fn.refs) {
+                    std::vector<uint32_t> targets{ref};
+                    auto slot = image.pointer_slots().find(ref);
+                    if (slot != image.pointer_slots().end() && slot->second.internal)
+                        targets.push_back(slot->second.internal);
+                    for (uint32_t ta : targets) {
+                        for (uint32_t t : image.vtable_functions(ta))
+                            if (!seen.count(t) && !overridden.count(t)) scan.push_back(t);
+                        if (image.function_at(ta) && !seen.count(ta) && !overridden.count(ta)) scan.push_back(ta);
+                    }
+                }
+        }
+        flag_map = solve_interprocedural_flags(skeletons);
+        flag_ptr = &flag_map;
+        std::fprintf(stderr, "interprocedural flags: %zu functions read entry flags, %zu return flags\n",
+                     flag_map.entry_use.size(), flag_map.ret_live.size());
+    }
+
     std::map<uint32_t, std::string> bodies;
     std::set<std::string> imports;
     std::vector<uint32_t> work;
@@ -118,7 +167,7 @@ static int image_mode(const std::string& path, std::vector<std::string> roots,
         insns += fn.insns.size();
         EmitResult r;
         try {
-            r = emit_function(fn, func_symbol(a), &image, demangle(f->name));
+            r = emit_function(fn, func_symbol(a), &image, demangle(f->name), flag_ptr);
         } catch (const EmitError& e) {
             std::string why = e.what();
             for (char& ch : why)

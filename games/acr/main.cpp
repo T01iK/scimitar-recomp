@@ -62,11 +62,11 @@ int main(int argc, char** argv) {
         orbit::set_save_directory(std::string(std::getenv("HOME")) +
                                   "/Library/Application Support/scimitar-recomp/acr/saves");
 
-    // One processor (GetSystemInfo, GetProcessAffinityMask). With two or more
-    // the menu background blinks: the game's frame data alternates between two
-    // projections (docs/ACR_WINDOWS.md). With one it is steady, and gameplay
-    // runs at about the same frame rate. SCIMITAR_WIN32_CPUS=4 restores four.
-    setenv("SCIMITAR_WIN32_CPUS", "1", 0);
+    // Four processors by default (GetSystemInfo, GetProcessAffinityMask). The
+    // older menu-blink workaround used one CPU before the x87 control-word and
+    // interprocedural flag fixes resolved the underlying projection jumps; four
+    // CPUs lets the engine's worker pool scale across cores during combat.
+    setenv("SCIMITAR_WIN32_CPUS", "4", 0);
 
     GuestMemory mem;
     LoadedImage image = load_image(mem, exe);

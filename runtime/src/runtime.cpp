@@ -28,9 +28,45 @@ std::vector<FuncEntry>& registry() {
     return r;
 }
 std::once_flag g_sorted;
-std::vector<const FuncEntry*> g_lookup;  // address hash -> entry, built with the sort
-uint32_t g_lookup_bits = 0;
-inline uint32_t lookup_hash(uint32_t addr) { return (addr * 0x9E3779B1u) >> (32 - g_lookup_bits); }
+struct LookupSlot {
+    uint32_t addr = 0;
+    uint32_t index = 0;
+    GuestFn fn = nullptr;
+};
+std::vector<LookupSlot> g_lookup;  // address hash -> inline addr + fn + registry index
+const LookupSlot* g_lookup_data = nullptr;
+uint32_t g_lookup_mask = 0;
+uint32_t g_lookup_shift = 32;
+std::atomic<bool> g_lookup_ready{false};
+
+inline uint32_t lookup_hash(uint32_t addr, uint32_t shift) { return (addr * 0x9E3779B1u) >> shift; }
+
+void ensure_lookup_table() {
+    if (g_lookup_ready.load(std::memory_order_acquire)) return;
+    std::call_once(g_sorted, [] {
+        auto& r = registry();
+        std::sort(r.begin(), r.end(),
+                  [](const FuncEntry& a, const FuncEntry& b) { return a.addr < b.addr; });
+        // Every virtual and indirect call looks its target up here: an
+        // open-addressing table (at most half full) with addr and fn inline
+        // makes each dispatch a single cache-line probe.
+        uint32_t bits = 10;
+        while ((1u << bits) < 2 * r.size()) bits++;
+        g_lookup.assign(1u << bits, LookupSlot{});
+        const uint32_t mask = (1u << bits) - 1;
+        const uint32_t shift = 32 - bits;
+        for (uint32_t i = 0; i < r.size(); i++) {
+            const FuncEntry& e = r[i];
+            uint32_t k = lookup_hash(e.addr, shift);
+            while (g_lookup[k].fn) k = (k + 1) & mask;
+            g_lookup[k] = LookupSlot{e.addr, i, e.fn};
+        }
+        g_lookup_data = g_lookup.data();
+        g_lookup_mask = mask;
+        g_lookup_shift = shift;
+        g_lookup_ready.store(true, std::memory_order_release);
+    });
+}
 
 constexpr uint32_t kHostSlots = kHostFnSpan / kHostFnStride;
 FuncEntry g_host[kHostSlots];
@@ -51,26 +87,13 @@ const FuncEntry* find_function(uint32_t addr) {
             return nullptr;
         return &g_host[k];
     }
-    auto& r = registry();
-    std::call_once(g_sorted, [&] {
-        std::sort(r.begin(), r.end(),
-                  [](const FuncEntry& a, const FuncEntry& b) { return a.addr < b.addr; });
-        // Every virtual and indirect call looks its target up here: an
-        // open-addressing table (at most half full) makes that one or two probes.
-        uint32_t bits = 10;
-        while ((1u << bits) < 2 * r.size()) bits++;
-        g_lookup_bits = bits;
-        g_lookup.assign(1u << bits, nullptr);
-        for (const FuncEntry& e : r) {
-            uint32_t k = lookup_hash(e.addr);
-            while (g_lookup[k]) k = (k + 1) & ((1u << bits) - 1);
-            g_lookup[k] = &e;
-        }
-    });
-    const uint32_t mask = (1u << g_lookup_bits) - 1;
-    for (uint32_t k = lookup_hash(addr);; k = (k + 1) & mask) {
-        const FuncEntry* e = g_lookup[k];
-        if (!e || e->addr == addr) return e;
+    ensure_lookup_table();
+    const LookupSlot* const table = g_lookup_data;
+    const uint32_t mask = g_lookup_mask;
+    for (uint32_t k = lookup_hash(addr, g_lookup_shift);; k = (k + 1) & mask) {
+        const LookupSlot& s = table[k];
+        if (!s.fn) return nullptr;
+        if (s.addr == addr) return &registry()[s.index];
     }
 }
 
@@ -151,9 +174,25 @@ uint32_t call_virtual(Context& c, uint32_t object, int slot, std::initializer_li
 }
 
 void call_indirect(Context& c, uint32_t target) {
-    const FuncEntry* f = find_function(target);
-    if (!f) fatal("indirect call to %08x: not a recompiled function", target);
-    f->fn(c);
+    if (target >= kHostFnBase && target < kHostFnBase + kHostFnSpan) {
+        const uint32_t k = (target - kHostFnBase) / kHostFnStride;
+        if (!((target - kHostFnBase) % kHostFnStride) && k < g_host_published.load(std::memory_order_acquire)) {
+            g_host[k].fn(c);
+            return;
+        }
+        fatal("indirect call to %08x: not a recompiled function", target);
+    }
+    ensure_lookup_table();
+    const LookupSlot* const table = g_lookup_data;
+    const uint32_t mask = g_lookup_mask;
+    for (uint32_t k = lookup_hash(target, g_lookup_shift);; k = (k + 1) & mask) {
+        const LookupSlot& s = table[k];
+        if (s.addr == target && s.fn) {
+            s.fn(c);
+            return;
+        }
+        if (!s.fn) fatal("indirect call to %08x: not a recompiled function", target);
+    }
 }
 
 namespace {

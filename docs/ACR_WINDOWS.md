@@ -202,9 +202,23 @@ Revelations reached gameplay on 2026-10-28.)
 
 ## Status
 
-Current: menus, voiced videos, Story Mode up to gameplay on Animus Island, from
-`ACR.app` (the launcher) or `acr`. Known: the menu background blinks, worked
-around by reporting one processor (below). Later parts are untested.
+Story Mode has been played through Animus Island and Masyaf to the first
+meeting with Yusuf in Constantinople (Sequence 2). Later missions are untested.
+
+### 2026-12-27 — Animus Island and the menu background
+
+Revelations loads the x87 control word `0x0e3f`. The Windows math library
+expects bit 6 to read back as one (`0x0e7f`). Loading the value unchanged
+sent ordinary angles through a fallback that could produce NaNs. Geometry
+disappeared when the player started moving on Animus Island. The runtime now
+normalizes the control word on load and restore. The PE translator also
+preserves flags passed between math helpers.
+
+The menu stayed steady with four processors in a replay at 120 Hz. Across
+90 samples of the stationary Story Mode menu, the mean absolute change in
+the background's green channel exceeded 8/255 on 35 of 89 transitions before
+the control word fix and none afterwards. The default is back to four
+processors. Set `SCIMITAR_WIN32_CPUS=1` to reproduce the earlier workaround.
 
 ### 2026-11-06 (night): rendering glitches
 
@@ -266,10 +280,9 @@ What it is not:
   guest load and store (x86-like ordering) still varies from frame to frame,
   only in a different pattern.
 
-So it is a race in the game's multi-processor path, which our thread timing
-exposes and real Windows machines evidently do not. `acr` now reports one
-processor by default (`games/acr/main.cpp`). Gameplay runs at about the same
-frame rate that way: 25 to 27 fps hidden, either way.
+We initially suspected a race in the multi-processor path and had `acr`
+report one processor as a workaround. Gameplay ran at about the same
+frame rate either way (25 to 27 fps hidden). See the later x87 findings above.
 `SCIMITAR_WIN32_CPUS=N` overrides the count, for AC1 and PoP as well; their
 default stays four.
 
